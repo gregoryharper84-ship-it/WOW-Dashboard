@@ -17,6 +17,8 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_24x7_selector.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_delivery_pipeline.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_resume_evidence.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_autonomous_dispatch.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_manifest.json @gregoryharper84-ship-it
@@ -53,6 +55,9 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_specialist_agents.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_delivery_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_receipts.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_incident_verification.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_cycle_evidence.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/lean_production_readback.py @gregoryharper84-ship-it
 # Protected list mirrored from .github/workflows/wow-v17-existing-pr-governance-review.yml:
 /.github/workflows/wow-verify.yml @gregoryharper84-ship-it
 /.github/workflows/wow-engine-verify.yml @gregoryharper84-ship-it

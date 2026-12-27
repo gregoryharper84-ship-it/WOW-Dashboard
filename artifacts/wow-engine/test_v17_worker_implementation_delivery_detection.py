@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,21 @@ def _run(provider: str, work: Path, env: dict, changed: bool, *,
     runner_temp = work.parent / "runner_temp"
     calls_path = work.parent / "mutation-calls.jsonl"
     calls_path.unlink(missing_ok=True)
+    verify_calls_path = work.parent / "verify-calls.txt"
+    verify_calls_path.unlink(missing_ok=True)
+    bin_dir = work.parent / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"${1:-}\" == *amrt_repair_binding.py ]]; then\n"
+        "  printf '%s\\n' \"$*\" >> \"$VERIFY_CALLS\"\n"
+        "  echo REPAIR_EVIDENCE_VERIFIED:test\n"
+        "  exit 0\n"
+        "fi\n"
+        f"exec '{sys.executable}' \"$@\"\n"
+    )
+    python.chmod(0o755)
     admission = runner_temp / "wow-writer-admission"
     admission.mkdir(parents=True, exist_ok=True)
     (admission / "engineering_fenced_mutation_cli.py").write_text(
@@ -140,6 +156,8 @@ def _run(provider: str, work: Path, env: dict, changed: bool, *,
             "GITHUB_WORKSPACE": str(work),
             "GITHUB_SHA": _git(work, "rev-parse", "HEAD", env=env).strip(),
             "RUNNER_TEMP": str(runner_temp),
+            "VERIFY_CALLS": str(verify_calls_path),
+            "PATH": f"{bin_dir}:{env['PATH']}",
         }
     )
     proc = subprocess.run(
@@ -155,6 +173,13 @@ def _calls(work: Path):
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+
+def _verify_calls(work: Path):
+    path = work.parent / "verify-calls.txt"
+    if not path.exists():
+        return []
+    return [line for line in path.read_text().splitlines() if line]
 
 
 @pytest.mark.parametrize("provider", sorted(WORKFLOWS))
@@ -180,6 +205,7 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
         "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
     }
     assert call["cwd"] == str(work)
+    assert _verify_calls(work) == []
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
 
@@ -214,6 +240,11 @@ def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
     assert call["args"]["expected_incident"] == 823
     assert call["args"]["receipt"] == str(work.parent / "runner_temp" / "wow-writer-lease.json")
     assert call["cwd"] == str(target)
+    verify_calls = _verify_calls(work)
+    assert len(verify_calls) == 1
+    assert "verify-evidence" in verify_calls[0]
+    assert "--pr 2158" in verify_calls[0]
+    assert f"--head-sha {repair_sha}" in verify_calls[0]
     assert _git(bare, "show", f"{branch}:module.py", env=env) == "x = 3\n"
 
 
