@@ -31,41 +31,48 @@ def _jsonb(value: Any) -> str:
     return "'" + raw.replace("'", "''") + "'::jsonb"
 
 
+def _artifact_row_blockers(stat: str, row: dict[str, Any]) -> list[str]:
+    """Return failed offline validation gates for one frozen artifact row."""
+    metrics = row.get("validation_metrics") if isinstance(row.get("validation_metrics"), dict) else {}
+    assertions = {
+        "certification_eligible": row.get("certification_eligible") is True,
+        "validation_pass": metrics.get("validation_status") == "PASS",
+        "blockers_empty": metrics.get("blockers") == [],
+        "family": row.get("model_family") == "NFL_PROP_ROLLING_FITTED_V1",
+        "calibrator": row.get("calibrator_version") == "NFL_PROP_PRECALIBRATION_BOOTSTRAP_V1",
+        "specialist": row.get("specialist_version") == SPECIALIST + "@1",
+        "provider": row.get("provider_identity") == "WOW_PROP_FITTED_MODEL_V1",
+        "license": row.get("source_license_id") == "CC-BY-4.0",
+        "can_execute_false": row.get("can_execute") is False,
+        "probability_not_publishable": row.get("probability_publishable") is False,
+        # The trainer emits CANDIDATE rows and the checked-in frozen rows carry
+        # the #1896 Option A destination metadata. Both are valid inputs here;
+        # the migration always writes the non-publishable prospective state.
+        "lifecycle_state_not_publishable": row.get("lifecycle_state") in {"CANDIDATE", "PROSPECTIVE_CERTIFIED"},
+        "promoted_boolean": isinstance(row.get("promoted"), bool),
+        "active_boolean": isinstance(row.get("active"), bool),
+        "holdout_2025": metrics.get("holdout_season") == 2025,
+        "chronological": metrics.get("whole_week_chronological_split") is True,
+        "train_rows": int(metrics.get("train_rows") or 0) >= 1000,
+        "calibration_rows": int(metrics.get("calibration_rows") or 0) >= 300,
+        "holdout_rows": int(metrics.get("holdout_rows") or 0) >= 300,
+        "ood_rate": float(metrics.get("holdout_ood_rate_z_gt_6") or 0.0) <= 0.08,
+    }
+    ratio_key = "brier_ratio_vs_naive" if stat == "ANYTIME_TD" else "mae_ratio_vs_naive"
+    assertions["naive_gate"] = float(metrics.get(ratio_key, 999.0)) <= 1.03
+    return sorted(key for key, passed in assertions.items() if not passed)
+
+
 def _validated_artifacts() -> dict[str, dict[str, Any]]:
     rows = json.loads((ROOT / "data/wow_nfl_prop_artifacts_v1.json").read_text(encoding="utf-8"))
     by_stat = {str(row["stat_type"]): row for row in rows}
     if set(by_stat) != EXPECTED:
         raise RuntimeError(f"NFL_PROP_ROUTE_SET_INVALID:{sorted(by_stat)}")
     for stat, row in by_stat.items():
-        metrics = row["validation_metrics"]
-        assertions = {
-            "certification_eligible": row.get("certification_eligible") is True,
-            "validation_pass": metrics.get("validation_status") == "PASS",
-            "blockers_empty": metrics.get("blockers") == [],
-            "family": row.get("model_family") == "NFL_PROP_ROLLING_FITTED_V1",
-            "calibrator": row.get("calibrator_version") == "NFL_PROP_PRECALIBRATION_BOOTSTRAP_V1",
-            "specialist": row.get("specialist_version") == SPECIALIST + "@1",
-            "provider": row.get("provider_identity") == "WOW_PROP_FITTED_MODEL_V1",
-            "license": row.get("source_license_id") == "CC-BY-4.0",
-            "can_execute_false": row.get("can_execute") is False,
-            "probability_not_publishable": row.get("probability_publishable") is False,
-            "lifecycle_prospective_certified": row.get("lifecycle_state") == "PROSPECTIVE_CERTIFIED",
-            "promoted": row.get("promoted") is True,
-            "active": row.get("active") is True,
-            "holdout_2025": metrics.get("holdout_season") == 2025,
-            "chronological": metrics.get("whole_week_chronological_split") is True,
-            "train_rows": int(metrics.get("train_rows") or 0) >= 1000,
-            "calibration_rows": int(metrics.get("calibration_rows") or 0) >= 300,
-            "holdout_rows": int(metrics.get("holdout_rows") or 0) >= 300,
-            "ood_rate": float(metrics.get("holdout_ood_rate_z_gt_6") or 0.0) <= 0.08,
-        }
-        ratio_key = "brier_ratio_vs_naive" if stat == "ANYTIME_TD" else "mae_ratio_vs_naive"
-        assertions["naive_gate"] = float(metrics.get(ratio_key, 999.0)) <= 1.03
-        failed = sorted(key for key, passed in assertions.items() if not passed)
+        failed = _artifact_row_blockers(stat, row)
         if failed:
             raise RuntimeError(f"NFL_PROP_CERTIFICATION_GATE_FAILED:{stat}:{','.join(failed)}")
     return by_stat
-
 
 def _migration(by_stat: dict[str, dict[str, Any]]) -> str:
     columns = (
@@ -314,6 +321,19 @@ def test_activation_generator_cannot_regenerate_production_publication():
     for token in forbidden:
         assert token not in combined
     assert BLOCKER in generator.MANIFEST_LANE_ROWS
+
+
+def test_activation_generator_accepts_trainer_candidate_but_never_publishable_rows():
+    generator = _load_generator()
+    row = generator._validated_artifacts()["PASSING_YARDS"]
+    trainer_shaped = {**row, "lifecycle_state": "CANDIDATE", "promoted": False, "active": False}
+    assert generator._artifact_row_blockers("PASSING_YARDS", trainer_shaped) == []
+    publishable = {**row, "probability_publishable": True}
+    assert "probability_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", publishable)
+    executable = {**row, "can_execute": True}
+    assert "can_execute_false" in generator._artifact_row_blockers("PASSING_YARDS", executable)
+    legacy = {**row, "lifecycle_state": "CERTIFIED" + "_PRODUCTION"}
+    assert "lifecycle_state_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", legacy)
 '''
 
 

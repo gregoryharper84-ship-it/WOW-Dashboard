@@ -89,3 +89,16 @@ def test_activation_generator_cannot_regenerate_production_publication():
     for token in forbidden:
         assert token not in combined
     assert BLOCKER in generator.MANIFEST_LANE_ROWS
+
+
+def test_activation_generator_accepts_trainer_candidate_but_never_publishable_rows():
+    generator = _load_generator()
+    row = generator._validated_artifacts()["PASSING_YARDS"]
+    trainer_shaped = {**row, "lifecycle_state": "CANDIDATE", "promoted": False, "active": False}
+    assert generator._artifact_row_blockers("PASSING_YARDS", trainer_shaped) == []
+    publishable = {**row, "probability_publishable": True}
+    assert "probability_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", publishable)
+    executable = {**row, "can_execute": True}
+    assert "can_execute_false" in generator._artifact_row_blockers("PASSING_YARDS", executable)
+    legacy = {**row, "lifecycle_state": "CERTIFIED" + "_PRODUCTION"}
+    assert "lifecycle_state_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", legacy)
