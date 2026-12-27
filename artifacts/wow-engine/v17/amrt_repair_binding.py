@@ -89,6 +89,25 @@ CHECK_STATUSES = frozenset({"completed", "in_progress", "queued"})
 CHECK_TIMESTAMP_KEYS = ("completedAt", "startedAt", "createdAt")
 
 
+# gh prints Go's zero time for a check that has not completed yet.
+GO_ZERO_TIME = "0001-01-01T00:00:00Z"
+
+
+def canonical_login(author: Any) -> str | None:
+    """REST login for an author from REST or from ``gh --json author``.
+
+    REST names the App ``wow-engineering[bot]``; gh prints the same author as
+    ``{"is_bot": true, "login": "app/wow-engineering"}``. A user login cannot
+    contain ``/``, so the prefix cannot be claimed by a person.
+    """
+    if not isinstance(author, Mapping) or not isinstance(author.get("login"), str):
+        return None
+    login = author["login"]
+    if author.get("is_bot") is True and login.startswith("app/"):
+        return login.removeprefix("app/") + "[bot]"
+    return login
+
+
 def _check_timestamp(value: Any) -> float | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -121,7 +140,7 @@ def repair_evidence(value: Any) -> dict[str, Any] | None:
         stamp = None
         for key in CHECK_TIMESTAMP_KEYS:
             raw = row.get(key)
-            if raw is None:
+            if raw is None or raw == GO_ZERO_TIME:
                 continue
             stamp = _check_timestamp(raw)
             if stamp is None:
@@ -212,12 +231,10 @@ def verify_repair_evidence(payload: Any, *, pr_number: int, head_sha: str) -> di
         raise RepairEvidenceError("REPAIR_TARGET_HEAD_MOVED")
     if "statusCheckRollup" not in payload:
         raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
-    author = payload.get("author")
     if (payload.get("state") != "OPEN"
             or payload.get("isDraft") is not False
             or payload.get("baseRefName") != "main"
-            or not isinstance(author, dict)
-            or author.get("login") != "wow-engineering[bot]"):
+            or canonical_login(payload.get("author")) != BINDABLE_AUTHOR):
         raise RepairEvidenceError("REPAIR_TARGET_STALE_OR_UNTRUSTED")
     evidence = repair_evidence(payload.get("statusCheckRollup"))
     if evidence is None:

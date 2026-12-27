@@ -321,6 +321,12 @@ def test_existing_open_pr_owns_incident_but_loose_mentions_do_not():
     lifecycle = mod.reduce_lifecycle({"selection": resumed, "admission": None}, now=NOW)
     assert lifecycle["blockers"] == ["MISSING_STAGE_EVIDENCE:ADMISSION"]
 
+    # The dispatcher feeds gh output, where the App login is app/<slug>.
+    listed = pr(3300, incident=1988)
+    listed["author"] = {"is_bot": True, "login": "app/wow-engineering"}
+    from_gh = mod.select_target(doc, [issue(1988)], [listed], [], now=NOW)
+    assert from_gh["selected"]["repair_pr"] == 3300
+
     # Draft, owner-authored, fork, newer-base or protected-path PRs are refused
     # with typed reasons: never adopted and never duplicated.
     cases = (
@@ -1364,6 +1370,10 @@ def test_provider_dispatcher_runs_queue_diagnosis_before_provider_routing():
     assert "WORKER_RUN_INVENTORY_INCOMPLETE" in run
     assert "engineering_autonomous_dispatch.py select" in run
     assert "files,updatedAt,statusCheckRollup" in run
+    # Files and checks are read per App PR, never in the all-open-PR listing.
+    listing = run.split("gh pr list", 1)[1].split("wow-autonomous-prs.json", 1)[0]
+    assert "statusCheckRollup" not in listing and "files" not in listing
+    assert 'select(.author.login == "app/wow-engineering" and .isDraft == false)' in run
     assert "AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}" in text
     assert "AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}" in text
     assert "AUTO_SELECTED_REASON: ${{ steps.queue.outputs.selected_reason }}" in text

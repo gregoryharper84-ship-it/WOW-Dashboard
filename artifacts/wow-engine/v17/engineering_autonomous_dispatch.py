@@ -38,7 +38,9 @@ from typing import Any, Mapping, Sequence
 import uuid
 
 try:  # pragma: no cover - exercised by package and direct-script callers
-    from .amrt_repair_binding import REPO_ROOT, repair_evidence, repair_refusals
+    from .amrt_repair_binding import (
+        REPO_ROOT, canonical_login, repair_evidence, repair_refusals,
+    )
     from .engineering_dispatch_queue import (
         build_queue,
         explicit_hold_labels,
@@ -60,7 +62,9 @@ try:  # pragma: no cover - exercised by package and direct-script callers
     from .engineering_receipts import ReceiptError, build_receipt
     from .engineering_remote_fallback import ProviderUnavailable, local_heartbeat_state
 except ImportError:  # direct script execution from artifacts/wow-engine/v17
-    from amrt_repair_binding import REPO_ROOT, repair_evidence, repair_refusals  # type: ignore
+    from amrt_repair_binding import (  # type: ignore
+        REPO_ROOT, canonical_login, repair_evidence, repair_refusals,
+    )
     from engineering_dispatch_queue import (  # type: ignore
         build_queue,
         explicit_hold_labels,
@@ -279,8 +283,6 @@ def _normalize_pr(pr: Any) -> dict[str, Any]:
         raise ValueError("PR_INVENTORY_INVALID")
     head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
     base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
-    author = pr.get("author") if isinstance(pr.get("author"), dict) else {}
-    user = pr.get("user") if isinstance(pr.get("user"), dict) else {}
     files = _pr_file_paths(pr.get("files", pr.get("changed_paths")))
     changed = pr.get("changedFiles", pr.get("changed_files"))
     if changed is None and files is not None:
@@ -288,7 +290,7 @@ def _normalize_pr(pr: Any) -> dict[str, Any]:
     head_sha = pr.get("headRefOid", head.get("sha"))
     head_ref = pr.get("headRefName", head.get("ref"))
     base_ref = pr.get("baseRefName", base.get("ref"))
-    login = author.get("login", user.get("login"))
+    login = canonical_login(pr.get("author")) or canonical_login(pr.get("user"))
     rollup_present = "statusCheckRollup" in pr or "status_check_rollup" in pr
     evidence = (
         repair_evidence(pr.get("statusCheckRollup", pr.get("status_check_rollup")))

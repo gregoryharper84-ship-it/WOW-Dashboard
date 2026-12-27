@@ -444,3 +444,31 @@ def test_verify_evidence_cli_checks_exact_head_with_gh(tmp_path, monkeypatch, ca
     ])
     assert code == 1
     assert "REPAIR_TARGET_NO_REPAIR_EVIDENCE" in capsys.readouterr().err
+
+
+GH_APP_AUTHOR = {"is_bot": True, "login": "app/wow-engineering"}
+
+
+def test_gh_cli_app_author_is_the_same_identity_as_the_rest_login():
+    # gh prints App authors as app/<slug> with is_bot; REST prints <slug>[bot].
+    failed = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED",
+              "conclusion": "FAILURE"}
+    evidence = binding.verify_repair_evidence(
+        _evidence_payload([failed], author=GH_APP_AUTHOR), pr_number=2940, head_sha=SHA)
+    assert evidence["failed_checks"] == ["ci"]
+    for author in ({"is_bot": False, "login": "app/wow-engineering"},
+                   {"is_bot": True, "login": "app/another-app"},
+                   {"is_bot": False, "login": "wow-engineering"}, None):
+        with pytest.raises(binding.RepairEvidenceError, match="STALE_OR_UNTRUSTED"):
+            binding.verify_repair_evidence(
+                _evidence_payload([failed], author=author), pr_number=2940, head_sha=SHA)
+
+
+def test_running_rerun_with_go_zero_completion_time_beats_the_older_failure():
+    older = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED",
+             "conclusion": "FAILURE", "startedAt": "2026-12-26T10:00:00Z",
+             "completedAt": "2026-12-26T10:05:00Z"}
+    rerun = {"__typename": "CheckRun", "name": "ci", "status": "IN_PROGRESS",
+             "conclusion": "", "startedAt": "2026-12-26T11:00:00Z",
+             "completedAt": "0001-01-01T00:00:00Z"}
+    assert binding.repair_evidence([older, rerun])["failed_checks"] == []

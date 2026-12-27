@@ -175,11 +175,29 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --state open \
             --limit 1000 \
-            --json number,title,body,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,author,changedFiles,files,updatedAt,statusCheckRollup \
+            --json number,title,body,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,author,updatedAt \
             > "$RUNNER_TEMP/wow-autonomous-prs.json"
           jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-prs.json" > /dev/null || {
             echo "::error::OPEN_PR_INVENTORY_TRUNCATED"; exit 1
           }
+          # Only a ready Engineering App PR can be resumed, so read files and
+          # checks for those alone. Asking for both on every open PR (469 on
+          # 2026-12-26) risks a GitHub timeout that would stop all dispatch.
+          # An unreadable or moved head simply keeps no evidence: it stays held.
+          for app_pr in $(jq -r '.[] | select(.author.login == "app/wow-engineering" and .isDraft == false) | .number' \
+              "$RUNNER_TEMP/wow-autonomous-prs.json"); do
+            if ! gh pr view "$app_pr" --repo "$GITHUB_REPOSITORY" \
+                --json number,headRefOid,changedFiles,files,updatedAt,statusCheckRollup \
+                > "$RUNNER_TEMP/wow-app-pr.json"; then
+              echo "::warning::APP_PR_REPAIR_EVIDENCE_UNREADABLE:$app_pr"
+              continue
+            fi
+            jq --slurpfile detail "$RUNNER_TEMP/wow-app-pr.json" '
+              map(if .number == $detail[0].number and .headRefOid == $detail[0].headRefOid
+                  then . + $detail[0] else . end)' \
+              "$RUNNER_TEMP/wow-autonomous-prs.json" > "$RUNNER_TEMP/wow-autonomous-prs.next.json"
+            mv "$RUNNER_TEMP/wow-autonomous-prs.next.json" "$RUNNER_TEMP/wow-autonomous-prs.json"
+          done
           # Worker runs use paginated time windows instead of one newest-first
           # --limit 1000 list, so total history cannot hard-stop dispatch.
           # Each request is bounded: a 30-day window accepts at most 999 runs
