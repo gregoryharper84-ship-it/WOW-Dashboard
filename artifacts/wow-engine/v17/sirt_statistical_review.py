@@ -11,7 +11,7 @@ its descriptive metrics were independently recomputed by this evaluator.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from math import isfinite, log, sqrt
+from math import exp, isfinite, log, sqrt
 from typing import Any, Mapping, Sequence
 
 CAN_EXECUTE = False
@@ -20,6 +20,14 @@ TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 REVIEWER_ID = "SIRT_STATS_INDEPENDENT_REVIEWER"
 ECE_BIN_COUNT = 10
 WILSON_Z_95_ONE_SIDED = 1.6448536269514722
+WILSON_Z_95_TWO_SIDED = 1.959963984540054
+
+_RUNTIME_ATTESTATION_REQUIRED = (
+    "attestation_id", "reviewer_identity", "implementation_owner", "runtime_id",
+    "runtime_environment", "runtime_code_sha256", "attestation_status",
+    "attested_by", "attestation_receipt_ref", "artifact_sha256",
+    "calibrator_sha256", "issued_at", "expires_at",
+)
 
 _VALID_SELECTION_SIDES = frozenset({
     "HOME", "AWAY", "MORE", "LESS", "OVER", "UNDER", "YES", "NO",
@@ -72,15 +80,88 @@ def _number(value: Any) -> float | None:
     return result if isfinite(result) else None
 
 
-def _wilson_lower(successes: float, n: int, z: float = WILSON_Z_95_ONE_SIDED) -> float | None:
+def _wilson_interval(
+    successes: float, n: int, z: float = WILSON_Z_95_ONE_SIDED
+) -> tuple[float | None, float | None]:
     if n <= 0:
-        return None
+        return None, None
     rate = successes / n
     z2 = z * z
     denom = 1.0 + z2 / n
     centre = rate + z2 / (2.0 * n)
     spread = z * sqrt((rate * (1.0 - rate) / n) + (z2 / (4.0 * n * n)))
-    return max(0.0, (centre - spread) / denom)
+    lower = max(0.0, (centre - spread) / denom)
+    upper = min(1.0, (centre + spread) / denom)
+    return lower, upper
+
+
+def _wilson_lower(successes: float, n: int, z: float = WILSON_Z_95_ONE_SIDED) -> float | None:
+    lower, _upper = _wilson_interval(successes, n, z)
+    return lower
+
+
+def _sigmoid(value: float) -> float:
+    if value >= 0.0:
+        scaled = exp(-value)
+        return 1.0 / (1.0 + scaled)
+    scaled = exp(value)
+    return scaled / (1.0 + scaled)
+
+
+def _calibration_fit(
+    outcomes: Sequence[float], probabilities: Sequence[float]
+) -> dict[str, Any]:
+    """Descriptive logistic calibration fit: logit(P(y=1)) = a + b*logit(p).
+
+    This is a read-only diagnostic on independent observations. It never
+    refits or changes the reviewed model or calibrator.
+    """
+    def not_estimable(reason: str) -> dict[str, Any]:
+        return {
+            "status": "NOT_ESTIMABLE", "reason": reason,
+            "intercept": None, "slope": None,
+        }
+
+    n = len(outcomes)
+    if n < 2:
+        return not_estimable("INSUFFICIENT_OBSERVATIONS")
+    if any(not 0.0 < p < 1.0 for p in probabilities):
+        return not_estimable("BOUNDARY_PROBABILITY")
+    if min(outcomes) == max(outcomes):
+        return not_estimable("CONSTANT_OUTCOME")
+    logits = [log(p / (1.0 - p)) for p in probabilities]
+    if max(logits) - min(logits) <= 1e-12:
+        return not_estimable("CONSTANT_PROBABILITY")
+
+    intercept = 0.0
+    slope = 0.0
+    converged = False
+    for _iteration in range(100):
+        mus = [_sigmoid(intercept + slope * x) for x in logits]
+        gradient_0 = sum(y - m for y, m in zip(outcomes, mus))
+        gradient_1 = sum(x * (y - m) for x, y, m in zip(logits, outcomes, mus))
+        weights = [m * (1.0 - m) for m in mus]
+        information_00 = sum(weights)
+        information_01 = sum(w * x for w, x in zip(weights, logits))
+        information_11 = sum(w * x * x for w, x in zip(weights, logits))
+        determinant = information_00 * information_11 - information_01 * information_01
+        if abs(determinant) <= 1e-15:
+            return not_estimable("SINGULAR_INFORMATION")
+        step_0 = (information_11 * gradient_0 - information_01 * gradient_1) / determinant
+        step_1 = (-information_01 * gradient_0 + information_00 * gradient_1) / determinant
+        if not (isfinite(step_0) and isfinite(step_1)):
+            return not_estimable("NUMERICAL_FAILURE")
+        intercept += step_0
+        slope += step_1
+        if max(abs(step_0), abs(step_1)) <= 1e-11:
+            converged = True
+            break
+    if not converged or not (isfinite(intercept) and isfinite(slope)):
+        return not_estimable("NOT_CONVERGED")
+    return {
+        "status": "ESTIMATED", "reason": None,
+        "intercept": intercept, "slope": slope,
+    }
 
 
 def _metrics(
@@ -124,12 +205,16 @@ def _metrics(
             "observed_rate": observed, "absolute_gap": abs(observed - avg_p),
         })
 
-    # Rows on the same event contract are not independent observations, so the
-    # Wilson diagnostic uses one mean per independent group instead of raw row
-    # count. Each group counts once, even when it holds two sides.
+    # Rows on the same event contract are not independent observations, so all
+    # inferential diagnostics use one mean per independent group instead of raw
+    # row count. Each group counts once, even when it holds two sides.
     groups = independent_groups if independent_groups is not None else [[r] for r in rows]
     independent_outcomes = [
         sum(int(r["outcome"]) for r in group) / len(group) for group in groups
+    ]
+    independent_probabilities = [
+        sum(float(r["calibrated_probability"]) for r in group) / len(group)
+        for group in groups
     ]
     independent_lower_bounds = [
         sum(float(r["calibrated_lower_bound"]) for r in group) / len(group)
@@ -137,24 +222,86 @@ def _metrics(
     ]
     independent_n = len(independent_outcomes)
     independent_successes = sum(independent_outcomes)
+    independent_hit_rate = independent_successes / independent_n
     independent_mean_lb = sum(independent_lower_bounds) / independent_n
     wilson = _wilson_lower(independent_successes, independent_n)
+    wilson_two_lower, wilson_two_upper = _wilson_interval(
+        independent_successes, independent_n, WILSON_Z_95_TWO_SIDED)
+
+    coverage = (
+        min(independent_hit_rate / independent_mean_lb, 1.0)
+        if independent_mean_lb > 0.0 else 1.0
+    )
+    row_level_coverage = min(hit_rate / mean_lb, 1.0) if mean_lb > 0.0 else 1.0
+    coverage_interval = {
+        "method": "WILSON_95_TWO_SIDED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_CAPPED_AT_ONE",
+        "lower": (min(wilson_two_lower / independent_mean_lb, 1.0)
+                  if independent_mean_lb > 0.0 else 1.0),
+        "upper": (min(wilson_two_upper / independent_mean_lb, 1.0)
+                  if independent_mean_lb > 0.0 else 1.0),
+    }
+
+    lower_bound_bins: list[dict[str, Any]] = []
+    violation_bins: list[int] = []
+    for index in range(ECE_BIN_COUNT):
+        low, high = index / ECE_BIN_COUNT, (index + 1) / ECE_BIN_COUNT
+        members = [
+            (lb, y) for lb, y in zip(independent_lower_bounds, independent_outcomes)
+            if low <= lb < high or (index == ECE_BIN_COUNT - 1 and lb == 1.0)
+        ]
+        if not members:
+            continue
+        avg_lb = sum(lb for lb, _ in members) / len(members)
+        observed = sum(y for _, y in members) / len(members)
+        violated = observed < avg_lb
+        if violated:
+            violation_bins.append(index)
+        lower_bound_bins.append({
+            "bin": index, "lower_edge": low, "upper_edge": high,
+            "n": len(members), "mean_lower_bound": avg_lb,
+            "observed_rate": observed, "absolute_gap": abs(observed - avg_lb),
+            "coverage": (min(observed / avg_lb, 1.0) if avg_lb > 0.0 else 1.0),
+            "observed_below_lower_bound": violated,
+        })
+
+    calibration_fit = _calibration_fit(
+        independent_outcomes, independent_probabilities)
     return {
         "n": n,
         "mean_calibrated_probability": mean_p,
         "observed_hit_rate": hit_rate,
+        "independent_hit_rate": independent_hit_rate,
         "calibration_bias_observed_minus_predicted": hit_rate - mean_p,
         "brier_score": brier,
         "log_loss": log_loss,
         "ece_10_equal_width_bins": ece,
+        "calibration_bin_count": len(bins),
         "calibration_bins": bins,
+        "calibration_fit_status": calibration_fit["status"],
+        "calibration_fit_reason": calibration_fit["reason"],
+        "calibration_fit_n": independent_n,
+        "calibration_intercept": calibration_fit["intercept"],
+        "calibration_slope": calibration_fit["slope"],
         "mean_calibrated_lower_bound": mean_lb,
         "independent_mean_calibrated_lower_bound": independent_mean_lb,
         "wilson_95_one_sided_lower_hit_rate": wilson,
+        "wilson_95_two_sided_lower_hit_rate": wilson_two_lower,
+        "wilson_95_two_sided_upper_hit_rate": wilson_two_upper,
         "wilson_independent_n": independent_n,
         "wilson_independent_successes": independent_successes,
         "lower_bound_empirical_gap": hit_rate - mean_lb,
         "lower_bound_wilson_gap": None if wilson is None else wilson - independent_mean_lb,
+        "lower_bound_empirical_coverage": coverage,
+        "row_level_lower_bound_empirical_coverage": row_level_coverage,
+        "lower_bound_coverage_shortfall": max(0.0, 1.0 - coverage),
+        "lower_bound_coverage_confidence_interval": coverage_interval,
+        "lower_bound_coverage_interpretation": (
+            "OBSERVED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_CAPPED_AT_ONE_"
+            "NOT_A_PER_ROW_GUARANTEE"
+        ),
+        "lower_bound_reliability_bins": lower_bound_bins,
+        "lower_bound_reliability_violation_bins": violation_bins,
+        "lower_bound_reliability_violation_count": len(violation_bins),
     }
 
 
@@ -269,6 +416,140 @@ def _registry_result(blockers: list[str], matched_id: str | None) -> dict[str, A
     }
 
 
+def check_runtime_identity_attestation(
+    attestation: Mapping[str, Any] | None,
+    *,
+    reviewer_identity: str,
+    implementation_owner: str,
+    cohort_identity: Mapping[str, Any] | None,
+    now: datetime | str | None = None,
+) -> dict[str, Any]:
+    """Validate a supplied runtime identity attestation without side effects.
+
+    The check verifies declared bindings only. It does not hold a trust root or
+    signature key, so a valid result is not cryptographic authentication.
+    """
+    if not isinstance(attestation, Mapping):
+        return _runtime_attestation_result(
+            ["RUNTIME_IDENTITY_ATTESTATION_INVALID"], None, reviewer_identity,
+            implementation_owner)
+
+    attestation_id = str(attestation.get("attestation_id") or "").strip()
+    label = attestation_id or "UNKNOWN"
+    missing = [
+        key for key in _RUNTIME_ATTESTATION_REQUIRED
+        if not isinstance(attestation.get(key), str) or not attestation[key].strip()
+    ]
+    blockers: list[str] = []
+    if missing:
+        blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_INVALID:{label}")
+    if attestation.get("can_execute") is not False:
+        blockers.append(
+            f"RUNTIME_IDENTITY_ATTESTATION_CAN_EXECUTE_FORBIDDEN:{label}")
+    if str(attestation.get("attestation_status") or "").strip().upper() != "VERIFIED":
+        blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_NOT_VERIFIED:{label}")
+    runtime_code_sha256 = str(attestation.get("runtime_code_sha256") or "").strip().lower()
+    if not _sha256(runtime_code_sha256):
+        blockers.append(
+            f"RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_SHA_INVALID:{label}")
+    if (not isinstance(attestation.get("reviewer_identity"), str)
+            or attestation["reviewer_identity"].strip() != str(reviewer_identity or "").strip()):
+        blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_REVIEWER_MISMATCH:{label}")
+    if (not isinstance(attestation.get("implementation_owner"), str)
+            or attestation["implementation_owner"].strip() != str(implementation_owner or "").strip()):
+        blockers.append(
+            f"RUNTIME_IDENTITY_ATTESTATION_IMPLEMENTATION_OWNER_MISMATCH:{label}")
+    attester = str(attestation.get("attested_by") or "").strip()
+    if not attester or attester in {
+            str(reviewer_identity or "").strip(), str(implementation_owner or "").strip()}:
+        blockers.append(
+            f"RUNTIME_IDENTITY_ATTESTATION_ATTESTER_NOT_INDEPENDENT:{label}")
+
+    if not isinstance(cohort_identity, Mapping):
+        blockers.append("RUNTIME_IDENTITY_ATTESTATION_COHORT_UNAVAILABLE")
+    else:
+        cohort_artifact = str(cohort_identity.get("artifact_sha256") or "").strip().lower()
+        cohort_calibrator = str(cohort_identity.get("calibrator_sha256") or "").strip().lower()
+        if not _sha256(cohort_artifact) or not _sha256(cohort_calibrator):
+            blockers.append("RUNTIME_IDENTITY_ATTESTATION_COHORT_UNAVAILABLE")
+        else:
+            if str(attestation.get("artifact_sha256") or "").strip().lower() != cohort_artifact:
+                blockers.append(
+                    f"RUNTIME_IDENTITY_ATTESTATION_ARTIFACT_MISMATCH:{label}")
+            if str(attestation.get("calibrator_sha256") or "").strip().lower() != cohort_calibrator:
+                blockers.append(
+                    f"RUNTIME_IDENTITY_ATTESTATION_CALIBRATOR_MISMATCH:{label}")
+
+    issued_time = _aware_time(attestation.get("issued_at"))
+    expires_time = _aware_time(attestation.get("expires_at"))
+    reference_time: datetime | None
+    if now is None:
+        reference_time = datetime.now(timezone.utc)
+    elif isinstance(now, str):
+        reference_time = _aware_time(now)
+    elif isinstance(now, datetime) and now.tzinfo is not None:
+        reference_time = now.astimezone(timezone.utc)
+    else:
+        reference_time = None
+    if issued_time is None or expires_time is None or reference_time is None:
+        blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_INVALID_TIMESTAMP:{label}")
+    elif expires_time <= issued_time:
+        blockers.append(
+            f"RUNTIME_IDENTITY_ATTESTATION_INVALID_VALIDITY_WINDOW:{label}")
+    elif issued_time > reference_time:
+        blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_NOT_YET_VALID:{label}")
+    elif expires_time <= reference_time:
+        blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_EXPIRED:{label}")
+
+    result = _runtime_attestation_result(
+        blockers, attestation_id or None, reviewer_identity, implementation_owner)
+    result.update({
+        "runtime_id": str(attestation.get("runtime_id") or "").strip() or None,
+        "runtime_environment": str(attestation.get("runtime_environment") or "").strip() or None,
+        "runtime_code_sha256": runtime_code_sha256 or None,
+        "attested_by": attester or None,
+        "attestation_receipt_ref": (
+            str(attestation.get("attestation_receipt_ref") or "").strip() or None),
+        "attestation_status": (
+            str(attestation.get("attestation_status") or "").strip() or None),
+    })
+    return result
+
+
+def _runtime_attestation_result(
+    blockers: list[str], attestation_id: str | None,
+    reviewer_identity: str, implementation_owner: str,
+) -> dict[str, Any]:
+    blockers = sorted(set(blockers))
+    valid = not blockers
+    return {
+        "status": (
+            "RUNTIME_IDENTITY_ATTESTATION_VALID" if valid
+            else "RUNTIME_IDENTITY_ATTESTATION_INVALID"
+        ),
+        "attested": valid,
+        "blockers": blockers,
+        "attestation_id": attestation_id,
+        "reviewer_identity": reviewer_identity,
+        "implementation_owner": implementation_owner,
+        "interpretation": (
+            "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED"
+        ),
+        "certification_recommendation": "NOT_ISSUED",
+        "probability_publishable": False,
+        "can_execute": CAN_EXECUTE,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+
+
+def _reviewer_identity_check(runtime_check: Mapping[str, Any] | None) -> str:
+    if runtime_check is None:
+        return "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED"
+    if runtime_check.get("attested") is True:
+        return "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED"
+    return "RUNTIME_IDENTITY_ATTESTATION_REJECTED"
+
+
 def evaluate_statistical_evidence(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -278,6 +559,7 @@ def evaluate_statistical_evidence(
     outcome_review_ref: str,
     exact_cohort_ref: str,
     certification_registry: Sequence[Mapping[str, Any]] | Mapping[str, Any] | None = None,
+    runtime_identity_attestation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and recompute one exact fitted-model cohort; never issue certification."""
     blockers: list[str] = []
@@ -418,6 +700,16 @@ def evaluate_statistical_evidence(
             certification_registry, cohort_payload or {})
         if not registry_check["consistent"]:
             blockers.extend(registry_check["blockers"])
+    runtime_check: dict[str, Any] | None = None
+    if runtime_identity_attestation is not None:
+        runtime_check = check_runtime_identity_attestation(
+            runtime_identity_attestation,
+            reviewer_identity=reviewer_identity,
+            implementation_owner=implementation_owner,
+            cohort_identity=cohort_payload,
+        )
+        if not runtime_check["attested"]:
+            blockers.extend(runtime_check["blockers"])
 
     if blockers:
         return {
@@ -429,8 +721,11 @@ def evaluate_statistical_evidence(
             "certification_registry_check": (
                 registry_check if registry_check is not None else "NOT_CHECKED"
             ),
+            "runtime_identity_attestation_check": (
+                runtime_check if runtime_check is not None else "NOT_PROVIDED"
+            ),
             "reviewer_identity": reviewer_identity,
-            "reviewer_identity_check": "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED",
+            "reviewer_identity_check": _reviewer_identity_check(runtime_check),
             "review_role": REVIEWER_ID,
             "certification_recommendation": "NOT_ISSUED",
             "probability_publishable": False,
@@ -457,8 +752,11 @@ def evaluate_statistical_evidence(
         "certification_registry_check": (
             registry_check if registry_check is not None else "NOT_CHECKED"
         ),
+        "runtime_identity_attestation_check": (
+            runtime_check if runtime_check is not None else "NOT_PROVIDED"
+        ),
         "reviewer_identity": reviewer_identity,
-        "reviewer_identity_check": "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED",
+        "reviewer_identity_check": _reviewer_identity_check(runtime_check),
         "review_role": REVIEWER_ID,
         "certification_recommendation": "NOT_ISSUED",
         "interpretation": "DESCRIPTIVE_RECOMPUTATION_ONLY_REQUIRES_INDEPENDENT_STATISTICAL_JUDGMENT_AND_GOVERNED_POLICY",
@@ -470,4 +768,5 @@ def evaluate_statistical_evidence(
 
 __all__ = ["CAN_EXECUTE", "PROBABILITY_PUBLISHABLE", "TERMINAL_AUTHORITY",
            "REVIEWER_ID", "check_certification_registry_consistency",
+           "check_runtime_identity_attestation",
            "evaluate_statistical_evidence"]

@@ -1,6 +1,11 @@
+from math import log
+
 import pytest
 
-from v17.sirt_statistical_review import _wilson_lower, evaluate_statistical_evidence
+from v17.sirt_statistical_review import (
+    _wilson_interval, _wilson_lower, check_runtime_identity_attestation,
+    evaluate_statistical_evidence,
+)
 
 
 def make_row(i, **overrides):
@@ -467,3 +472,228 @@ def test_whitespace_only_other_identifiers_are_blocked():
     assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
     assert "ROW_0_MISSING_FIELDS:prediction_id,selection_side" in result["blockers"]
     assert result["metrics"] is None
+
+
+def runtime_attestation(**overrides):
+    attestation = {
+        "attestation_id": "runtime-att-1",
+        "reviewer_identity": "SIRT_STATS_REVIEWER",
+        "implementation_owner": "NCAAB_ENGINEERING",
+        "runtime_id": "sirt-stats-reviewer-runtime-1",
+        "runtime_environment": "ISOLATED_REVIEW_RUNTIME",
+        "runtime_code_sha256": "e" * 64,
+        "attestation_status": "VERIFIED",
+        "attested_by": "SIRT_INDEPENDENT_ATTESTER",
+        "attestation_receipt_ref": "runtime-attestation-receipt-1",
+        "artifact_sha256": "a" * 64,
+        "calibrator_sha256": "b" * 64,
+        "issued_at": "2020-01-01T00:00:00Z",
+        "expires_at": "2099-01-01T00:00:00Z",
+        "can_execute": False,
+    }
+    attestation.update(overrides)
+    return attestation
+
+
+def evaluate_attested(rows, attestation):
+    return evaluate_statistical_evidence(
+        rows,
+        reviewer_identity="SIRT_STATS_REVIEWER",
+        implementation_owner="NCAAB_ENGINEERING",
+        source_review_ref="source-review-receipt",
+        outcome_review_ref="outcome-review-receipt",
+        exact_cohort_ref="exact-cohort-manifest",
+        runtime_identity_attestation=attestation,
+    )
+
+
+def test_calibration_intercept_and_slope_are_reported_when_estimable():
+    rows = [
+        make_row(index, calibrated_probability=0.25, calibrated_lower_bound=0.1,
+                 outcome=outcome)
+        for index, outcome in enumerate((0, 0, 1), start=1)
+    ] + [
+        make_row(index, calibrated_probability=0.75, calibrated_lower_bound=0.5,
+                 outcome=outcome)
+        for index, outcome in enumerate((0, 1, 1), start=4)
+    ]
+    metrics = evaluate(rows)["metrics"]
+    assert metrics["calibration_fit_status"] == "ESTIMATED"
+    assert metrics["calibration_fit_reason"] is None
+    assert metrics["calibration_fit_n"] == 6
+    assert metrics["calibration_intercept"] == pytest.approx(0.0, abs=1e-9)
+    assert metrics["calibration_slope"] == pytest.approx(log(2) / log(3), abs=1e-9)
+    assert metrics["calibration_bin_count"] == len(metrics["calibration_bins"])
+
+
+def test_calibration_fit_reports_not_estimable_cases():
+    constant_probability = evaluate([make_row(i) for i in range(1, 5)])["metrics"]
+    assert constant_probability["calibration_fit_status"] == "NOT_ESTIMABLE"
+    assert constant_probability["calibration_fit_reason"] == "CONSTANT_PROBABILITY"
+    assert constant_probability["calibration_intercept"] is None
+    assert constant_probability["calibration_slope"] is None
+
+    boundary = evaluate([
+        make_row(1, calibrated_probability=0.0, calibrated_lower_bound=0.0, outcome=0),
+        make_row(2, calibrated_probability=0.5, calibrated_lower_bound=0.4, outcome=1),
+    ])["metrics"]
+    assert boundary["calibration_fit_reason"] == "BOUNDARY_PROBABILITY"
+
+    single = evaluate([make_row(1)])["metrics"]
+    assert single["calibration_fit_reason"] == "INSUFFICIENT_OBSERVATIONS"
+
+    constant_outcome = evaluate([
+        make_row(1, calibrated_probability=0.3, calibrated_lower_bound=0.2, outcome=1),
+        make_row(2, calibrated_probability=0.7, calibrated_lower_bound=0.5, outcome=1),
+    ])["metrics"]
+    assert constant_outcome["calibration_fit_reason"] == "CONSTANT_OUTCOME"
+
+
+def test_calibration_fit_uses_independent_event_groups():
+    home = make_row(
+        1, selection_side="HOME", calibrated_probability=0.7,
+        calibrated_lower_bound=0.6, outcome=1,
+    )
+    away = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="AWAY",
+        calibrated_probability=0.5, calibrated_lower_bound=0.4, outcome=0,
+        prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    result = evaluate([home, away])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    metrics = result["metrics"]
+    assert metrics["independent_observation_count"] == 1
+    assert metrics["calibration_fit_n"] == 1
+    assert metrics["calibration_fit_status"] == "NOT_ESTIMABLE"
+    assert metrics["calibration_fit_reason"] == "INSUFFICIENT_OBSERVATIONS"
+
+
+def test_lower_bound_coverage_report_includes_interval_bins_and_shortfall():
+    rows = [
+        make_row(index, calibrated_probability=0.7, calibrated_lower_bound=0.6,
+                 outcome=outcome)
+        for index, outcome in enumerate((1, 0, 0, 0), start=1)
+    ]
+    metrics = evaluate(rows)["metrics"]
+    assert metrics["independent_hit_rate"] == pytest.approx(0.25)
+    assert metrics["independent_mean_calibrated_lower_bound"] == pytest.approx(0.6)
+    assert metrics["lower_bound_empirical_coverage"] == pytest.approx(0.25 / 0.6)
+    assert metrics["row_level_lower_bound_empirical_coverage"] == pytest.approx(0.25 / 0.6)
+    assert metrics["lower_bound_coverage_shortfall"] == pytest.approx(1.0 - 0.25 / 0.6)
+    expected_lower, expected_upper = _wilson_interval(1, 4, z=1.959963984540054)
+    assert metrics["wilson_95_two_sided_lower_hit_rate"] == pytest.approx(expected_lower)
+    assert metrics["wilson_95_two_sided_upper_hit_rate"] == pytest.approx(expected_upper)
+    interval = metrics["lower_bound_coverage_confidence_interval"]
+    assert interval["lower"] == pytest.approx(min(expected_lower / 0.6, 1.0))
+    assert interval["upper"] == pytest.approx(min(expected_upper / 0.6, 1.0))
+    assert metrics["lower_bound_reliability_violation_bins"] == [6]
+    assert metrics["lower_bound_reliability_violation_count"] == 1
+    bin_6 = next(b for b in metrics["lower_bound_reliability_bins"] if b["bin"] == 6)
+    assert bin_6["n"] == 4
+    assert bin_6["mean_lower_bound"] == pytest.approx(0.6)
+    assert bin_6["observed_rate"] == pytest.approx(0.25)
+    assert bin_6["observed_below_lower_bound"] is True
+
+
+def test_lower_bound_coverage_uses_independent_event_groups():
+    home, away = two_sided_rows()
+    metrics = evaluate([home, away])["metrics"]
+    assert metrics["independent_observation_count"] == 1
+    assert metrics["lower_bound_empirical_coverage"] == pytest.approx(1.0)
+    assert sum(b["n"] for b in metrics["lower_bound_reliability_bins"]) == 1
+    interval = metrics["lower_bound_coverage_confidence_interval"]
+    assert 0.0 <= interval["lower"] <= interval["upper"] <= 1.0
+
+
+def test_valid_runtime_identity_attestation_binds_reviewer_and_cohort():
+    result = evaluate_attested([make_row(1)], runtime_attestation())
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    check = result["runtime_identity_attestation_check"]
+    assert check["status"] == "RUNTIME_IDENTITY_ATTESTATION_VALID"
+    assert check["attested"] is True
+    assert check["attestation_id"] == "runtime-att-1"
+    assert check["runtime_id"] == "sirt-stats-reviewer-runtime-1"
+    assert check["interpretation"] == (
+        "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED")
+    assert check["certification_recommendation"] == "NOT_ISSUED"
+    assert check["probability_publishable"] is False
+    assert check["can_execute"] is False
+    assert check["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    assert result["reviewer_identity_check"] == (
+        "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED")
+    assert result["can_execute"] is False
+    assert result["probability_publishable"] is False
+    assert result["certification_recommendation"] == "NOT_ISSUED"
+
+
+def test_absent_runtime_identity_attestation_stays_unauthenticated():
+    result = evaluate([make_row(1)])
+    assert result["runtime_identity_attestation_check"] == "NOT_PROVIDED"
+    assert result["reviewer_identity_check"] == "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED"
+
+
+def test_runtime_identity_attestation_rejects_identity_and_scope_defects():
+    cases = [
+        ({"reviewer_identity": "NCAAB_ENGINEERING"},
+         "RUNTIME_IDENTITY_ATTESTATION_REVIEWER_MISMATCH:runtime-att-1"),
+        ({"implementation_owner": "OTHER_OWNER"},
+         "RUNTIME_IDENTITY_ATTESTATION_IMPLEMENTATION_OWNER_MISMATCH:runtime-att-1"),
+        ({"attested_by": "SIRT_STATS_REVIEWER"},
+         "RUNTIME_IDENTITY_ATTESTATION_ATTESTER_NOT_INDEPENDENT:runtime-att-1"),
+        ({"attestation_status": "PENDING"},
+         "RUNTIME_IDENTITY_ATTESTATION_NOT_VERIFIED:runtime-att-1"),
+        ({"can_execute": True},
+         "RUNTIME_IDENTITY_ATTESTATION_CAN_EXECUTE_FORBIDDEN:runtime-att-1"),
+        ({"runtime_code_sha256": "not-a-sha"},
+         "RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_SHA_INVALID:runtime-att-1"),
+        ({"artifact_sha256": "f" * 64},
+         "RUNTIME_IDENTITY_ATTESTATION_ARTIFACT_MISMATCH:runtime-att-1"),
+        ({"calibrator_sha256": "f" * 64},
+         "RUNTIME_IDENTITY_ATTESTATION_CALIBRATOR_MISMATCH:runtime-att-1"),
+    ]
+    for overrides, blocker in cases:
+        result = evaluate_attested([make_row(1)], runtime_attestation(**overrides))
+        assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+        assert blocker in result["blockers"]
+        assert result["metrics"] is None
+        assert result["reviewer_identity_check"] == "RUNTIME_IDENTITY_ATTESTATION_REJECTED"
+        assert result["can_execute"] is False
+
+
+def test_runtime_identity_attestation_rejects_bad_timing():
+    cases = [
+        ({"issued_at": "2019-01-01T00:00:00Z", "expires_at": "2020-01-01T00:00:00Z"},
+         "RUNTIME_IDENTITY_ATTESTATION_EXPIRED:runtime-att-1"),
+        ({"issued_at": "2098-01-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z"},
+         "RUNTIME_IDENTITY_ATTESTATION_NOT_YET_VALID:runtime-att-1"),
+        ({"issued_at": "2099-01-02T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z"},
+         "RUNTIME_IDENTITY_ATTESTATION_INVALID_VALIDITY_WINDOW:runtime-att-1"),
+        ({"issued_at": "not-a-date"},
+         "RUNTIME_IDENTITY_ATTESTATION_INVALID_TIMESTAMP:runtime-att-1"),
+    ]
+    for overrides, blocker in cases:
+        result = evaluate_attested([make_row(1)], runtime_attestation(**overrides))
+        assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+        assert blocker in result["blockers"]
+
+
+def test_malformed_runtime_identity_attestation_fails_closed():
+    not_a_mapping = evaluate_attested([make_row(1)], "attested")
+    assert not_a_mapping["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "RUNTIME_IDENTITY_ATTESTATION_INVALID" in not_a_mapping["blockers"]
+
+    incomplete = runtime_attestation()
+    del incomplete["runtime_code_sha256"]
+    missing_field = evaluate_attested([make_row(1)], incomplete)
+    assert "RUNTIME_IDENTITY_ATTESTATION_INVALID:runtime-att-1" in missing_field["blockers"]
+
+    direct = check_runtime_identity_attestation(
+        None,
+        reviewer_identity="SIRT_STATS_REVIEWER",
+        implementation_owner="NCAAB_ENGINEERING",
+        cohort_identity={},
+    )
+    assert direct["attested"] is False
+    assert "RUNTIME_IDENTITY_ATTESTATION_INVALID" in direct["blockers"]
+    assert direct["can_execute"] is False
+    assert direct["certification_recommendation"] == "NOT_ISSUED"
