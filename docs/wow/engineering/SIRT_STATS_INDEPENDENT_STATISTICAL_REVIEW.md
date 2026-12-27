@@ -7,7 +7,7 @@
 
 ## Purpose
 
-SIRT-Stats is a statistical-review function within the existing SIRT assurance workstream, not a second SIRT agent, scheduler, database, or approval chain. It independently recomputes descriptive forecast-quality metrics from exact, immutable, pregame prediction and official settlement evidence. It checks cohort identity, chronology, uniqueness, artifact/calibrator/dataset identity, probability validity and lower-bound consistency.
+SIRT-Stats is a statistical-review function within the existing SIRT assurance workstream, not a second SIRT agent, scheduler, database, or approval chain. It independently recomputes descriptive forecast-quality metrics from exact, immutable, pregame prediction and official settlement evidence. It checks cohort identity, chronology, uniqueness, artifact/calibrator/dataset identity, probability validity, lower-bound consistency, runtime identity attestation bindings and optional read-only certification registry consistency.
 
 The evaluator is a deterministic support tool. It is not itself the independent reviewer, does not authenticate source records merely because references are supplied, and never issues a certification decision.
 
@@ -16,12 +16,15 @@ The evaluator is a deterministic support tool. It is not itself the independent 
 `artifacts/wow-engine/v17/sirt_statistical_review.py` provides a pure, read-only evidence evaluator. It returns:
 - Brier score and log loss;
 - ten-bin equal-width ECE and bin-level reliability detail;
+- descriptive calibration intercept and slope when independently estimable;
 - mean calibrated probability, observed hit rate and calibration bias;
-- mean calibrated lower bound, one-sided 95% Wilson lower hit-rate diagnostic, and empirical lower-bound gaps;
+- independent-group hit rate, lower-bound relative attainment, lower-bound reliability bins, and Wilson hit-rate intervals when observations are not dependent;
 - exact cohort identity and evidence references;
-- typed blockers for duplicates, mixed artifacts/calibrators/datasets, invalid timestamps, temporal leakage, invalid probabilities/bounds, missing evidence references and unproven reviewer separation.
+- runtime identity attestation binding checks against a caller-supplied expected runtime code hash;
+- optional comparison-only certification registry consistency results;
+- typed blockers for duplicates, mixed artifacts/calibrators/datasets, invalid timestamps, temporal leakage, invalid probabilities/bounds, contradictory two-sided outcomes, missing evidence references and unproven reviewer separation.
 
-The Wilson diagnostic is descriptive, not a certification threshold. The tool does not invent minimum sample sizes, acceptable Brier/log-loss/ECE values, calibration tolerances, or lower-bound coverage targets. Those must come from an already approved, versioned lane policy and be applied by the independent reviewer.
+The Wilson diagnostic is descriptive, not a certification threshold, and is withheld for dependent two-sided groups. Hit rate divided by mean lower bound is relative attainment, not empirical coverage. Formal lower-bound coverage is not estimable from one cohort without known true probabilities. The tool does not invent minimum sample sizes, acceptable Brier/log-loss/ECE values, calibration tolerances, or lower-bound coverage targets. Those must come from an already approved, versioned lane policy and be applied by the independent reviewer.
 
 ## NCAAB first review
 

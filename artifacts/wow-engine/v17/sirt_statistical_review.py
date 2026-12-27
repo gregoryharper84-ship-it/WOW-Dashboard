@@ -248,11 +248,16 @@ def _metrics(
 
     lower_bound_bins: list[dict[str, Any]] = []
     violation_bins: list[int] = []
+    zero_bound_observation_count = sum(
+        1 for lb in independent_lower_bounds if lb <= 0.0)
     for index in range(ECE_BIN_COUNT):
         low, high = index / ECE_BIN_COUNT, (index + 1) / ECE_BIN_COUNT
+        # A zero lower bound proves no reliability and is excluded from the
+        # reliability denominator rather than counted as covered.
         members = [
             (lb, y) for lb, y in zip(independent_lower_bounds, independent_outcomes)
-            if low <= lb < high or (index == ECE_BIN_COUNT - 1 and lb == 1.0)
+            if lb > 0.0 and (
+                low <= lb < high or (index == ECE_BIN_COUNT - 1 and lb == 1.0))
         ]
         if not members:
             continue
@@ -261,27 +266,46 @@ def _metrics(
         covered = observed >= avg_lb
         if not covered:
             violation_bins.append(index)
+        if has_dependent_group:
+            bin_interval: dict[str, float | None] | None = None
+            bin_wilson_status = "WITHHELD_DEPENDENT_GROUP"
+        else:
+            bin_lower, bin_upper = _wilson_interval(
+                sum(y for _, y in members), len(members), WILSON_Z_95_TWO_SIDED)
+            bin_interval = {"lower": bin_lower, "upper": bin_upper}
+            bin_wilson_status = "COMPUTED_INDEPENDENT_OBSERVATIONS"
         lower_bound_bins.append({
             "bin": index, "lower_edge": low, "upper_edge": high,
             "n": len(members), "mean_lower_bound": avg_lb,
             "observed_rate": observed, "absolute_gap": abs(observed - avg_lb),
-            "relative_attainment": (observed / avg_lb if avg_lb > 0.0 else None),
+            "relative_attainment": observed / avg_lb,
             "covered": covered,
             "observed_below_lower_bound": not covered,
+            "observed_rate_wilson_95_interval": bin_interval,
+            "observed_rate_wilson_95_status": bin_wilson_status,
         })
 
     populated_bin_count = len(lower_bound_bins)
     covered_bins = [entry for entry in lower_bound_bins if entry["covered"]]
-    bin_coverage = (
+    informative_observation_count = sum(entry["n"] for entry in lower_bound_bins)
+    bin_pass_fraction = (
         len(covered_bins) / populated_bin_count if populated_bin_count else None
     )
-    observation_coverage = (
-        sum(entry["n"] for entry in covered_bins) / independent_n
-        if independent_n else None
+    observation_pass_fraction = (
+        sum(entry["n"] for entry in covered_bins) / informative_observation_count
+        if informative_observation_count else None
     )
 
-    calibration_fit = _calibration_fit(
-        independent_outcomes, independent_probabilities)
+    if has_dependent_group:
+        calibration_fit = {
+            "status": "NOT_ESTIMABLE",
+            "reason": "DEPENDENT_GROUP_FRACTIONAL_OUTCOMES",
+            "intercept": None,
+            "slope": None,
+        }
+    else:
+        calibration_fit = _calibration_fit(
+            independent_outcomes, independent_probabilities)
     return {
         "n": n,
         "mean_calibrated_probability": mean_p,
@@ -314,13 +338,20 @@ def _metrics(
         "lower_bound_relative_attainment_interpretation": (
             "OBSERVED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_NOT_EMPIRICAL_COVERAGE"
         ),
-        "lower_bound_reliability_bin_coverage": bin_coverage,
-        "lower_bound_reliability_observation_coverage": observation_coverage,
-        "lower_bound_reliability_covered_bin_count": len(covered_bins),
+        "lower_bound_formal_coverage_status": (
+            "NOT_ESTIMABLE_FROM_SINGLE_COHORT_WITHOUT_KNOWN_TRUE_PROBABILITIES"
+        ),
+        "lower_bound_reliability_bin_pass_fraction": bin_pass_fraction,
+        "lower_bound_reliability_observation_pass_fraction": observation_pass_fraction,
+        "lower_bound_reliability_passing_bin_count": len(covered_bins),
+        "lower_bound_reliability_informative_bin_count": populated_bin_count,
         "lower_bound_reliability_populated_bin_count": populated_bin_count,
-        "lower_bound_reliability_coverage_method": (
-            "EQUAL_WIDTH_LOWER_BOUND_BIN_RELIABILITY_ON_INDEPENDENT_GROUPS_"
-            "NOT_FORMAL_CONFIDENCE_COVERAGE"
+        "lower_bound_reliability_informative_observation_count": (
+            informative_observation_count),
+        "lower_bound_noninformative_zero_bound_count": zero_bound_observation_count,
+        "lower_bound_reliability_method": (
+            "EQUAL_WIDTH_LOWER_BOUND_BIN_RELIABILITY_EXCLUDING_ZERO_BOUNDS_"
+            "ON_INDEPENDENT_GROUPS_NOT_FORMAL_COVERAGE"
         ),
         "lower_bound_reliability_bins": lower_bound_bins,
         "lower_bound_reliability_violation_bins": violation_bins,
@@ -450,8 +481,10 @@ def check_runtime_identity_attestation(
 ) -> dict[str, Any]:
     """Validate a supplied runtime identity attestation without side effects.
 
-    The check verifies declared bindings only. It does not hold a trust root or
-    signature key, so a valid result is not cryptographic authentication.
+    The check verifies declared bindings and compares the runtime code hash with
+    a caller-supplied expected hash. It does not hold a trust root or signature
+    key, so a valid result is not cryptographic authentication and the expected
+    hash is not independently authenticated by this evaluator.
     """
     if not isinstance(attestation, Mapping):
         return _runtime_attestation_result(
@@ -477,8 +510,9 @@ def check_runtime_identity_attestation(
         blockers.append(
             f"RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_SHA_INVALID:{label}")
     expected_code_sha256 = str(expected_runtime_code_sha256 or "").strip().lower()
-    if not _sha256(expected_code_sha256):
-        blockers.append("RUNTIME_IDENTITY_ATTESTATION_TRUSTED_CODE_HASH_MISSING")
+    expected_code_valid = _sha256(expected_code_sha256)
+    if not expected_code_valid:
+        blockers.append("RUNTIME_IDENTITY_ATTESTATION_EXPECTED_CODE_HASH_MISSING")
     elif runtime_code_sha256 != expected_code_sha256:
         blockers.append(
             f"RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_MISMATCH:{label}")
@@ -531,32 +565,34 @@ def check_runtime_identity_attestation(
     elif expires_time <= reference_time:
         blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_EXPIRED:{label}")
 
-    result = _runtime_attestation_result(
-        blockers, attestation_id or None, reviewer_identity, implementation_owner)
-    result.update({
+    details = {
         "runtime_id": str(attestation.get("runtime_id") or "").strip() or None,
         "runtime_environment": str(attestation.get("runtime_environment") or "").strip() or None,
         "runtime_code_sha256": runtime_code_sha256 or None,
         "expected_runtime_code_sha256": (
-            expected_code_sha256 if _sha256(expected_code_sha256) else None),
-        "runtime_code_matches_expected": (
-            result["attested"] and runtime_code_sha256 == expected_code_sha256),
+            expected_code_sha256 if expected_code_valid else None),
+        "runtime_code_matches_expected": bool(
+            _sha256(runtime_code_sha256) and expected_code_valid
+            and runtime_code_sha256 == expected_code_sha256),
         "attested_by": attester or None,
         "attestation_receipt_ref": (
             str(attestation.get("attestation_receipt_ref") or "").strip() or None),
         "attestation_status": (
             str(attestation.get("attestation_status") or "").strip() or None),
-    })
-    return result
+    }
+    return _runtime_attestation_result(
+        blockers, attestation_id or None, reviewer_identity, implementation_owner,
+        details=details)
 
 
 def _runtime_attestation_result(
     blockers: list[str], attestation_id: str | None,
     reviewer_identity: str, implementation_owner: str,
+    *, details: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     blockers = sorted(set(blockers))
     valid = not blockers
-    return {
+    result = {
         "status": (
             "RUNTIME_IDENTITY_ATTESTATION_VALID" if valid
             else "RUNTIME_IDENTITY_ATTESTATION_INVALID"
@@ -566,8 +602,19 @@ def _runtime_attestation_result(
         "attestation_id": attestation_id,
         "reviewer_identity": reviewer_identity,
         "implementation_owner": implementation_owner,
+        "runtime_id": None,
+        "runtime_environment": None,
+        "runtime_code_sha256": None,
+        "expected_runtime_code_sha256": None,
+        "expected_code_hash_anchor": (
+            "CALLER_SUPPLIED_NOT_AUTHENTICATED_BY_EVALUATOR"
+        ),
+        "runtime_code_matches_expected": False,
+        "attested_by": None,
+        "attestation_receipt_ref": None,
+        "attestation_status": None,
         "interpretation": (
-            "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_TRUSTED_RUNTIME_CODE_"
+            "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_CALLER_EXPECTED_RUNTIME_CODE_"
             "NOT_CRYPTOGRAPHICALLY_VERIFIED"
         ),
         "certification_recommendation": "NOT_ISSUED",
@@ -575,6 +622,9 @@ def _runtime_attestation_result(
         "can_execute": CAN_EXECUTE,
         "terminal_authority": TERMINAL_AUTHORITY,
     }
+    if details:
+        result.update(details)
+    return result
 
 
 def _reviewer_identity_check(runtime_check: Mapping[str, Any] | None) -> str:
@@ -582,8 +632,8 @@ def _reviewer_identity_check(runtime_check: Mapping[str, Any] | None) -> str:
         return "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED"
     if runtime_check.get("attested") is True:
         return (
-            "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_AND_EXPECTED_CODE_MATCHED_"
-            "NOT_CRYPTOGRAPHICALLY_VERIFIED"
+            "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_AND_CALLER_EXPECTED_CODE_"
+            "MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED"
         )
     return "RUNTIME_IDENTITY_ATTESTATION_REJECTED"
 
