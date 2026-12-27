@@ -1,6 +1,6 @@
 [
   {
-    "active": false,
+    "active": true,
     "artifact_checksum": "b0178abe250d52bbdd6923056a524121d10b91ab744d7e60a351a7223eebdc2c",
     "artifact_format": "JSON_NFL_PROP_ROLLING_V1",
     "artifact_payload": {
@@ -54,11 +54,11 @@
     "certification_id": "NFL-PASSYDS-OFFLINE-2026-09-20",
     "feature_schema_version": "PROP_FEATURES_V1",
     "feature_transform_version": "NFL_PROP_ROLLING_FORM_V1",
-    "lifecycle_state": "CANDIDATE",
+    "lifecycle_state": "PROSPECTIVE_CERTIFIED",
     "model_artifact_version": "NFL_PASSYDS_ROLLING_FITTED_V1_2026_09_20",
     "model_family": "NFL_PROP_ROLLING_FITTED_V1",
     "probability_publishable": false,
-    "promoted": false,
+    "promoted": true,
     "provider_identity": "WOW_PROP_FITTED_MODEL_V1",
     "source_attribution_required": true,
     "source_license_id": "CC-BY-4.0",
@@ -139,7 +139,7 @@
     }
   },
   {
-    "active": false,
+    "active": true,
     "artifact_checksum": "e6e93c84f6de079c01922ba3e0fddbadac355d959975f712855965aa7e6331fb",
     "artifact_format": "JSON_NFL_PROP_ROLLING_V1",
     "artifact_payload": {
@@ -193,11 +193,11 @@
     "certification_id": "NFL-RUSHYDS-OFFLINE-2026-09-20",
     "feature_schema_version": "PROP_FEATURES_V1",
     "feature_transform_version": "NFL_PROP_ROLLING_FORM_V1",
-    "lifecycle_state": "CANDIDATE",
+    "lifecycle_state": "PROSPECTIVE_CERTIFIED",
     "model_artifact_version": "NFL_RUSHYDS_ROLLING_FITTED_V1_2026_09_20",
     "model_family": "NFL_PROP_ROLLING_FITTED_V1",
     "probability_publishable": false,
-    "promoted": false,
+    "promoted": true,
     "provider_identity": "WOW_PROP_FITTED_MODEL_V1",
     "source_attribution_required": true,
     "source_license_id": "CC-BY-4.0",
@@ -278,7 +278,7 @@
     }
   },
   {
-    "active": false,
+    "active": true,
     "artifact_checksum": "e27831a0d89cf61df882ea27f5efad1983883d2868a3fc914197b070cc2e0178",
     "artifact_format": "JSON_NFL_PROP_ROLLING_V1",
     "artifact_payload": {
@@ -332,11 +332,11 @@
     "certification_id": "NFL-RECYDS-OFFLINE-2026-09-20",
     "feature_schema_version": "PROP_FEATURES_V1",
     "feature_transform_version": "NFL_PROP_ROLLING_FORM_V1",
-    "lifecycle_state": "CANDIDATE",
+    "lifecycle_state": "PROSPECTIVE_CERTIFIED",
     "model_artifact_version": "NFL_RECYDS_ROLLING_FITTED_V1_2026_09_20",
     "model_family": "NFL_PROP_ROLLING_FITTED_V1",
     "probability_publishable": false,
-    "promoted": false,
+    "promoted": true,
     "provider_identity": "WOW_PROP_FITTED_MODEL_V1",
     "source_attribution_required": true,
     "source_license_id": "CC-BY-4.0",
@@ -417,7 +417,7 @@
     }
   },
   {
-    "active": false,
+    "active": true,
     "artifact_checksum": "b193c279c8f3ccd4b365bafa95a19dcd21c0035e8ef5391f2af61463dbc8516d",
     "artifact_format": "JSON_NFL_PROP_ROLLING_V1",
     "artifact_payload": {
@@ -468,11 +468,11 @@
     "certification_id": "NFL-ATTD-OFFLINE-2026-09-20",
     "feature_schema_version": "PROP_FEATURES_V1",
     "feature_transform_version": "NFL_PROP_ROLLING_FORM_V1",
-    "lifecycle_state": "CANDIDATE",
+    "lifecycle_state": "PROSPECTIVE_CERTIFIED",
     "model_artifact_version": "NFL_ATTD_ROLLING_FITTED_V1_2026_09_20",
     "model_family": "NFL_PROP_ROLLING_FITTED_V1",
     "probability_publishable": false,
-    "promoted": false,
+    "promoted": true,
     "provider_identity": "WOW_PROP_FITTED_MODEL_V1",
     "source_attribution_required": true,
     "source_license_id": "CC-BY-4.0",

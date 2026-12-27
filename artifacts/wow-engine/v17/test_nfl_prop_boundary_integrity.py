@@ -125,6 +125,50 @@ def test_lane_capability_does_not_treat_global_prop_availability_as_nfl_stat_aut
     assert result["can_execute"] is False
 
 
+def test_lane_capability_distinguishes_prospective_hold_from_certified_production():
+    cases = (
+        ("PASS_YARDS", "PASSING_YARDS"),
+        ("RUSH_YARDS", "RUSHING_YARDS"),
+        ("REC_YARDS", "RECEIVING_YARDS"),
+        ("ANYTIME_TD", "ANYTIME_TD"),
+    )
+    for requested, canonical in cases:
+        result = subject.prop_lane_capability(_Market(), "NFL", requested)
+        assert result["canonical_stat_type"] == canonical
+        assert result["status"] == "AVAILABLE"
+        assert result["scoreable"] is True
+        assert result["code"] == "PROP_LANE_PROSPECTIVE_HOLD_NOT_PUBLISHABLE"
+        assert result["declared_lane_status"] == "SUPPORTED_HOLD_ONLY"
+        assert result["declared_publication_allowed"] is False
+        assert result["declared_blocker"] == "NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE"
+        assert result["probability_publishable"] is False
+        assert result["can_execute"] is False
+
+
+def test_lane_capability_leaves_nfl_fantasy_and_targets_non_publishable():
+    for stat, declared_status in (("FANTASY_SCORE", "CANDIDATE_ONLY"), ("TARGETS", "BUILD_REQUIRED")):
+        ready = subject.prop_lane_capability(_Market(), "NFL", stat)
+        assert ready["scoreable"] is True
+        assert ready["code"] == "PROP_LANE_NON_PRODUCTION_NOT_PUBLISHABLE"
+        assert ready["declared_lane_status"] == declared_status
+        assert ready["declared_publication_allowed"] is False
+        assert ready["probability_publishable"] is False
+        unavailable = subject.prop_lane_capability(_Market(artifact_ready=False), "NFL", stat)
+        assert unavailable["scoreable"] is False
+        assert unavailable["declared_lane_status"] == declared_status
+        assert unavailable["declared_publication_allowed"] is False
+
+
+def test_mlb_certified_production_lane_keeps_certified_code():
+    result = subject.prop_lane_capability(_Market(), "MLB", "PITCHER_STRIKEOUTS")
+    assert result["scoreable"] is True
+    assert result["code"] == "PROP_LANE_CERTIFIED_PRODUCTION"
+    assert result["declared_lane_status"] == "CERTIFIED_PRODUCTION"
+    assert result["declared_publication_allowed"] is True
+    assert result["probability_publishable"] is False
+    assert result["can_execute"] is False
+
+
 def test_provider_alias_conflict_is_typed_identity_unresolved(monkeypatch):
     monkeypatch.setattr(subject.nfl, "_aware", lambda value: SimpleNamespace(isoformat=lambda: value))
     monkeypatch.setattr(subject.nfl, "_athlete_team", lambda *_args, **_kwargs: "CAR")

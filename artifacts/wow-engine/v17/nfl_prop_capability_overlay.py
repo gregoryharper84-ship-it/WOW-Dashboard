@@ -59,6 +59,12 @@ def build_nfl_prop_lane_runtime(market_api: Any) -> dict[str, Any]:
         "declared_certified_production_lane_count": sum(
             row["declared_lane_status"] == "CERTIFIED_PRODUCTION" for row in lanes
         ),
+        "declared_supported_hold_lane_count": sum(
+            row["declared_lane_status"] == "SUPPORTED_HOLD_ONLY" for row in lanes
+        ),
+        "declared_publication_allowed_lane_count": sum(
+            row["declared_publication_allowed"] is True for row in lanes
+        ),
         "declared_candidate_lane_count": sum(
             row["declared_lane_status"] == "CANDIDATE_ONLY" for row in lanes
         ),

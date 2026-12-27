@@ -254,15 +254,23 @@ def test_fantasy_score_lanes_are_visible_without_granting_authority():
         assert lane.can_execute is False
 
 
-def test_certified_nfl_direct_prop_lanes_are_exact_and_route_specific():
+def test_nfl_direct_prop_lanes_are_exact_prospective_hold_and_route_specific():
     for stat in ("PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"):
         lane = prop_capability("NFL", stat)
-        assert lane.lane_status == CERTIFIED_PRODUCTION
+        assert lane.lane_status == SUPPORTED_HOLD_ONLY
         assert lane.route_active is True
-        assert lane.publication_allowed is True
+        assert lane.publication_allowed is False
+        assert lane.declared_skill_status == "PROSPECTIVE_CERTIFIED"
         assert lane.controlling_specialist == "wow.nfl-player-prop-probability-expert"
-        assert lane.blocker is None
+        assert lane.blocker == "NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE"
+        assert lane.certified_line_support_source == "wow_prop_fitted_model_artifacts"
         assert lane.can_execute is False
+    # Adjacent NFL lanes stay untouched: DFS fantasy is a candidate, TARGETS
+    # requires a distinct opportunity model, and neither gains publication.
+    dfs = prop_capability("NFL", FANTASY_SCORE)
+    assert dfs.lane_status == CANDIDATE_ONLY and dfs.publication_allowed is False
+    targets = prop_capability("NFL", NFL_TARGETS)
+    assert targets.lane_status == BUILD_REQUIRED and targets.publication_allowed is False
 
 
 def test_remaining_cross_sport_build_targets_stay_explicitly_fail_closed():
@@ -333,6 +341,7 @@ def test_manifest_reports_cross_sport_state_without_claiming_universal_model_sup
     assert manifest["declared_lane_count"] == len(lanes)
     assert manifest["route_active_lane_count"] == sum(1 for lane in lanes if lane["route_active"])
     assert manifest["publication_allowed_lane_count"] == sum(1 for lane in lanes if lane["publication_allowed"])
+    assert manifest["supported_hold_lane_count"] == sum(1 for lane in lanes if lane["lane_status"] == SUPPORTED_HOLD_ONLY)
     assert manifest["candidate_lane_count"] == sum(1 for lane in lanes if lane["lane_status"] == CANDIDATE_ONLY)
     assert manifest["build_required_lane_count"] == sum(1 for lane in lanes if lane["lane_status"] == BUILD_REQUIRED)
     assert manifest["sports_declared"] == [
