@@ -105,7 +105,7 @@ class FakeApi:
             return {"sha": MAIN_SHA}
         if url == mod.CURSOR_API + "/v1/me":
             return self.identity
-        if url == mod.CURSOR_API + "/v1/repositories":
+        if url.split("?", 1)[0] == mod.CURSOR_API + "/v1/repositories":
             return self.repositories
         if "/v1/agents" in url:
             if kwargs.get("method") == "POST":
@@ -144,7 +144,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(receipt, {"credential_kind": "user",
                                   "repository_entitled": True})
         self.assertEqual([u for u, _ in api.calls], [
-            mod.CURSOR_API + "/v1/me", mod.CURSOR_API + "/v1/repositories",
+            mod.CURSOR_API + "/v1/me",
+            mod.CURSOR_API + "/v1/repositories?limit=100",
         ])
         self.assertTrue(all(k.get("basic") and k.get("method", "GET") == "GET"
                             for _, k in api.calls))
