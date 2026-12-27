@@ -105,7 +105,7 @@ class FakeApi:
             return {"sha": MAIN_SHA}
         if url == mod.CURSOR_API + "/v1/me":
             return self.identity
-        if url == mod.CURSOR_API + "/v1/repositories":
+        if url.split("?", 1)[0] == mod.CURSOR_API + "/v1/repositories":
             return self.repositories
         if "/v1/agents" in url:
             if kwargs.get("method") == "POST":
@@ -144,7 +144,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(receipt, {"credential_kind": "user",
                                   "repository_entitled": True})
         self.assertEqual([u for u, _ in api.calls], [
-            mod.CURSOR_API + "/v1/me", mod.CURSOR_API + "/v1/repositories",
+            mod.CURSOR_API + "/v1/me",
+            mod.CURSOR_API + "/v1/repositories?limit=100",
         ])
         self.assertTrue(all(k.get("basic") and k.get("method", "GET") == "GET"
                             for _, k in api.calls))
@@ -174,9 +175,12 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(api.comments, [])
 
     def test_malformed_entitlement_inventory_fails_closed(self):
-        for value in ([], {}, {"items": [] , "nextCursor": "more"},
-                      {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
-                      {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]}):
+        malformed_values = (
+            [], {},
+            {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
+            {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]},
+        )
+        for value in malformed_values:
             with self.subTest(value=value):
                 api = FakeApi(repositories=value)
                 with self.assertRaises(mod.HandoffBlocked) as cm:
@@ -184,6 +188,10 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
                 self.assertEqual(api.cursor_posts, [])
                 self.assertEqual(api.comments, [])
+        api = FakeApi(repositories={"items": [], "nextCursor": "more"})
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_CURSOR_REPEATED")
 
     def test_invalid_identity_response_fails_before_repository_read(self):
         for identity in ({}, {"apiKeyName": "key", "createdAt": "date", "userId": True},
@@ -193,7 +201,7 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaises(mod.HandoffBlocked) as cm:
                     dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
                 self.assertEqual(cm.exception.code, "CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED")
-                self.assertFalse(any(u.endswith("/v1/repositories") for u, _ in api.calls))
+                self.assertFalse(any(u.split("?", 1)[0].endswith("/v1/repositories") for u, _ in api.calls))
                 self.assertEqual(api.cursor_posts, [])
 
     def test_400_classifies_allowlisted_code_but_never_message(self):
@@ -737,6 +745,133 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(cm.exception.details["reconciliation_required"])
         self.assertEqual(cm.exception.details["provider_http_status"], 400)
 
+
+
+class InventoryOnlyRegressionTests(unittest.TestCase):
+    def test_unhashable_agent_status_is_typed_block(self):
+        for status in ([], {}, None, 1):
+            with self.subTest(status=status):
+                with self.assertRaises(mod.HandoffBlocked) as cm:
+                    mod.cursor_agent_inventory(
+                        lambda *a, **k: {"items": [{"id": "ag-1", "status": status}]},
+                        token="cursor",
+                    )
+                self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_ITEM_INVALID")
+
+    def test_agent_inventory_total_mismatch_fails_closed(self):
+        def api(url, **kwargs):
+            return {"items": [], "totalCount": 1, "nextCursor": None}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_TOTAL_MISMATCH")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_inventory_probe_uses_dynamic_pr_scope_key(self):
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            if "/v1/repositories" in url:
+                return {"items": [{"url": f"https://github.com/{REPO}"}], "nextCursor": None}
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            if "prUrl" in query:
+                self.assertIn("/pull/42", query["prUrl"][0])
+            return {"items": [], "totalCount": 0, "nextCursor": None}
+        receipt = mod.run_inventory_only_probe(
+            api_key="cursor-test-key", repo=REPO,
+            pr_url=f"https://github.com/{REPO}/pull/42", api=api,
+        )
+        self.assertIn("pr_42", receipt)
+        self.assertNotIn("pr_3355", receipt)
+        self.assertEqual(receipt["target"]["pr_number"], 42)
+        self.assertEqual(receipt["target"]["pr_url"],
+                         f"https://github.com/{REPO}/pull/42")
+
+    def test_repository_query_keeps_sixty_second_timeout(self):
+        response = BytesIO(b"{}")
+        with patch.object(mod.request, "urlopen", return_value=response) as opener:
+            mod.api_json(mod.CURSOR_API + "/v1/repositories?limit=100",
+                         token="cursor", basic=True, method="GET")
+        self.assertEqual(opener.call_args.kwargs["timeout"], 60)
+
+    def test_repository_inventory_paginates_and_reconciles_total(self):
+        calls = []
+        pages = {
+            None: {"items": [{"url": f"https://github.com/{REPO}"}],
+                   "nextCursor": "opaque-2", "totalCount": 2},
+            "opaque-2": {"items": [{"url": "https://github.com/example/other"}],
+                         "nextCursor": None, "totalCount": 2},
+        }
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            self.assertTrue(kwargs.get("basic"))
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            calls.append(url)
+            return pages[cursor]
+        result = mod.cursor_repository_inventory(api, token="cursor")
+        self.assertTrue(result["is_complete"])
+        self.assertEqual(result["pages_scanned"], 2)
+        self.assertEqual(result["items_scanned"], 2)
+        self.assertEqual(result["reported_total"], 2)
+        self.assertEqual(len(calls), 2)
+
+    def test_repository_total_mismatch_fails_closed(self):
+        def api(url, **kwargs):
+            return {"items": [{"url": f"https://github.com/{REPO}"}],
+                    "nextCursor": None, "totalCount": 2}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_repository_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_TOTAL_MISMATCH")
+
+    def test_inventory_probe_is_get_only_and_reports_three_scopes(self):
+        calls = []
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            self.assertTrue(kwargs.get("basic"))
+            calls.append(url)
+            if "/v1/repositories" in url:
+                return {"items": [{"url": f"https://github.com/{REPO}"}], "nextCursor": None}
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            if "prUrl" in query:
+                return {"items": [{"id": "pr-agent", "status": "ACTIVE"}], "nextCursor": None}
+            return {"items": [{"id": "done-agent", "status": "ARCHIVED"}], "nextCursor": None}
+        receipt = mod.run_inventory_only_probe(
+            api_key="cursor-test-key", repo=REPO,
+            pr_url=f"https://github.com/{REPO}/pull/3355", api=api,
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(receipt["global"]["is_complete"])
+        self.assertTrue(receipt["pr_3355"]["is_complete"])
+        self.assertEqual(receipt["global"]["active_agents"], [])
+        self.assertEqual(receipt["pr_3355"]["active_agents"],
+                         [{"id": "pr-agent", "status": "ACTIVE"}])
+        self.assertTrue(receipt["repositories"]["target_repository_entitled"])
+        self.assertFalse(receipt["can_execute"])
+
+    def test_inventory_only_cli_writes_receipt_and_stdout_without_writer_import(self):
+        with tempfile.TemporaryDirectory() as temp:
+            receipt_path = pathlib.Path(temp) / "inventory.json"
+            safe_receipt = {
+                "mode": "inventory_only_readonly",
+                "global": {"is_complete": True, "pages_scanned": 1,
+                           "items_scanned": 0, "active_agents": [],
+                           "terminal_cursor": "absent_or_empty"},
+                "pr_3355": {"is_complete": True, "pages_scanned": 1,
+                            "items_scanned": 0, "active_agents": [],
+                            "terminal_cursor": "absent_or_empty"},
+                "repositories": {"is_complete": True, "pages_scanned": 1,
+                                 "items_scanned": 1, "reported_total": None,
+                                 "target_repository_entitled": True,
+                                 "terminal_cursor": "absent_or_empty"},
+                "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
+            }
+            with patch.dict(os.environ, {"CURSOR_API_KEY": "cursor-test-key"}), \
+                    patch.object(mod, "run_inventory_only_probe", return_value=safe_receipt), \
+                    patch.dict(sys.modules, {"engineering_remote_fallback": None}), \
+                    patch.object(sys, "stdout", new=StringIO()) as stdout:
+                self.assertEqual(mod.main(["--inventory-only", "--receipt", str(receipt_path)]), 0)
+                expected_receipt = {**safe_receipt, "status": "CURSOR_INVENTORY_ONLY_COMPLETE"}
+                self.assertEqual(json.loads(receipt_path.read_text()), expected_receipt)
+                self.assertEqual(json.loads(stdout.getvalue()), expected_receipt)
+                self.assertNotIn("status", safe_receipt)
 
 if __name__ == "__main__":
     unittest.main()
