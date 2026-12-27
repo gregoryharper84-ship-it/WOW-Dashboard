@@ -1,4 +1,6 @@
-from v17.sirt_statistical_review import evaluate_statistical_evidence
+import pytest
+
+from v17.sirt_statistical_review import _wilson_lower, evaluate_statistical_evidence
 
 
 def make_row(i, **overrides):
@@ -12,7 +14,7 @@ def make_row(i, **overrides):
         "market_family": "MONEYLINE",
         "market_identity": "NCAAB_MONEYLINE",
         "period": "FULL_GAME",
-        "selection_side": f"home-{i}",
+        "selection_side": "HOME",
         "line_or_threshold": "MONEYLINE",
         "settlement_identity": "REGULATION_PLUS_OVERTIME_WINNER",
         "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
@@ -388,3 +390,80 @@ def test_registry_check_is_read_only_and_never_certifies():
     invalid = check_certification_registry_consistency([registry_record()], {})
     assert invalid["consistent"] is False
     assert "CERTIFICATION_REGISTRY_COHORT_IDENTITY_INVALID" in invalid["blockers"]
+
+
+def test_two_sided_rows_wilson_uses_one_independent_observation_not_two_rows():
+    home, away = two_sided_rows()
+    metrics = evaluate([home, away])["metrics"]
+    assert metrics["n"] == 2
+    assert metrics["independent_observation_count"] == 1
+    assert metrics["wilson_independent_n"] == 1
+    assert metrics["wilson_independent_successes"] == pytest.approx(0.5)
+    # The group mean outcome is 0.5 with n=1, not one success out of two rows.
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] == pytest.approx(
+        _wilson_lower(0.5, 1))
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] != pytest.approx(
+        _wilson_lower(1, 2))
+
+
+def test_independent_events_use_one_wilson_observation_each():
+    metrics = evaluate([make_row(1), make_row(2)])["metrics"]
+    assert metrics["independent_observation_count"] == 2
+    assert metrics["wilson_independent_n"] == 2
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] == pytest.approx(
+        _wilson_lower(1, 2))
+
+
+def test_invalid_second_direction_is_not_accepted_as_opposing_side():
+    home, _away = two_sided_rows()
+    unknown = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="SIDEWAYS",
+        prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    result = evaluate([home, unknown])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "INVALID_SELECTION_SIDE:NCAAB:event-1:SIDEWAYS" in result["blockers"]
+    assert result["metrics"] is None
+
+    not_opposite = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="OVER",
+        prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    mismatch = evaluate([home, not_opposite])
+    assert mismatch["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "INVALID_OPPOSING_DIRECTION:NCAAB:event-1:OVER" in mismatch["blockers"]
+    assert mismatch["metrics"] is None
+
+
+def test_lowercase_opposite_side_is_still_a_valid_pair():
+    home, away = two_sided_rows()
+    away["selection_side"] = "away"
+    result = evaluate([home, away])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    assert result["metrics"]["directional_two_sided_groups"] == 1
+    assert result["metrics"]["independent_observation_count"] == 1
+
+
+def test_feature_recorded_after_model_invocation_is_blocked():
+    result = evaluate([make_row(1, feature_as_of="2026-11-01T10:00:01Z")])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "FEATURE_AFTER_MODEL_INVOCATION:NCAAB:event-1" in result["blockers"]
+
+
+def test_feature_as_of_equal_to_model_timestamp_is_allowed():
+    result = evaluate([make_row(1, feature_as_of="2026-11-01T10:00:00Z")])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+
+
+def test_whitespace_only_event_identifier_is_blocked():
+    result = evaluate([make_row(1, official_event_id="   ")])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "ROW_0_MISSING_FIELDS:official_event_id" in result["blockers"]
+    assert result["metrics"] is None
+
+
+def test_whitespace_only_other_identifiers_are_blocked():
+    result = evaluate([make_row(1, prediction_id=" \t ", selection_side="  ")])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "ROW_0_MISSING_FIELDS:prediction_id,selection_side" in result["blockers"]
+    assert result["metrics"] is None

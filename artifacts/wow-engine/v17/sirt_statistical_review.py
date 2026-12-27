@@ -21,6 +21,16 @@ REVIEWER_ID = "SIRT_STATS_INDEPENDENT_REVIEWER"
 ECE_BIN_COUNT = 10
 WILSON_Z_95_ONE_SIDED = 1.6448536269514722
 
+_VALID_SELECTION_SIDES = frozenset({
+    "HOME", "AWAY", "MORE", "LESS", "OVER", "UNDER", "YES", "NO",
+})
+_OPPOSITE_SELECTION_SIDE = {
+    "HOME": "AWAY", "AWAY": "HOME",
+    "MORE": "LESS", "LESS": "MORE",
+    "OVER": "UNDER", "UNDER": "OVER",
+    "YES": "NO", "NO": "YES",
+}
+
 _REGISTRY_REQUIRED = (
     "certification_id", "sport", "league_scope", "model_family", "model_version",
     "artifact_sha256", "calibration_sha256", "certification_status",
@@ -62,7 +72,7 @@ def _number(value: Any) -> float | None:
     return result if isfinite(result) else None
 
 
-def _wilson_lower(successes: int, n: int, z: float = WILSON_Z_95_ONE_SIDED) -> float | None:
+def _wilson_lower(successes: float, n: int, z: float = WILSON_Z_95_ONE_SIDED) -> float | None:
     if n <= 0:
         return None
     rate = successes / n
@@ -73,7 +83,10 @@ def _wilson_lower(successes: int, n: int, z: float = WILSON_Z_95_ONE_SIDED) -> f
     return max(0.0, (centre - spread) / denom)
 
 
-def _metrics(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def _metrics(
+    rows: Sequence[dict[str, Any]],
+    independent_groups: Sequence[Sequence[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     n = len(rows)
     outcomes = [int(r["outcome"]) for r in rows]
     probabilities = [float(r["calibrated_probability"]) for r in rows]
@@ -111,7 +124,21 @@ def _metrics(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "observed_rate": observed, "absolute_gap": abs(observed - avg_p),
         })
 
-    wilson = _wilson_lower(sum(outcomes), n)
+    # Rows on the same event contract are not independent observations, so the
+    # Wilson diagnostic uses one mean per independent group instead of raw row
+    # count. Each group counts once, even when it holds two sides.
+    groups = independent_groups if independent_groups is not None else [[r] for r in rows]
+    independent_outcomes = [
+        sum(int(r["outcome"]) for r in group) / len(group) for group in groups
+    ]
+    independent_lower_bounds = [
+        sum(float(r["calibrated_lower_bound"]) for r in group) / len(group)
+        for group in groups
+    ]
+    independent_n = len(independent_outcomes)
+    independent_successes = sum(independent_outcomes)
+    independent_mean_lb = sum(independent_lower_bounds) / independent_n
+    wilson = _wilson_lower(independent_successes, independent_n)
     return {
         "n": n,
         "mean_calibrated_probability": mean_p,
@@ -122,9 +149,12 @@ def _metrics(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "ece_10_equal_width_bins": ece,
         "calibration_bins": bins,
         "mean_calibrated_lower_bound": mean_lb,
+        "independent_mean_calibrated_lower_bound": independent_mean_lb,
         "wilson_95_one_sided_lower_hit_rate": wilson,
+        "wilson_independent_n": independent_n,
+        "wilson_independent_successes": independent_successes,
         "lower_bound_empirical_gap": hit_rate - mean_lb,
-        "lower_bound_wilson_gap": None if wilson is None else wilson - mean_lb,
+        "lower_bound_wilson_gap": None if wilson is None else wilson - independent_mean_lb,
     }
 
 
@@ -271,11 +301,17 @@ def evaluate_statistical_evidence(
     # One entry per event contract; sides let two-sided rows share a contract
     # while still counting as one independent observation.
     directional_groups: dict[tuple[str, str, str, str], set[str]] = {}
+    independent_members: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     cohort_identity: tuple[Any, ...] | None = None
 
     for index, raw in enumerate(rows or []):
         row = dict(raw)
-        missing = [key for key in _REQUIRED if row.get(key) is None or row.get(key) == ""]
+        missing = [
+            key for key in _REQUIRED
+            if row.get(key) is None
+            or row.get(key) == ""
+            or (isinstance(row.get(key), str) and not row.get(key).strip())
+        ]
         if missing:
             blockers.append(f"ROW_{index}_MISSING_FIELDS:{','.join(missing)}")
             continue
@@ -285,19 +321,28 @@ def evaluate_statistical_evidence(
         if prediction_id in seen_predictions:
             blockers.append(f"DUPLICATE_PREDICTION_ID:{prediction_id}")
         seen_predictions.add(prediction_id)
-        side = str(row["selection_side"]).strip()
+        side = str(row["selection_side"]).strip().upper()
         line = str(row["line_or_threshold"]).strip()
         period = str(row["period"]).strip()
-        directional_key = (event_id, str(row["market_identity"]).strip(), period, side, line)
+        market_identity = str(row["market_identity"]).strip()
+        if side not in _VALID_SELECTION_SIDES:
+            blockers.append(f"INVALID_SELECTION_SIDE:{event_id}:{side}")
+            continue
+        directional_key = (event_id, market_identity, period, side, line)
+        group_key = (event_id, market_identity, period, line)
+        existing_sides = directional_groups.get(group_key, set())
         if directional_key in seen_directions:
             # Same event, market, period, direction and line twice: a duplicated
             # directional row, not a legitimate opposite-side pair.
             blockers.append(f"DUPLICATE_EVENT_ID:{event_id}")
             blockers.append(f"DUPLICATE_DIRECTIONAL_ROW:{event_id}:{side}")
+        elif existing_sides and _OPPOSITE_SELECTION_SIDE[side] not in existing_sides:
+            # A second side is legitimate only when it is the exact opposite of
+            # the existing side for this event contract.
+            blockers.append(f"INVALID_OPPOSING_DIRECTION:{event_id}:{side}")
+            continue
         seen_directions.add(directional_key)
-        directional_groups.setdefault(
-            (event_id, str(row["market_identity"]).strip(), period, line), set()
-        ).add(side)
+        directional_groups.setdefault(group_key, set()).add(side)
 
         identity = (
             row["sport"], row["league"], row["market_family"], row["market_identity"],
@@ -325,6 +370,8 @@ def evaluate_statistical_evidence(
             continue
         if prediction_time >= event_time or model_time >= event_time or feature_time >= event_time:
             blockers.append(f"PREGAME_TEMPORAL_LEAKAGE:{event_id}")
+        if feature_time > model_time:
+            blockers.append(f"FEATURE_AFTER_MODEL_INVOCATION:{event_id}")
         if event_end_time < event_time:
             blockers.append(f"EVENT_END_PRECEDES_START:{event_id}")
         if settled_time < event_end_time:
@@ -344,11 +391,13 @@ def evaluate_statistical_evidence(
         if lower_bound is None or not 0.0 <= lower_bound <= probability:
             blockers.append(f"INVALID_CALIBRATED_LOWER_BOUND:{event_id}")
             continue
-        normalized.append({
+        normalized_row = {
             "outcome": outcome,
             "calibrated_probability": probability,
             "calibrated_lower_bound": lower_bound,
-        })
+        }
+        normalized.append(normalized_row)
+        independent_members.setdefault(group_key, []).append(normalized_row)
 
     cohort_payload = None if cohort_identity is None else {
         "sport": cohort_identity[0],
@@ -389,7 +438,7 @@ def evaluate_statistical_evidence(
             "terminal_authority": TERMINAL_AUTHORITY,
         }
 
-    metrics = _metrics(normalized)
+    metrics = _metrics(normalized, list(independent_members.values()))
     metrics["directional_two_sided_groups"] = sum(
         1 for sides in directional_groups.values() if len(sides) >= 2)
     metrics["independent_observation_count"] = len(directional_groups)
