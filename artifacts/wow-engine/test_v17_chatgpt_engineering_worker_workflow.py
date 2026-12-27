@@ -7,14 +7,20 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/wow-v17-chat
 def test_worker_preserves_edits_when_openai_agent_returns_working_tree_changes():
     text = WORKFLOW.read_text()
     assert 'ENGINEERING_CHANGED_BUT_NO_DIFF' in text
-    assert 'branch="chatgpt/engineering/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"' in text
+    assert 'branch="wow-engineering/fenced-${lease_incident}-${lease_epoch}-chatgpt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"' in text
     assert 'git -C "$target" switch -c "$branch"' in text
     assert 'git -C "$target" add --all' in text
     assert 'git -C "$target" commit -m "ChatGPT Engineering: ${incident:-nightly-repair}"' in text
-    assert 'git -C "$target" push --set-upstream origin "$branch"' in text
-    # Push authors as wow-engineering[bot] via the minted App token, not the ambient
-    # Actions token (#1550/#1663 item 1) — see .github/scripts/pr_authoring_token_audit.py.
-    assert 'GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}' in text
+    # Push/PR use durable fenced mutation intents, never direct shell mutation.
+    assert 'git -C "$target" push' not in text
+    assert 'git push' not in text
+    assert 'gh pr create' not in text
+    assert '--operation PUSH_REF' in text
+    assert '--operation REPAIR_REF' in text
+    assert '--operation CREATE_PR' in text
+    assert 'engineering_fenced_mutation_cli.py' in text
+    assert 'APP_TOKEN: ${{ steps.eng_token.outputs.token }}' in text
+    assert 'GH_TOKEN: ${{ github.token }}' in text
 
 
 def test_worker_uses_openai_writer_with_bounded_claude_read_only_peers():
@@ -46,7 +52,7 @@ def test_exact_head_repair_target_is_fail_closed_and_branch_fenced():
         'REPAIR_INCIDENT_MISMATCH',
         'REPAIR_HEAD_MOVED',
         'REPAIR_BRANCH_INVALID',
-        'REPAIR_REMOTE_HEAD_MOVED',
+        '--repair-sha "$REPAIR_SHA"',
         'steps.repair_target.outputs.bound != \'true\'',
     ):
         assert signal in text
@@ -147,11 +153,14 @@ def test_targeted_repair_keeps_protected_actions_and_uses_fast_forward():
     assert "working_directory: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}" in text
     action = (WORKFLOW.parent.parent / "actions/wow-chatgpt-agent/action.yml").read_text()
     assert 'working-directory: ${{ inputs.working_directory }}' in action
-    assert 'git -C "$target" push origin "HEAD:refs/heads/$branch"' in text
-    assert "REPAIR_PARENT_SHA_MISMATCH" in text
-    assert "REPAIR_REMOTE_HEAD_MOVED" in text
+    assert 'git -C "$target" push' not in text
     assert "--force-with-lease" not in text
-    assert "git -C \"$target\" remote set-url origin \"https://github.com/" in text
+    assert 'git -C "$target" remote set-url origin' not in text
+    assert "--operation REPAIR_REF" in text
+    assert '--repair-pr "$REPAIR_PR"' in text
+    assert '--repair-sha "$REPAIR_SHA"' in text
+    assert "REPAIR_PARENT_SHA_MISMATCH" in text
+    assert "REPAIR_PR_INVALID" in text
 
 
 def test_ambient_token_read_only_and_guard_precedes_token_use():
@@ -161,7 +170,9 @@ def test_ambient_token_read_only_and_guard_precedes_token_use():
         assert name + ": read" in permissions
         assert name + ": write" not in permissions
     assert text.count('GH_TOKEN: ${{ steps.eng_token.outputs.token }}') >= 3
-    assert text.index("REPAIR_STAGED_DIFF_GUARD_PASS") < text.index('git -C "$target" remote set-url origin "https://x-access-token:')
+    assert text.count('APP_TOKEN: ${{ steps.eng_token.outputs.token }}') >= 2
+    assert "GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}" not in text
+    assert text.index("REPAIR_STAGED_DIFF_GUARD_PASS") < text.index("--operation REPAIR_REF")
 
 
 def _trusted_staged_guard():

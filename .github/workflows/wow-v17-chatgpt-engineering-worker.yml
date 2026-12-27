@@ -361,6 +361,8 @@ jobs:
           install -d -m 0700 "$RUNNER_TEMP/wow-writer-admission"
           install -m 0444 artifacts/wow-engine/v17/engineering_writer_admission.py \
             artifacts/wow-engine/v17/engineering_fenced_writer.py \
+            artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py \
+            artifacts/wow-engine/v17/engineering_incident_identity.py \
             artifacts/wow-engine/v17/agent_identity_policy.py \
             "$RUNNER_TEMP/wow-writer-admission/"
           python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" claim \
@@ -960,12 +962,17 @@ jobs:
         shell: bash
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
-          GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}
+          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
           WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group || 'GLOBAL' }}
           EXPECTED_INCIDENT: ${{ steps.triage.outputs.incident }}
           EXPECTED_RISK: ${{ steps.triage.outputs.risk }}
+          REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}
           REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
           REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
         run: |
@@ -990,10 +997,8 @@ jobs:
             artifacts/wow-engine/v17/.agent-handoff/specialist-route.json \
             artifacts/wow-engine/v17/.agent-handoff/claude-peer-diagnosis.json
           if [ "$changed" = "true" ]; then
-            branch="chatgpt/engineering/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             target="$GITHUB_WORKSPACE"
             if [ -n "${REPAIR_BRANCH:-}" ]; then
-              branch="$REPAIR_BRANCH"
               target="$GITHUB_WORKSPACE/.wow-repair-target"
               [ "$(git -C "$target" rev-parse HEAD)" = "$REPAIR_SHA" ] || {
                 echo "::error::REPAIR_WORKTREE_HEAD_MOVED"; exit 1;
@@ -1001,6 +1006,22 @@ jobs:
               [ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA" ] || {
                 echo "::error::TRUSTED_CHECKOUT_HEAD_MOVED"; exit 1;
               }
+              [[ "${REPAIR_PR:-}" =~ ^[1-9][0-9]*$ ]] || {
+                echo "::error::REPAIR_PR_INVALID"; exit 1;
+              }
+              branch="$REPAIR_BRANCH"
+            else
+              test -s "$RUNNER_TEMP/wow-writer-lease.json" || {
+                echo "::error::LEASE_RECEIPT_MISSING"; exit 1;
+              }
+              lease_identity=$(jq -er '.[0] | "\(.incident_id) \(.epoch)"' "$RUNNER_TEMP/wow-writer-lease.json") || {
+                echo "::error::LEASE_RECEIPT_INVALID"; exit 1;
+              }
+              read -r lease_incident lease_epoch <<<"$lease_identity"
+              [[ "$lease_incident" =~ ^[1-9][0-9]*$ ]] && [[ "$lease_epoch" =~ ^[1-9][0-9]*$ ]] || {
+                echo "::error::LEASE_RECEIPT_INVALID"; exit 1;
+              }
+              branch="wow-engineering/fenced-${lease_incident}-${lease_epoch}-chatgpt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
             [ -n "$(git -C "$target" status --porcelain)" ] || {
               echo "::error::ENGINEERING_CHANGED_BUT_NO_DIFF"; exit 1;
@@ -1050,29 +1071,29 @@ jobs:
               git -C "$target" switch -c "$branch"
             fi
             git -C "$target" commit -m "ChatGPT Engineering: ${incident:-nightly-repair}"
-            python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" gate \
-              --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
-              --incident "$EXPECTED_INCIDENT"
+            head_sha=$(git -C "$target" rev-parse HEAD)
             if [ -n "${REPAIR_BRANCH:-}" ]; then
               [ "$(git -C "$target" rev-parse HEAD^)" = "$REPAIR_SHA" ] || {
                 echo "::error::REPAIR_PARENT_SHA_MISMATCH"; exit 1;
               }
-            fi
-            # A ref fence plus ordinary push prevents non-fast-forward replacement.
-            git -C "$target" remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-            trap 'git -C "$target" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' EXIT
-            if [ -n "${REPAIR_BRANCH:-}" ]; then
-              remote_sha=$(git -C "$target" ls-remote origin "refs/heads/$branch" | awk '{print $1}')
-              [ "$remote_sha" = "$REPAIR_SHA" ] || {
-                echo "::error::REPAIR_REMOTE_HEAD_MOVED"; exit 1;
-              }
-              git -C "$target" push origin "HEAD:refs/heads/$branch"
+              # Durable fenced intent binds the exact PR, old head and new SHA.
+              (cd "$target" && python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" \
+                --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+                --operation REPAIR_REF \
+                --branch "$branch" \
+                --sha "$head_sha" \
+                --repair-pr "$REPAIR_PR" \
+                --repair-sha "$REPAIR_SHA" \
+                --expected-incident "$EXPECTED_INCIDENT")
             else
-              git -C "$target" push --set-upstream origin "$branch"
+              # Durable fenced intent replaces the direct shell push; PENDING is readback-only.
+              (cd "$target" && python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" \
+                --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+                --operation PUSH_REF \
+                --branch "$branch" \
+                --sha "$head_sha" \
+                --expected-incident "$EXPECTED_INCIDENT")
             fi
-            head_sha=$(git -C "$target" rev-parse HEAD)
-            git -C "$target" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
-            trap - EXIT
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "risk=$risk" >> "$GITHUB_OUTPUT"
@@ -1409,11 +1430,16 @@ jobs:
         if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.eng_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
           WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group || 'GLOBAL' }}
           BRANCH: ${{ steps.impl.outputs.branch }}
+          HEAD_SHA: ${{ steps.impl.outputs.head_sha }}
           INCIDENT: ${{ steps.impl.outputs.incident }}
           RISK: ${{ steps.impl.outputs.risk }}
           REVIEW: ${{ steps.review.outputs.decision }}
@@ -1423,8 +1449,6 @@ jobs:
           QA: ${{ steps.qa.outputs.decision }}
         run: |
           set -euo pipefail
-          existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main --head "$BRANCH" --json number --jq '.[0].number // empty')
-          [ -n "$existing" ] && { echo "Existing PR #$existing." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
           compare=$(gh api "/repos/${GITHUB_REPOSITORY}/compare/main...${BRANCH}")
           mapfile -t files < <(jq -r '.files[].filename' <<<"$compare")
           gates=FAIL
@@ -1471,15 +1495,15 @@ jobs:
               echo '```'
             fi
           } > "$body"
-          title="ChatGPT Engineering: ${INCIDENT:-repair}"
-          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" gate \
-            --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
-            --incident "$INCIDENT"
+          # Durable fenced intent replaces direct PR creation; a retry reconciles
+          # PENDING/CONFIRMED by exact GitHub readback and never repeats the POST.
+          args=(--receipt "$RUNNER_TEMP/wow-writer-lease.json"
+            --operation CREATE_PR --branch "$BRANCH" --sha "$HEAD_SHA"
+            --payload-file "$body" --expected-incident "$INCIDENT")
           if [ "$gates" = "PASS" ]; then
-            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$title" --body-file "$body"
-          else
-            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$title" --body-file "$body" --draft
+            args+=(--non-draft)
           fi
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" "${args[@]}"
 
       - name: Release canonical writer admission lease
         if: always()

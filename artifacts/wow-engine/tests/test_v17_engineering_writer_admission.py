@@ -280,13 +280,22 @@ def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
     assert "python artifacts/wow-engine/v17/engineering_writer_admission.py" not in text
     for action in ("claim", "heartbeat", "release"):
         assert text.count(f'engineering_writer_admission.py" {action}') == 1
-    gate_steps = [step for step in steps
-                  if "engineering_writer_admission.py\" gate" in step.get("run", "")]
-    assert [step["name"] for step in gate_steps] == [
-        "Normalize Implementation result", "Open governed engineering PR"]
-    for step in gate_steps:
+    assert "engineering_fenced_mutation_cli.py" in claim["run"]
+    assert "engineering_incident_identity.py" in claim["run"]
+    expected_fenced = ["Normalize Implementation result", "Open governed engineering PR"]
+    fenced_steps = [step for step in steps
+                    if "engineering_fenced_mutation_cli.py" in step.get("run", "")
+                    and step.get("name") in expected_fenced]
+    assert [step["name"] for step in fenced_steps] == expected_fenced
+    for step in fenced_steps:
         assert '--receipt "$RUNNER_TEMP/wow-writer-lease.json"' in step["run"]
-        assert "--incident " in step["run"]
+        assert "--expected-incident " in step["run"]
+        assert step["env"]["WOW_CAN_EXECUTE"] == "false"
+        assert step["env"]["WOW_DRY_RUN_ONLY"] == "true"
+        assert step["env"]["WOW_ENGINEERING_LEASE_GROUP"]
+        assert step["env"]["APP_TOKEN"] == "${{ steps.eng_token.outputs.token }}"
+        assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert 'engineering_writer_admission.py" gate' not in text
     release = by_name["Release canonical writer admission lease"]
     assert release["if"] == "always()"
     assert 'if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then' in release["run"]

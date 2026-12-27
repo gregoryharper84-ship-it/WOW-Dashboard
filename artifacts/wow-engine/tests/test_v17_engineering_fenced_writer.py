@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+import subprocess
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,6 +88,9 @@ class GitHub:
         self._write(intent)
 
     def push_ref(self, intent):
+        self._write(intent)
+
+    def repair_ref(self, intent):
         self._write(intent)
 
     def _write(self, intent):
@@ -276,7 +281,8 @@ def test_exact_readback_rejects_foreign_pr_author_or_wrong_draft(monkeypatch):
     app = GitHubAppWriter("dummy")
     i = make(operation="CREATE_PR")
     ref = {"ref": "refs/heads/" + i.branch, "object": {"sha": i.sha}}
-    pr = {"body": i.payload, "head": {"sha": i.sha, "ref": i.branch,
+    pr = {"state": "open", "body": i.payload,
+          "head": {"sha": i.sha, "ref": i.branch,
           "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
           "base": {"ref": "main"}, "draft": True,
           "user": {"login": "wow-engineering[bot]"}}
@@ -287,6 +293,9 @@ def test_exact_readback_rejects_foreign_pr_author_or_wrong_draft(monkeypatch):
     pr["draft"] = False
     assert not app.exact_readback(i)
     pr["draft"] = True
+    pr["state"] = "closed"
+    assert not app.exact_readback(i)
+    pr["state"] = "open"
     pr["user"]["login"] = "external-user"
     assert not app.exact_readback(i)
 
@@ -295,7 +304,9 @@ def test_sql_allows_only_scoped_nonforce_push():
     from pathlib import Path
     text = (Path(__file__).resolve().parents[1] / "migrations" /
             "20261027_writer_mutation_fence_REVIEW_ONLY.sql").read_text()
-    assert "('CREATE_BRANCH','PUSH_REF','CREATE_PR')" in text
+    assert "('CREATE_BRANCH','PUSH_REF','CREATE_PR','REPAIR_REF')" in text
+    assert "p_operation='REPAIR_REF'" in text
+    assert "p_branch NOT LIKE 'refs/%'" in text
 
 
 def test_database_branch_identity_matches_gateway_incident_and_epoch():
@@ -312,6 +323,140 @@ def test_database_branch_identity_matches_gateway_incident_and_epoch():
     with pytest.raises(FencingHold, match="MUTATION_BRANCH_UNBOUND"):
         Gateway(store, github).deliver(wrong)
     assert github.writes == []
+
+
+def test_worker_non_draft_create_pr_and_repair_ref_provenance():
+    base = replace(make(operation="CREATE_PR"), incident_id=823, epoch=3,
+                   branch="wow-engineering/fenced-823-3-chatgpt-99-1", draft=False)
+    base.validate()
+    with pytest.raises(FencingHold, match="MUTATION_BRANCH_UNBOUND"):
+        replace(base, operation="PUSH_REF", payload="", draft=False).validate()
+    old = "c" * 40
+    repair = replace(base, operation="REPAIR_REF", payload="", draft=True,
+                     branch="claude/engineering/123-1", repair_pr=2158, repair_sha=old)
+    repair.validate()
+    for bad in (
+        replace(base, operation="REPAIR_REF", payload=""),
+        replace(repair, repair_pr=None),
+        replace(repair, repair_sha=""),
+        replace(repair, repair_pr=0),
+        replace(repair, operation="PUSH_REF"),
+        replace(repair, branch="main"),
+        replace(repair, branch="refs/heads/x"),
+        replace(repair, branch="a..b"),
+        replace(repair, branch="a//b"),
+        replace(repair, draft=False),
+        replace(repair, source_pr=2158, source_sha=old),
+    ):
+        with pytest.raises(FencingHold, match="MUTATION_(PROVENANCE|REPAIR_PROVENANCE)_INVALID"):
+            bad.validate()
+
+
+def test_repair_ref_preflight_failure_never_reserves_pending():
+    class FailingPreflight(GitHub):
+        preflight_calls = 0
+
+        def preflight(self, intent):
+            self.preflight_calls += 1
+            raise FencingHold("REPAIR_REF_REMOTE_HEAD_MISMATCH")
+
+    s, g = Store(), FailingPreflight()
+    repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF", payload="",
+                     repair_pr=2158, repair_sha="c" * 40, draft=True)
+    with pytest.raises(FencingHold, match="REPAIR_REF_REMOTE_HEAD_MISMATCH"):
+        Gateway(s, g).deliver(repair)
+    assert g.preflight_calls == 1
+    assert g.writes == [] and s.intents == {}
+
+
+def test_repair_ref_preflight_requires_exact_pr_and_old_remote_head(monkeypatch):
+    app = GitHubAppWriter("dummy")
+    old, new = "c" * 40, "a" * 40
+    repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF",
+                     branch="wow-engineering/fenced-1739-1-claude-99-1", payload="",
+                     sha=new, repair_pr=2158, repair_sha=old, draft=True)
+    pr = {"number": 2158, "state": "open", "draft": False,
+          "body": "Incident: `1739`\n\nRepair details",
+          "head": {"sha": old, "ref": repair.branch,
+                   "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+          "base": {"ref": "main", "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+          "user": {"login": "wow-engineering[bot]"}}
+    def verify(ref_sha, pr_body, run_rc=0):
+        methods = []
+        def api(method, path, payload=None):
+            methods.append(method)
+            if "git/ref/heads/" in path:
+                return {"ref": "refs/heads/" + repair.branch, "object": {"sha": ref_sha}}
+            return pr_body
+        monkeypatch.setattr(app, "_call", api)
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=run_rc))
+        app.verify_repair_target(repair)
+        assert all(method == "GET" for method in methods)
+    verify(old, pr)
+    with pytest.raises(FencingHold, match="REPAIR_REF_REMOTE_HEAD_MISMATCH"):
+        verify("d" * 40, pr)
+    with pytest.raises(FencingHold, match="REPAIR_REF_LOCAL_HISTORY_INVALID"):
+        verify(old, pr, run_rc=1)
+    for bad in (
+        {"user": {"login": "external"}},
+        {"draft": True},
+        {"state": "closed"},
+        {"body": "Incident: `9999`"},
+        {"body": "no incident marker"},
+        {"body": "Incident: `1739`\nIncident: 1740"},
+        {"head": {**pr["head"], "ref": "other-branch"}},
+        {"head": {**pr["head"], "sha": new}},
+        {"base": {**pr["base"], "ref": "develop"}},
+    ):
+        with pytest.raises(FencingHold, match="REPAIR_REF_PR_PROVENANCE_INVALID"):
+            verify(old, {**pr, **bad})
+
+
+def test_repair_ref_readback_requires_exact_pr_head_and_author(monkeypatch):
+    app = GitHubAppWriter("dummy")
+    old, new = "c" * 40, "a" * 40
+    repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF",
+                     branch="wow-engineering/fenced-1739-1-claude-99-1", payload="",
+                     sha=new, repair_pr=2158, repair_sha=old, draft=True)
+    ref = {"ref": "refs/heads/" + repair.branch, "object": {"sha": new}}
+    pr = {"number": 2158, "state": "open", "draft": False,
+          "body": "Incident: `1739`\n",
+          "head": {"sha": new, "ref": repair.branch,
+                   "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+          "base": {"ref": "main", "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+          "user": {"login": "wow-engineering[bot]"}}
+    def api(method, path, payload=None):
+        return ref if "git/ref/heads/" in path else pr
+    monkeypatch.setattr(app, "_call", api)
+    assert app.exact_readback(repair)
+    pr["head"]["sha"] = old
+    assert not app.exact_readback(repair)
+    pr["head"]["sha"] = new
+    pr["user"]["login"] = "external"
+    assert not app.exact_readback(repair)
+    pr["user"]["login"] = "wow-engineering[bot]"
+    pr["draft"] = True
+    assert not app.exact_readback(repair)
+    pr["draft"] = False
+    pr["body"] = "Incident: `9999`"
+    assert not app.exact_readback(repair)
+    pr["body"] = "Incident: `1739`\n"
+    pr["state"] = "closed"
+    assert not app.exact_readback(repair)
+
+
+def test_repair_ref_lost_ack_reconciles_without_second_push():
+    s, g = Store(), GitHub()
+    repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF",
+                     branch="wow-engineering/fenced-1739-1-claude-99-1", payload="",
+                     repair_pr=2158, repair_sha="c" * 40, draft=True)
+    g.raise_after_write = True
+    with pytest.raises(FencingHold, match="GITHUB_MUTATION_OUTCOME_UNKNOWN"):
+        Gateway(s, g).deliver(repair)
+    assert not s.takeover(1739, "github-actions:worker:456", 2)
+    g.raise_after_write = False
+    assert Gateway(s, g).deliver(repair) == "EXACT_GITHUB_WRITE_CONFIRMED"
+    assert len(g.writes) == 1
 
 
 def test_exact_existing_engineering_app_replay_requires_source_provenance():
@@ -338,11 +483,13 @@ def test_database_source_protocol_has_one_canonical_rpc_and_matching_grants():
     assert sql.count("CREATE TABLE IF NOT EXISTS public.wow_engineering_writer_mutation_intents") == 1
     assert sql.count("CREATE OR REPLACE FUNCTION public.wow_engineering_begin_writer_mutation(") == 1
     assert sql.count("CREATE OR REPLACE FUNCTION public.wow_engineering_confirm_writer_mutation(") == 1
-    sig = "public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean)"
+    sig = "public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text)"
     assert sql.count("REVOKE ALL ON FUNCTION " + sig) == 1
     assert sql.count("GRANT EXECUTE ON FUNCTION " + sig) == 1
     assert "m.source_pr IS DISTINCT FROM p_source_pr" in sql
     assert "m.draft IS DISTINCT FROM p_draft" in sql
+    assert "m.repair_pr IS DISTINCT FROM p_repair_pr" in sql
+    assert "m.repair_sha IS DISTINCT FROM p_repair_sha" in sql
     assert "p_branch = ('wow-engineering/exact-replay-'" in sql
 
 
@@ -403,14 +550,20 @@ def test_review_only_migration_creates_all_columns_referenced_by_cas():
         "CREATE TABLE IF NOT EXISTS public.wow_engineering_writer_mutation_intents (", 1
     )[1].split("\n);", 1)[0]
     assert "payload_digest text NOT NULL CHECK (payload_digest ~ '^[0-9a-f]{64}$')" in declaration
-    for column in ("source_pr", "source_sha", "draft"):
+    for column in ("source_pr", "source_sha", "draft", "repair_pr", "repair_sha"):
         assert any(line.strip().startswith(column + " ")
                    for line in declaration.splitlines()), column
-        assert "m." + column in sql, "CAS must bind immutable replay field"
+        assert "m." + column in sql or column in {"source_pr", "source_sha", "draft"}, column
     assert "source_sha ~ '^[0-9a-f]{40}$'" in declaration
-    assert "source_pr IS NULL AND source_sha = '' AND draft IS TRUE" in declaration
-    assert "source_pr IS NOT NULL AND source_sha ~ '^[0-9a-f]{40}$'" in declaration
-    assert "source_pr,source_sha,draft,state" in sql.replace("\n", "")
+    assert "repair_sha ~ '^[0-9a-f]{40}$'" in declaration
+    assert "source_pr IS NULL AND source_sha = ''" in declaration
+    assert "operation='CREATE_PR' AND draft IS FALSE" in declaration
+    assert "source_pr IS NOT NULL AND source_pr > 0 AND source_sha ~ '^[0-9a-f]{40}$' AND draft IS FALSE" in declaration
+    assert "repair_pr IS NOT NULL AND repair_pr > 0 AND repair_sha ~ '^[0-9a-f]{40}$'" in declaration
+    assert "AND operation <> 'REPAIR_REF'" in declaration
+    assert "AND p_operation <> 'REPAIR_REF'" in sql
+    assert "operation='REPAIR_REF'" in declaration
+    assert "source_pr,source_sha,draft,repair_pr,repair_sha,state" in sql.replace(" ", "").replace("\n", "")
     assert "REVIEW_ONLY" in sql and "ENABLE ROW LEVEL SECURITY" in sql
     # Direct DML was a security regression: service_role must use RPCs only.
     assert "GRANT SELECT,INSERT,UPDATE ON public.wow_engineering_writer_mutation_intents TO service_role" not in sql

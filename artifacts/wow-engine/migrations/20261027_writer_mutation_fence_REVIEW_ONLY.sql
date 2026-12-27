@@ -43,16 +43,22 @@ CREATE TABLE IF NOT EXISTS public.wow_engineering_writer_mutation_intents (
   owner_id text NOT NULL,
   epoch bigint NOT NULL CHECK (epoch > 0),
   lease_group text NOT NULL,
-  operation text NOT NULL CHECK (operation IN ('CREATE_BRANCH','PUSH_REF','CREATE_PR')),
+  operation text NOT NULL CHECK (operation IN ('CREATE_BRANCH','PUSH_REF','CREATE_PR','REPAIR_REF')),
   branch text NOT NULL,
   sha text NOT NULL CHECK (sha ~ '^[0-9a-f]{40}$'),
   payload_digest text NOT NULL CHECK (payload_digest ~ '^[0-9a-f]{64}$'),
   source_pr bigint CHECK (source_pr IS NULL OR source_pr > 0),
   source_sha text NOT NULL DEFAULT '' CHECK (source_sha = '' OR source_sha ~ '^[0-9a-f]{40}$'),
   draft boolean NOT NULL DEFAULT true,
+  repair_pr bigint CHECK (repair_pr IS NULL OR repair_pr > 0),
+  repair_sha text NOT NULL DEFAULT '' CHECK (repair_sha = '' OR repair_sha ~ '^[0-9a-f]{40}$'),
   CONSTRAINT wow_writer_mutation_replay_identity CHECK (
-    (source_pr IS NULL AND source_sha = '' AND draft IS TRUE)
-    OR (source_pr IS NOT NULL AND source_sha ~ '^[0-9a-f]{40}$' AND draft IS FALSE)
+    (repair_pr IS NULL AND repair_sha = '' AND operation <> 'REPAIR_REF' AND (
+       (source_pr IS NULL AND source_sha = ''
+        AND (draft IS TRUE OR (operation='CREATE_PR' AND draft IS FALSE)))
+       OR (source_pr IS NOT NULL AND source_pr > 0 AND source_sha ~ '^[0-9a-f]{40}$' AND draft IS FALSE)))
+    OR (repair_pr IS NOT NULL AND repair_pr > 0 AND repair_sha ~ '^[0-9a-f]{40}$'
+        AND source_pr IS NULL AND source_sha = '' AND draft IS TRUE AND operation='REPAIR_REF')
   ),
   state text NOT NULL CHECK (state IN ('PENDING','CONFIRMED')),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -193,7 +199,8 @@ CREATE TRIGGER wow_engineering_atomic_group_fence
 CREATE OR REPLACE FUNCTION public.wow_engineering_begin_writer_mutation(
  p_mutation_id uuid, p_incident_id bigint, p_owner_id text, p_epoch bigint,
  p_lease_group text, p_operation text, p_branch text, p_sha text, p_digest text,
- p_source_pr bigint DEFAULT NULL, p_source_sha text DEFAULT '', p_draft boolean DEFAULT true
+ p_source_pr bigint DEFAULT NULL, p_source_sha text DEFAULT '', p_draft boolean DEFAULT true,
+ p_repair_pr bigint DEFAULT NULL, p_repair_sha text DEFAULT ''
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
  SET search_path=pg_catalog AS $$
 DECLARE l public.wow_engineering_incident_writer_leases%rowtype;
@@ -203,17 +210,32 @@ BEGIN
  IF (p_mutation_id IS NOT NULL AND p_incident_id>0 AND p_epoch>0
     AND p_owner_id ~ '^[A-Za-z0-9:._/-]+$' AND length(p_owner_id) BETWEEN 8 AND 256
     AND p_lease_group ~ '^(GLOBAL|P0_[A-Z0-9_]+)$'
-    AND p_operation IN ('CREATE_BRANCH','PUSH_REF','CREATE_PR')
-    AND p_source_sha IS NOT NULL AND p_draft IS NOT NULL
+    AND p_operation IN ('CREATE_BRANCH','PUSH_REF','CREATE_PR','REPAIR_REF')
+    AND p_source_sha IS NOT NULL AND p_draft IS NOT NULL AND p_repair_sha IS NOT NULL
     AND (
-       (p_source_pr IS NULL AND p_source_sha='' AND p_draft IS TRUE
+       -- Worker fenced branch: PR may be non-draft only when CREATE_PR.
+       (p_source_pr IS NULL AND p_source_sha='' AND p_repair_pr IS NULL AND p_repair_sha=''
+         AND p_operation <> 'REPAIR_REF'
+         AND (p_draft IS TRUE OR (p_operation='CREATE_PR' AND p_draft IS FALSE))
          AND p_branch ~ ('^wow-engineering/fenced-' || p_incident_id::text ||
                          '-' || p_epoch::text || '-[a-z0-9-]{8,64}$'))
        OR
+       -- Owner-source exact replay (adoption).
        (p_source_pr > 0 AND p_source_sha ~ '^[0-9a-f]{40}$'
          AND p_draft IS FALSE AND p_operation IN ('PUSH_REF','CREATE_PR')
+         AND p_repair_pr IS NULL AND p_repair_sha=''
          AND p_branch = ('wow-engineering/exact-replay-' || p_source_pr::text ||
                          '-' || left(p_source_sha,12)))
+       OR
+       -- Existing Engineering App PR repair: exact expected old head.
+       (p_repair_pr > 0 AND p_repair_sha ~ '^[0-9a-f]{40}$'
+         AND p_source_pr IS NULL AND p_source_sha='' AND p_draft IS TRUE
+         AND p_operation='REPAIR_REF'
+         AND length(p_branch) BETWEEN 1 AND 200
+         AND p_branch ~ '^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$'
+         AND position('..' in p_branch)=0 AND position('//' in p_branch)=0
+         AND right(p_branch,1) NOT IN ('.','/')
+         AND p_branch <> 'main' AND p_branch NOT LIKE 'refs/%')
     ) AND
     p_sha ~ '^[0-9a-f]{40}$' AND p_digest ~ '^[0-9a-f]{64}$') IS NOT TRUE THEN
    RETURN jsonb_build_object('status','DENIED');
@@ -230,7 +252,8 @@ BEGIN
       m.epoch IS DISTINCT FROM p_epoch OR m.lease_group IS DISTINCT FROM p_lease_group OR
       m.operation IS DISTINCT FROM p_operation OR m.branch IS DISTINCT FROM p_branch OR m.sha IS DISTINCT FROM p_sha OR
       m.payload_digest IS DISTINCT FROM p_digest OR m.source_pr IS DISTINCT FROM p_source_pr OR
-      m.source_sha IS DISTINCT FROM p_source_sha OR m.draft IS DISTINCT FROM p_draft THEN
+      m.source_sha IS DISTINCT FROM p_source_sha OR m.draft IS DISTINCT FROM p_draft OR
+      m.repair_pr IS DISTINCT FROM p_repair_pr OR m.repair_sha IS DISTINCT FROM p_repair_sha THEN
      RETURN jsonb_build_object('status','DENIED');
    END IF;
    RETURN jsonb_build_object('status',m.state);
@@ -263,9 +286,9 @@ BEGIN
  END IF;
  INSERT INTO public.wow_engineering_writer_mutation_intents
   (mutation_id,incident_id,owner_id,epoch,lease_group,operation,branch,sha,
-   payload_digest,source_pr,source_sha,draft,state)
+   payload_digest,source_pr,source_sha,draft,repair_pr,repair_sha,state)
  VALUES (p_mutation_id,p_incident_id,p_owner_id,p_epoch,p_lease_group,p_operation,
-         p_branch,p_sha,p_digest,p_source_pr,p_source_sha,p_draft,'PENDING');
+         p_branch,p_sha,p_digest,p_source_pr,p_source_sha,p_draft,p_repair_pr,p_repair_sha,'PENDING');
  RETURN jsonb_build_object('status','STARTED');
 END $$;
 
@@ -447,9 +470,9 @@ REVOKE ALL ON FUNCTION public.wow_engineering_enforce_lease_fence() FROM PUBLIC,
 REVOKE ALL ON FUNCTION public.wow_engineering_preserve_closed_epoch() FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) TO service_role;
-REVOKE ALL ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
 REVOKE ALL ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean) TO service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) TO service_role;
 -- Review production lease identity, full privilege inventory, legacy CLAIM
 -- paths, live HELD rows, bounded 55P03 retries and rollback before activation.
@@ -460,7 +483,7 @@ DO $wow_owner_guard$
 DECLARE f regprocedure;
 BEGIN
  FOREACH f IN ARRAY ARRAY[
-  'public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean)'::regprocedure,
+  'public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text)'::regprocedure,
   'public.wow_engineering_close_writer_epoch(bigint,text,bigint,text)'::regprocedure,
   'public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text)'::regprocedure,
   'public.wow_engineering_claim_writer_lease(bigint,text,text,text,bigint,integer)'::regprocedure,

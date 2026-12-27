@@ -75,7 +75,8 @@ def begin(db, *, incident=1739, epoch=1, owner=OWNER, group="GLOBAL", mutation=N
     values = dict(p_mutation_id=mutation or str(uuid4()), p_incident_id=incident,
         p_owner_id=owner, p_epoch=epoch, p_lease_group=group, p_operation="CREATE_BRANCH",
         p_branch=f"wow-engineering/fenced-{incident}-{epoch}-12345678",
-        p_sha="a"*40, p_digest="b"*64, p_source_pr=None, p_source_sha="", p_draft=True)
+        p_sha="a"*40, p_digest="b"*64, p_source_pr=None, p_source_sha="", p_draft=True,
+        p_repair_pr=None, p_repair_sha="")
     values.update(overrides)
     result = db.execute("SELECT public.wow_engineering_begin_writer_mutation(" +
         ",".join(f"{key} => %s" for key in values) + ")", list(values.values())).fetchone()[0]
@@ -88,8 +89,12 @@ def close(db, incident=1739, owner=OWNER, epoch=1, group="GLOBAL"):
 
 
 def confirm(db, mutation):
-    return db.execute("SELECT public.wow_engineering_confirm_writer_mutation(%s,1739,%s,1,%s)",
-                      (mutation, OWNER, "b"*64)).fetchone()[0]
+    return confirm_intent(db, mutation)
+
+
+def confirm_intent(db, mutation, *, incident=1739, owner=OWNER, epoch=1, digest="b"*64):
+    return db.execute("SELECT public.wow_engineering_confirm_writer_mutation(%s,%s,%s,%s,%s)",
+                      (mutation, incident, owner, epoch, digest)).fetchone()[0]
 
 
 def release(db):
@@ -128,6 +133,71 @@ def test_legacy_release_requires_close_and_epoch_cannot_be_reopened():
         assert begin(db) == "DENIED"
 
 
+def test_repair_ref_is_bound_to_exact_pr_head_and_old_sha():
+    with connection() as db:
+        claim(db)
+        old, new = "c" * 40, "a" * 40
+        mutation = str(uuid4())
+        assert begin(db, mutation=mutation, p_operation="REPAIR_REF",
+                     p_branch="claude/engineering/123-1",
+                     p_repair_pr=2158, p_repair_sha=old, p_draft=True) == "STARTED"
+        assert begin(db, mutation=mutation, p_operation="REPAIR_REF",
+                     p_branch="claude/engineering/123-1",
+                     p_repair_pr=2158, p_repair_sha=old, p_draft=True) == "PENDING"
+        # Same UUID cannot be reused with a different expected old head or PR.
+        assert begin(db, mutation=mutation, p_operation="REPAIR_REF",
+                     p_branch="claude/engineering/123-1",
+                     p_repair_pr=2158, p_repair_sha=new, p_draft=True) == "DENIED"
+        assert begin(db, p_operation="REPAIR_REF", p_branch="claude/engineering/123-1",
+                     p_repair_pr=2159, p_repair_sha=old, p_draft=True) == "DENIED"
+        assert confirm_intent(db, mutation) is True
+        assert db.execute(
+            "SELECT repair_pr, repair_sha FROM public.wow_engineering_writer_mutation_intents "
+            "WHERE mutation_id=%s", (mutation,)).fetchone() == (2158, old)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"p_operation": "REPAIR_REF", "p_repair_pr": 2158, "p_repair_sha": "c"*40, "p_branch": "main"},
+    {"p_operation": "REPAIR_REF", "p_repair_pr": 2158, "p_repair_sha": "c"*40, "p_branch": "refs/heads/x"},
+    {"p_operation": "REPAIR_REF", "p_repair_pr": 2158, "p_repair_sha": "c"*40, "p_branch": "a..b"},
+    {"p_operation": "REPAIR_REF", "p_repair_pr": 2158, "p_repair_sha": "c"*40, "p_draft": False},
+    {"p_operation": "REPAIR_REF", "p_repair_pr": 2158, "p_repair_sha": "c"*40,
+     "p_source_pr": 2158, "p_source_sha": "c"*40, "p_draft": False},
+    {"p_operation": "REPAIR_REF"},
+    {"p_operation": "PUSH_REF", "p_repair_pr": 2158, "p_repair_sha": "c"*40},
+    {"p_operation": "CREATE_BRANCH", "p_branch": "claude/engineering/123-1"},
+    {"p_operation": "CREATE_BRANCH", "p_draft": False},
+])
+def test_invalid_repair_or_worker_provenance_denied(overrides):
+    with connection() as db:
+        claim(db)
+        assert begin(db, **overrides) == "DENIED"
+        assert db.execute("SELECT count(*) FROM public.wow_engineering_writer_mutation_intents").fetchone()[0] == 0
+
+
+def test_fenced_worker_create_pr_allows_draft_and_non_draft():
+    with connection() as db:
+        claim(db)
+        mutation = str(uuid4())
+        assert begin(db, mutation=mutation, p_operation="CREATE_PR",
+                     p_branch="wow-engineering/fenced-1739-1-chatgpt-99-1",
+                     p_draft=False) == "STARTED"
+        assert confirm_intent(db, mutation) is True
+        assert close(db) == "DRAINED"
+        release(db)
+        db.execute("UPDATE public.wow_engineering_incident_writer_leases SET state='HELD', "
+                   "epoch=2, expires_at=clock_timestamp()+interval '1 hour' WHERE incident_id=1739")
+        assert begin(db, epoch=2, p_operation="PUSH_REF",
+                     p_branch="wow-engineering/fenced-1739-2-chatgpt-99-1",
+                     p_draft=False) == "DENIED"
+        assert begin(db, epoch=2, p_operation="CREATE_BRANCH",
+                     p_branch="wow-engineering/fenced-1739-2-chatgpt-99-1",
+                     p_draft=False) == "DENIED"
+        assert begin(db, epoch=2, p_operation="CREATE_BRANCH",
+                     p_branch="wow-engineering/fenced-1739-2-chatgpt-99-1",
+                     p_draft=True) == "STARTED"
+
+
 def test_delete_cannot_erase_epoch_history():
     with connection() as db:
         claim(db)
@@ -135,7 +205,7 @@ def test_delete_cannot_erase_epoch_history():
             db.execute("DELETE FROM public.wow_engineering_incident_writer_leases WHERE incident_id=1739")
 
 
-@pytest.mark.parametrize("column", ["p_operation", "p_branch", "p_sha", "p_digest", "p_source_sha", "p_draft", "p_epoch", "p_owner_id", "p_lease_group"])
+@pytest.mark.parametrize("column", ["p_operation", "p_branch", "p_sha", "p_digest", "p_source_sha", "p_draft", "p_repair_sha", "p_epoch", "p_owner_id", "p_lease_group"])
 def test_null_input_denies_without_inserting_intent(column):
     with connection() as db:
         claim(db)

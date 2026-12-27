@@ -75,30 +75,66 @@ def sandbox(tmp_path: Path):
     return work, bare, env
 
 
+FAKE_CLI = '''import argparse, json, os, subprocess
+p = argparse.ArgumentParser()
+p.add_argument("--receipt", required=True)
+p.add_argument("--operation", required=True)
+p.add_argument("--branch", default="")
+p.add_argument("--sha", default="")
+p.add_argument("--payload-file", default="")
+p.add_argument("--repair-pr", type=int, default=0)
+p.add_argument("--repair-sha", default="")
+p.add_argument("--expected-incident", type=int, default=None)
+p.add_argument("--non-draft", action="store_true")
+p.add_argument("--mutation-id", default="")
+p.add_argument("--source-pr", type=int, default=0)
+p.add_argument("--source-sha", default="")
+args = p.parse_args()
+record = {"args": vars(args), "cwd": os.getcwd(),
+          "env": {k: os.environ.get(k, "") for k in
+                  ("APP_TOKEN", "GH_TOKEN", "WOW_CAN_EXECUTE", "WOW_DRY_RUN_ONLY",
+                   "WOW_ENGINEERING_LEASE_GROUP")}}
+open(CALLS, "a").write(json.dumps(record, sort_keys=True) + "\\n")
+if args.operation in {"PUSH_REF", "REPAIR_REF"}:
+    subprocess.run(["git", "push", "--porcelain", "origin",
+                    "HEAD:refs/heads/" + args.branch], check=True, capture_output=True, text=True)
+print(json.dumps({"status": "EXACT_GITHUB_WRITE_CONFIRMED", "can_execute": False}, sort_keys=True))
+'''
+
+
 def _run(provider: str, work: Path, env: dict, changed: bool):
     workflow, prefix = WORKFLOWS[provider]
     out = work.parent / "github_output"
     out.write_text("")
     runner_temp = work.parent / "runner_temp"
-    gate_calls = work.parent / "gate-calls.txt"
-    admission = runner_temp / "wow-writer-admission/engineering_writer_admission.py"
-    admission.parent.mkdir(parents=True, exist_ok=True)
-    admission.write_text(
-        "import sys\n"
-        f"open({str(gate_calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-    )
+    calls_path = work.parent / "mutation-calls.jsonl"
+    calls_path.unlink(missing_ok=True)
+    admission = runner_temp / "wow-writer-admission"
+    admission.mkdir(parents=True, exist_ok=True)
+    (admission / "engineering_fenced_mutation_cli.py").write_text(
+        "CALLS = " + repr(str(calls_path)) + "\n" + FAKE_CLI)
+    (runner_temp / "wow-writer-lease.json").write_text(json.dumps([{
+        "incident_id": 823, "epoch": 1, "lease_group": "GLOBAL",
+        "owner_id": f"github-actions:99:1:{workflow.stem}",
+    }]))
     shutil.copy(
         work / "artifacts/wow-engine/v17/agent_identity_policy.py",
-        admission.parent / "agent_identity_policy.py",
+        admission / "agent_identity_policy.py",
     )
     step_env = dict(env)
     step_env.update(
         {
             "RESULT": json.dumps({"changed": changed, "incident_id": "823", "risk_class": "R1"}),
-            "GITHUB_TOKEN": TOKEN,
+            "APP_TOKEN": TOKEN,
+            "GH_TOKEN": "read-token",
+            "WOW_CAN_EXECUTE": "false",
+            "WOW_DRY_RUN_ONLY": "true",
+            "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
             "EXPECTED_INCIDENT": "823",
             "EXPECTED_RISK": "R1",
             "GITHUB_REPOSITORY": REPO,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_WORKFLOW": workflow.stem,
             "GITHUB_RUN_ID": "99",
             "GITHUB_RUN_ATTEMPT": "1",
             "GITHUB_OUTPUT": str(out),
@@ -112,7 +148,14 @@ def _run(provider: str, work: Path, env: dict, changed: bool):
         cwd=work, env=step_env, capture_output=True, text=True,
     )
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
-    return proc, outputs, f"{prefix}/engineering/99-1"
+    return proc, outputs, f"wow-engineering/fenced-823-1-{prefix}-99-1"
+
+
+def _calls(work: Path):
+    path = work.parent / "mutation-calls.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
 @pytest.mark.parametrize("provider", sorted(WORKFLOWS))
@@ -124,9 +167,20 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
     assert outputs["changed"] == "true"
     assert outputs["branch"] == branch
     assert len(outputs["head_sha"]) == 40
-    calls = (work.parent / "gate-calls.txt").read_text()
-    assert calls.startswith("gate --receipt ")
-    assert calls.strip().endswith("--incident 823")
+    calls = _calls(work)
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["args"]["operation"] == "PUSH_REF"
+    assert call["args"]["branch"] == branch
+    assert call["args"]["sha"] == outputs["head_sha"]
+    assert call["args"]["expected_incident"] == 823
+    assert call["args"]["receipt"] == str(work.parent / "runner_temp" / "wow-writer-lease.json")
+    assert call["env"] == {
+        "APP_TOKEN": TOKEN, "GH_TOKEN": "read-token",
+        "WOW_CAN_EXECUTE": "false", "WOW_DRY_RUN_ONLY": "true",
+        "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
+    }
+    assert call["cwd"] == str(work)
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
 
@@ -152,6 +206,7 @@ def test_claimed_change_without_any_change_fails_closed(provider, sandbox):
     )
     assert expected_error in proc.stderr + proc.stdout
     assert "branch" not in outputs
+    assert _calls(work) == []
     assert _git(bare, "branch", "--list", branch, env=env).strip() == ""
 
 
@@ -171,6 +226,7 @@ def test_ignored_files_only_are_not_a_change(provider, sandbox):
         else "Claude reported changes but returned no working-tree diff."
     )
     assert expected_error in proc.stderr + proc.stdout
+    assert _calls(work) == []
     assert _git(bare, "branch", "--list", branch, env=env).strip() == ""
 
 
@@ -182,4 +238,5 @@ def test_reported_no_change_does_not_push(provider, sandbox):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert outputs["changed"] == "false"
     assert outputs["branch"] == ""
+    assert _calls(work) == []
     assert _git(bare, "branch", "--list", branch, env=env).strip() == ""
