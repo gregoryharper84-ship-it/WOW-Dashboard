@@ -175,9 +175,12 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(api.comments, [])
 
     def test_malformed_entitlement_inventory_fails_closed(self):
-        for value in ([], {}, {"items": [] , "nextCursor": "more"},
-                      {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
-                      {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]}):
+        malformed_values = (
+            [], {},
+            {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
+            {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]},
+        )
+        for value in malformed_values:
             with self.subTest(value=value):
                 api = FakeApi(repositories=value)
                 with self.assertRaises(mod.HandoffBlocked) as cm:
@@ -185,6 +188,10 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
                 self.assertEqual(api.cursor_posts, [])
                 self.assertEqual(api.comments, [])
+        api = FakeApi(repositories={"items": [], "nextCursor": "more"})
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_CURSOR_REPEATED")
 
     def test_invalid_identity_response_fails_before_repository_read(self):
         for identity in ({}, {"apiKeyName": "key", "createdAt": "date", "userId": True},
@@ -194,7 +201,7 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaises(mod.HandoffBlocked) as cm:
                     dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
                 self.assertEqual(cm.exception.code, "CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED")
-                self.assertFalse(any(u.endswith("/v1/repositories") for u, _ in api.calls))
+                self.assertFalse(any(u.split("?", 1)[0].endswith("/v1/repositories") for u, _ in api.calls))
                 self.assertEqual(api.cursor_posts, [])
 
     def test_400_classifies_allowlisted_code_but_never_message(self):
@@ -861,8 +868,10 @@ class InventoryOnlyRegressionTests(unittest.TestCase):
                     patch.dict(sys.modules, {"engineering_remote_fallback": None}), \
                     patch.object(sys, "stdout", new=StringIO()) as stdout:
                 self.assertEqual(mod.main(["--inventory-only", "--receipt", str(receipt_path)]), 0)
-                self.assertEqual(json.loads(receipt_path.read_text()), safe_receipt)
-                self.assertEqual(json.loads(stdout.getvalue()), safe_receipt)
+                expected_receipt = {**safe_receipt, "status": "CURSOR_INVENTORY_ONLY_COMPLETE"}
+                self.assertEqual(json.loads(receipt_path.read_text()), expected_receipt)
+                self.assertEqual(json.loads(stdout.getvalue()), expected_receipt)
+                self.assertNotIn("status", safe_receipt)
 
 if __name__ == "__main__":
     unittest.main()
