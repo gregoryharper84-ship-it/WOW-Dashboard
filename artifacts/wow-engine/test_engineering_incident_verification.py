@@ -215,10 +215,12 @@ def test_cycles_are_ordered_by_run_not_by_recording_time():
 def test_failed_github_call_names_the_endpoint_but_not_the_response(monkeypatch):
     class Done:
         returncode, stdout, stderr = 1, "", "gh: secret-looking text (HTTP 403)"
-    monkeypatch.setattr(v.subprocess, "run", lambda *a, **k: Done)
+    calls = []
+    monkeypatch.setattr(v.subprocess, "run", lambda args, **k: calls.append(args) or Done)
     with pytest.raises(v.VerificationError) as exc:
         v._gh_log(5)
     assert str(exc.value) == "GITHUB_CALL_FAILED:actions/jobs/5/logs:403"
+    assert "--allow-escape-sequences" in calls[0]
 
 
 def test_dry_run_never_writes(capsys):

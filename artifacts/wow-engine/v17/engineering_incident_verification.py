@@ -241,7 +241,9 @@ def _gh(path: str) -> Any:
 
 
 def _gh_log(job_id: int) -> str:
-    return _gh_text(f"repos/{REPO}/actions/jobs/{job_id}/logs")
+    # Job logs carry colour codes, which gh 2.107 refuses to print without this flag.
+    path = f"repos/{REPO}/actions/jobs/{job_id}/logs"
+    return _call(path, [path, "--allow-escape-sequences"])
 
 
 def _gh_write(method: str, path: str, payload: dict) -> Any:
