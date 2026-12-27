@@ -173,6 +173,29 @@ def test_ncaaf_freshness_ignores_newest_settled_game_when_not_feature_eligible()
     _assert_ncaaf_persisted_feature_freshness(rows, games, min_prior_games=2)
 
 
+def test_ncaaf_freshness_ignores_tied_latest_game_the_builder_never_persists():
+    games = _ncaaf_games()
+    rows = adapt_ncaaf_rows(games, min_prior_games=2)
+    latest_row = max(rows, key=lambda row: datetime.fromisoformat(row.event_start_time))
+    latest = datetime.fromisoformat(latest_row.event_start_time)
+    # Reuse a team pair that is already feature-eligible so only the tie differs.
+    template = next(g for g in games if g["official_event_id"] == latest_row.event_id)
+    games.append({
+        **template,
+        "training_game_id": "tg-tied-new",
+        "official_event_id": "ncaaf-tied-new",
+        "event_start_time": (latest + timedelta(days=7)).isoformat(),
+        "home_points": 17,
+        "away_points": 17,
+    })
+
+    _assert_ncaaf_persisted_feature_freshness(rows, games, min_prior_games=2)
+    # A genuinely stale ledger still fails closed.
+    with pytest.raises(SpreadChallengerUnavailable) as exc:
+        _assert_ncaaf_persisted_feature_freshness(rows[:-1], games, min_prior_games=2)
+    assert exc.value.code == "SPREAD_REPLAY_PERSISTED_NCAAF_FEATURES_STALE"
+
+
 def test_ncaaf_freshness_blocks_when_latest_feature_eligible_row_is_missing():
     games = _ncaaf_games()
     rows = adapt_ncaaf_rows(games, min_prior_games=2)

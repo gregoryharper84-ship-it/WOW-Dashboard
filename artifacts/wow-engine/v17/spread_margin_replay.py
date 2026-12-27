@@ -528,7 +528,14 @@ def _latest_ncaaf_feature_eligible_event(
     for event in events:
         home = str(event.get("home_team") or "")
         away = str(event.get("away_team") or "")
-        if prior_counts.get(home, 0) >= threshold and prior_counts.get(away, 0) >= threshold:
+        # build_dynamic_binary_rows persists no feature row for a tied game
+        # (it only appends history), so a tie is never an expected row.
+        tied = int(event["home_score"]) == int(event["away_score"])
+        if (
+            not tied
+            and prior_counts.get(home, 0) >= threshold
+            and prior_counts.get(away, 0) >= threshold
+        ):
             latest = (str(event["event_id"]), _dt(event["event_start_time"]))
         prior_counts[home] = prior_counts.get(home, 0) + 1
         prior_counts[away] = prior_counts.get(away, 0) + 1
