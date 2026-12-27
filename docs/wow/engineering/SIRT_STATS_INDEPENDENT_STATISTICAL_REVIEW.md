@@ -7,7 +7,7 @@
 
 ## Purpose
 
-SIRT-Stats is a statistical-review function within the existing SIRT assurance workstream, not a second SIRT agent, scheduler, database, or approval chain. It independently recomputes descriptive forecast-quality metrics from exact, immutable, pregame prediction and official settlement evidence. It checks cohort identity, chronology, uniqueness, artifact/calibrator/dataset identity, probability validity, lower-bound consistency, runtime identity attestation bindings and optional read-only certification registry consistency.
+SIRT-Stats is a statistical-review function within the existing SIRT assurance workstream, not a second SIRT agent, scheduler, database, or approval chain. It independently recomputes descriptive forecast-quality metrics from exact, immutable, pregame prediction and official settlement evidence. It checks cohort identity, chronology against the immutable receipt lock, uniqueness, artifact/calibrator/dataset identity, probability validity, lower-bound consistency, runtime identity attestation bindings and optional read-only certification registry consistency.
 
 The evaluator is a deterministic support tool. It is not itself the independent reviewer, does not authenticate source records merely because references are supplied, and never issues a certification decision.
 
@@ -18,13 +18,18 @@ The evaluator is a deterministic support tool. It is not itself the independent 
 - ten-bin equal-width ECE and bin-level reliability detail;
 - descriptive calibration intercept and slope when independently estimable;
 - mean calibrated probability, observed hit rate and calibration bias;
-- independent-group hit rate, lower-bound relative attainment, lower-bound reliability bins, and Wilson hit-rate intervals when observations are not dependent;
+- distinct event-cluster count and contract-group count reported separately;
+- event-cluster hit rate, lower-bound relative attainment, lower-bound reliability bins, and Wilson hit-rate intervals when observations are not dependent;
 - exact cohort identity and evidence references;
 - runtime identity attestation binding checks against a caller-supplied expected runtime code hash;
 - optional comparison-only certification registry consistency results;
-- typed blockers for duplicates, mixed artifacts/calibrators/datasets, invalid timestamps, temporal leakage, invalid probabilities/bounds, contradictory two-sided outcomes, missing evidence references and unproven reviewer separation.
+- typed blockers for duplicates, mixed artifacts/calibrators/datasets, invalid timestamps, temporal leakage, invalid probabilities/bounds, contradictory two-sided outcomes, missing evidence references, unproven reviewer separation, missing immutable receipt lock evidence, prediction after the immutable lock, model invocation after the immutable lock or after prediction creation, and feature capture after model invocation.
 
-The Wilson diagnostic is descriptive, not a certification threshold, and is withheld for dependent two-sided groups. Hit rate divided by mean lower bound is relative attainment, not empirical coverage. Formal lower-bound coverage is not estimable from one cohort without known true probabilities. The tool does not invent minimum sample sizes, acceptable Brier/log-loss/ECE values, calibration tolerances, or lower-bound coverage targets. Those must come from an already approved, versioned lane policy and be applied by the independent reviewer.
+Each row must provide the immutable receipt lock timestamp `locked_at`. Feature capture must not be after model invocation. Model invocation and the prediction timestamp must not be after the immutable lock. The lock must be before event start. A missing or post-lock chronology is blocked.
+
+Descriptive row metrics (Brier score, log loss, ECE and row-level hit rate) stay at row level. Contract groups describe distinct event contracts: `HOME`/`AWAY` sides are event-level, and other sides also key the contract subject by participant so different players or props on one event stay distinct. Lower-bound reliability bins and relative attainment use contract groups, so each line keeps its own lower-bound result. Inferential diagnostics use event clusters, not row count or contract-group count. When an event contributes more than one contract group (for example two lines on one event), or more than one side of one contract, independence-based inference is withheld pending an approved clustered method: Wilson intervals, per-bin Wilson intervals and calibration fit are not reported. Repeated event contracts use `WITHHELD_REPEATED_EVENT_DEPENDENCE` and `REPEATED_EVENT_DEPENDENCE`; dependent two-sided contracts keep `WITHHELD_DEPENDENT_GROUP` and `DEPENDENT_GROUP_FRACTIONAL_OUTCOMES`.
+
+The Wilson diagnostic is descriptive, not a certification threshold, and is withheld for dependent event clusters. Hit rate divided by mean lower bound is relative attainment, not empirical coverage. Formal lower-bound coverage is not estimable from one cohort without known true probabilities. The tool does not invent minimum sample sizes, acceptable Brier/log-loss/ECE values, calibration tolerances, or lower-bound coverage targets. Those must come from an already approved, versioned lane policy and be applied by the independent reviewer.
 
 ## NCAAB first review
 
@@ -34,7 +39,7 @@ The NCAAB packet must bind:
 1. Candidate UUID, model family/version, feature schema and source policy.
 2. Exact training dataset SHA-256, artifact checksum and calibrator checksum.
 3. Frozen chronological train/calibration/test split counts and untouched test interval.
-4. Prediction-level immutable receipts with exact event identity, pregame model/feature timestamps and exact version identity.
+4. Prediction-level immutable receipts with exact event identity, pregame model/feature timestamps, immutable lock timestamp (`locked_at`) and exact version identity.
 5. Independently verified official outcomes and settlement timestamps.
 6. Same-cohort Brier, log loss, ECE, calibration bias and lower-bound reliability, plus sample sizes and uncertainty.
 7. Counterexamples, season/time cohorts, source conflicts and any unresolved mismatch.

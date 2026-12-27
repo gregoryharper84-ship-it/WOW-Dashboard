@@ -31,6 +31,7 @@ def make_row(i, **overrides):
         "prediction_timestamp": "2026-11-01T10:01:00Z",
         "model_timestamp": "2026-11-01T10:00:00Z",
         "feature_as_of": "2026-11-01T09:00:00Z",
+        "locked_at": "2026-11-01T10:05:00Z",
         "event_start_time": "2026-11-01T12:00:00Z",
         "event_end_time": "2026-11-01T14:00:00Z",
         "settled_at": "2026-11-01T15:00:00Z",
@@ -263,8 +264,33 @@ def test_same_side_different_line_is_a_distinct_contract_not_a_duplicate():
     )
     result = evaluate([low, high])
     assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
-    assert result["metrics"]["independent_observation_count"] == 2
-    assert result["metrics"]["directional_two_sided_groups"] == 0
+    metrics = result["metrics"]
+    # Two lines on one event are two contracts but one event cluster. Do not
+    # count them as independent observations or report independence inference.
+    assert metrics["n"] == 2
+    assert metrics["distinct_event_count"] == 1
+    assert metrics["contract_group_count"] == 2
+    assert metrics["independent_observation_count"] == 1
+    assert metrics["directional_two_sided_groups"] == 0
+    assert metrics["inference_withheld"] is True
+    assert metrics["inference_independence_status"] == (
+        "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+    assert metrics["wilson_interval_status"] == (
+        "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+    assert metrics["wilson_independent_n"] == 1
+    assert metrics["wilson_independent_successes"] is None
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] is None
+    assert metrics["wilson_95_two_sided_lower_hit_rate"] is None
+    assert metrics["wilson_95_two_sided_upper_hit_rate"] is None
+    assert metrics["lower_bound_wilson_gap"] is None
+    assert metrics["calibration_fit_status"] == "NOT_ESTIMABLE"
+    assert metrics["calibration_fit_reason"] == "REPEATED_EVENT_DEPENDENCE"
+    assert metrics["calibration_intercept"] is None
+    assert metrics["calibration_slope"] is None
+    for entry in metrics["lower_bound_reliability_bins"]:
+        assert entry["observed_rate_wilson_95_interval"] is None
+        assert entry["observed_rate_wilson_95_status"] == (
+            "WITHHELD_REPEATED_EVENT_DEPENDENCE")
 
 
 def test_same_direction_different_period_is_mixed_cohort_not_duplicate():
@@ -415,7 +441,11 @@ def test_two_sided_rows_withhold_wilson_for_dependent_fractional_group():
 
 def test_independent_events_use_one_wilson_observation_each():
     metrics = evaluate([make_row(1), make_row(2)])["metrics"]
+    assert metrics["distinct_event_count"] == 2
+    assert metrics["contract_group_count"] == 2
     assert metrics["independent_observation_count"] == 2
+    assert metrics["inference_withheld"] is False
+    assert metrics["inference_independence_status"] == "INDEPENDENT_EVENT_CLUSTERS"
     assert metrics["wilson_independent_n"] == 2
     assert metrics["wilson_independent_successes"] == pytest.approx(1.0)
     assert metrics["wilson_interval_status"] == "COMPUTED_INDEPENDENT_OBSERVATIONS"
@@ -505,6 +535,190 @@ def test_whitespace_only_other_identifiers_are_blocked():
     assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
     assert "ROW_0_MISSING_FIELDS:prediction_id,selection_side" in result["blockers"]
     assert result["metrics"] is None
+
+
+def test_repeated_event_contract_dependence_withholds_inference_across_cohort():
+    rows = [
+        make_row(1, selection_side="MORE", line_or_threshold="2.5"),
+        make_row(
+            2, official_event_id="NCAAB:event-1", selection_side="MORE",
+            line_or_threshold="3.5", prediction_timestamp="2026-11-01T10:01:05Z",
+        ),
+        make_row(3),
+    ]
+    result = evaluate(rows)
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    metrics = result["metrics"]
+    assert metrics["distinct_event_count"] == 2
+    assert metrics["contract_group_count"] == 3
+    assert metrics["independent_observation_count"] == 2
+    assert metrics["inference_withheld"] is True
+    assert metrics["inference_independence_status"] == (
+        "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+    assert metrics["wilson_interval_status"] == (
+        "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] is None
+    assert metrics["wilson_95_two_sided_lower_hit_rate"] is None
+    assert metrics["wilson_95_two_sided_upper_hit_rate"] is None
+    assert metrics["calibration_fit_status"] == "NOT_ESTIMABLE"
+    assert metrics["calibration_fit_reason"] == "REPEATED_EVENT_DEPENDENCE"
+    assert metrics["calibration_intercept"] is None
+    assert metrics["calibration_slope"] is None
+    for entry in metrics["lower_bound_reliability_bins"]:
+        assert entry["observed_rate_wilson_95_interval"] is None
+        assert entry["observed_rate_wilson_95_status"] == (
+            "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+
+
+def test_model_invocation_after_immutable_lock_is_blocked():
+    result = evaluate([make_row(
+        1,
+        locked_at="2026-11-01T09:59:59Z",
+        model_timestamp="2026-11-01T10:00:00Z",
+        prediction_timestamp="2026-11-01T10:01:00Z",
+    )])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert ("MODEL_INVOCATION_AFTER_IMMUTABLE_LOCK:NCAAB:event-1"
+            in result["blockers"])
+    assert "PREDICTION_AFTER_IMMUTABLE_LOCK:NCAAB:event-1" in result["blockers"]
+    assert result["rows_valid_for_metrics"] == 0
+    assert result["metrics"] is None
+
+
+def test_prediction_after_immutable_lock_is_blocked():
+    result = evaluate([make_row(
+        1,
+        locked_at="2026-11-01T09:59:59Z",
+        model_timestamp="2026-11-01T09:00:00Z",
+        prediction_timestamp="2026-11-01T10:01:00Z",
+    )])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "PREDICTION_AFTER_IMMUTABLE_LOCK:NCAAB:event-1" in result["blockers"]
+    assert ("MODEL_INVOCATION_AFTER_IMMUTABLE_LOCK:NCAAB:event-1"
+            not in result["blockers"])
+    assert result["metrics"] is None
+
+
+def test_missing_immutable_lock_evidence_is_blocked():
+    missing = make_row(1)
+    del missing["locked_at"]
+    missing_result = evaluate([missing])
+    assert missing_result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "ROW_0_MISSING_FIELDS:locked_at" in missing_result["blockers"]
+    assert missing_result["metrics"] is None
+
+    blank = evaluate([make_row(1, locked_at="   ")])
+    assert blank["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "ROW_0_MISSING_FIELDS:locked_at" in blank["blockers"]
+
+
+def test_immutable_lock_must_be_pregame_and_timezone_aware():
+    late_lock = evaluate([make_row(1, locked_at="2026-11-01T12:00:00Z")])
+    assert late_lock["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "PREGAME_TEMPORAL_LEAKAGE:NCAAB:event-1" in late_lock["blockers"]
+    naive_lock = evaluate([make_row(1, locked_at="2026-11-01T10:05:00")])
+    assert naive_lock["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "INVALID_OR_NAIVE_TIMESTAMP:NCAAB:event-1" in naive_lock["blockers"]
+
+
+def test_model_invocation_equal_to_immutable_lock_is_allowed():
+    result = evaluate([make_row(
+        1,
+        model_timestamp="2026-11-01T10:01:00Z",
+        prediction_timestamp="2026-11-01T10:01:00Z",
+        locked_at="2026-11-01T10:01:00Z",
+    )])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+
+
+def test_post_lock_model_invocation_copy_is_blocked_in_cohort():
+    valid = make_row(1)
+    invalid_copy = make_row(
+        2,
+        official_event_id="NCAAB:event-2",
+        locked_at="2026-11-01T09:59:59Z",
+        model_timestamp="2026-11-01T10:00:00Z",
+        prediction_timestamp="2026-11-01T10:01:00Z",
+    )
+    result = evaluate([valid, invalid_copy])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert ("MODEL_INVOCATION_AFTER_IMMUTABLE_LOCK:NCAAB:event-2"
+            in result["blockers"])
+    assert ("PREDICTION_AFTER_IMMUTABLE_LOCK:NCAAB:event-2"
+            in result["blockers"])
+    assert result["rows_valid_for_metrics"] == 1
+    assert result["metrics"] is None
+
+
+def test_repeated_event_contracts_preserve_contract_level_lower_bound_violations():
+    high_line = make_row(
+        1, official_event_id="NCAAB:event-1", selection_side="MORE",
+        line_or_threshold="2.5", calibrated_probability=0.95,
+        calibrated_lower_bound=0.9, outcome=0,
+    )
+    low_line = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="MORE",
+        line_or_threshold="3.5", calibrated_probability=0.95,
+        calibrated_lower_bound=0.1, outcome=1,
+        prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    result = evaluate([high_line, low_line])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    metrics = result["metrics"]
+    assert metrics["distinct_event_count"] == 1
+    assert metrics["contract_group_count"] == 2
+    assert metrics["descriptive_aggregation_unit"] == "EVENT_CONTRACT_GROUP"
+    assert metrics["inferential_aggregation_unit"] == "EVENT_CLUSTER"
+    assert metrics["inference_withheld"] is True
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] is None
+    assert metrics["calibration_fit_status"] == "NOT_ESTIMABLE"
+    assert metrics["calibration_fit_reason"] == "REPEATED_EVENT_DEPENDENCE"
+    assert metrics["lower_bound_reliability_informative_bin_count"] == 2
+    assert metrics["lower_bound_reliability_violation_bins"] == [9]
+    assert metrics["lower_bound_reliability_violation_count"] == 1
+    bin_9 = next(
+        b for b in metrics["lower_bound_reliability_bins"] if b["bin"] == 9)
+    assert bin_9["n"] == 1
+    assert bin_9["mean_lower_bound"] == pytest.approx(0.9)
+    assert bin_9["observed_rate"] == pytest.approx(0.0)
+    assert bin_9["covered"] is False
+    assert bin_9["observed_below_lower_bound"] is True
+    assert bin_9["observed_rate_wilson_95_interval"] is None
+    assert bin_9["observed_rate_wilson_95_status"] == (
+        "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+    bin_1 = next(
+        b for b in metrics["lower_bound_reliability_bins"] if b["bin"] == 1)
+    assert bin_1["n"] == 1
+    assert bin_1["covered"] is True
+    assert metrics["lower_bound_reliability_passing_bin_count"] == 1
+    assert metrics["lower_bound_reliability_bin_pass_fraction"] == pytest.approx(0.5)
+    assert metrics["lower_bound_reliability_observation_pass_fraction"] == (
+        pytest.approx(0.5))
+
+
+def test_same_event_different_participants_same_line_are_distinct_contracts():
+    first = make_row(
+        1, official_event_id="NCAAB:event-1", selection_side="MORE",
+        line_or_threshold="2.5", participant="player-a", opponent="team-x",
+        outcome=1,
+    )
+    second = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="MORE",
+        line_or_threshold="2.5", participant="player-b", opponent="team-x",
+        prediction_timestamp="2026-11-01T10:01:05Z", outcome=0,
+    )
+    result = evaluate([first, second])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    metrics = result["metrics"]
+    assert metrics["distinct_event_count"] == 1
+    assert metrics["contract_group_count"] == 2
+    assert metrics["independent_observation_count"] == 1
+    assert metrics["inference_withheld"] is True
+    assert metrics["inference_independence_status"] == (
+        "WITHHELD_REPEATED_EVENT_DEPENDENCE")
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] is None
+    assert metrics["calibration_fit_status"] == "NOT_ESTIMABLE"
+    assert metrics["calibration_fit_reason"] == "REPEATED_EVENT_DEPENDENCE"
 
 
 def runtime_attestation(**overrides):

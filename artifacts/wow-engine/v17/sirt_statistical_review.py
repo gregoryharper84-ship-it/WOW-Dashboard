@@ -50,7 +50,7 @@ _REQUIRED = (
     "market_family", "market_identity", "period", "selection_side",
     "line_or_threshold", "settlement_identity", "model_family", "model_version",
     "artifact_sha256", "calibrator_sha256", "dataset_sha256", "source_manifest_sha256",
-    "prediction_timestamp", "model_timestamp", "feature_as_of", "event_start_time",
+    "prediction_timestamp", "model_timestamp", "feature_as_of", "locked_at", "event_start_time",
     "event_end_time", "settled_at", "outcome", "calibrated_probability", "calibrated_lower_bound",
     "prediction_receipt_ref", "settlement_source_ref",
 )
@@ -108,6 +108,13 @@ def _sigmoid(value: float) -> float:
     return scaled / (1.0 + scaled)
 
 
+def _not_estimable_calibration_fit(reason: str) -> dict[str, Any]:
+    return {
+        "status": "NOT_ESTIMABLE", "reason": reason,
+        "intercept": None, "slope": None,
+    }
+
+
 def _calibration_fit(
     outcomes: Sequence[float], probabilities: Sequence[float]
 ) -> dict[str, Any]:
@@ -116,11 +123,7 @@ def _calibration_fit(
     This is a read-only diagnostic on independent observations. It never
     refits or changes the reviewed model or calibrator.
     """
-    def not_estimable(reason: str) -> dict[str, Any]:
-        return {
-            "status": "NOT_ESTIMABLE", "reason": reason,
-            "intercept": None, "slope": None,
-        }
+    not_estimable = _not_estimable_calibration_fit
 
     n = len(outcomes)
     if n < 2:
@@ -166,7 +169,10 @@ def _calibration_fit(
 
 def _metrics(
     rows: Sequence[dict[str, Any]],
-    independent_groups: Sequence[Sequence[dict[str, Any]]] | None = None,
+    contract_groups: Sequence[Sequence[dict[str, Any]]] | None = None,
+    *,
+    event_clusters: Sequence[Sequence[dict[str, Any]]] | None = None,
+    repeated_event_dependence: bool = False,
 ) -> dict[str, Any]:
     n = len(rows)
     outcomes = [int(r["outcome"]) for r in rows]
@@ -205,10 +211,14 @@ def _metrics(
             "observed_rate": observed, "absolute_gap": abs(observed - avg_p),
         })
 
-    # Rows on the same event contract are not independent observations, so all
-    # inferential diagnostics use one mean per independent group instead of raw
-    # row count. Each group counts once, even when it holds two sides.
-    groups = independent_groups if independent_groups is not None else [[r] for r in rows]
+    # Descriptive aggregates use event-contract groups (one group per event
+    # contract; opposite sides of one contract share a group). Inferential
+    # diagnostics use event clusters. When an event holds more than one
+    # contract (repeated line/market) or more than one side of one contract,
+    # independence-based inference is withheld pending an approved clustered
+    # method. Each event cluster counts once even when it holds several rows.
+    groups = contract_groups if contract_groups is not None else [[r] for r in rows]
+    clusters = event_clusters if event_clusters is not None else groups
     independent_outcomes = [
         sum(int(r["outcome"]) for r in group) / len(group) for group in groups
     ]
@@ -221,23 +231,41 @@ def _metrics(
         for group in groups
     ]
     independent_n = len(independent_outcomes)
-    independent_successes = sum(independent_outcomes)
-    independent_hit_rate = independent_successes / independent_n
+    independent_hit_rate = sum(independent_outcomes) / independent_n
     independent_mean_lb = sum(independent_lower_bounds) / independent_n
-    # A two-sided pair shares one event outcome, so their group mean is
-    # fractional and a binomial Wilson interval is not valid. Withhold it.
-    has_dependent_group = any(len(group) > 1 for group in groups)
-    if has_dependent_group:
+    cluster_outcomes = [
+        sum(int(r["outcome"]) for r in cluster) / len(cluster) for cluster in clusters
+    ]
+    cluster_probabilities = [
+        sum(float(r["calibrated_probability"]) for r in cluster) / len(cluster)
+        for cluster in clusters
+    ]
+    cluster_n = len(cluster_outcomes)
+    cluster_successes = sum(cluster_outcomes)
+    # Two sides of one contract or several contracts on one event share event
+    # dependence. A repeated event is withheld under its own typed status; a
+    # two-sided pair also has a fractional group mean, so a binomial Wilson
+    # interval is not valid. Withhold independence-based inference for both.
+    has_multirow_event_cluster = any(len(cluster) > 1 for cluster in clusters)
+    withholding_status: str | None
+    if repeated_event_dependence:
+        withholding_status = "WITHHELD_REPEATED_EVENT_DEPENDENCE"
+    elif has_multirow_event_cluster:
+        withholding_status = "WITHHELD_DEPENDENT_GROUP"
+    else:
+        withholding_status = None
+    inference_withheld = withholding_status is not None
+    if withholding_status is not None:
         wilson: float | None = None
         wilson_two_lower: float | None = None
         wilson_two_upper: float | None = None
         wilson_successes: float | None = None
-        wilson_status = "WITHHELD_DEPENDENT_GROUP"
+        wilson_status = withholding_status
     else:
-        wilson = _wilson_lower(independent_successes, independent_n)
+        wilson = _wilson_lower(cluster_successes, cluster_n)
         wilson_two_lower, wilson_two_upper = _wilson_interval(
-            independent_successes, independent_n, WILSON_Z_95_TWO_SIDED)
-        wilson_successes = independent_successes
+            cluster_successes, cluster_n, WILSON_Z_95_TWO_SIDED)
+        wilson_successes = cluster_successes
         wilson_status = "COMPUTED_INDEPENDENT_OBSERVATIONS"
 
     relative_attainment = (
@@ -266,9 +294,9 @@ def _metrics(
         covered = observed >= avg_lb
         if not covered:
             violation_bins.append(index)
-        if has_dependent_group:
+        if inference_withheld:
             bin_interval: dict[str, float | None] | None = None
-            bin_wilson_status = "WITHHELD_DEPENDENT_GROUP"
+            bin_wilson_status = withholding_status
         else:
             bin_lower, bin_upper = _wilson_interval(
                 sum(y for _, y in members), len(members), WILSON_Z_95_TWO_SIDED)
@@ -296,18 +324,18 @@ def _metrics(
         if informative_observation_count else None
     )
 
-    if has_dependent_group:
-        calibration_fit = {
-            "status": "NOT_ESTIMABLE",
-            "reason": "DEPENDENT_GROUP_FRACTIONAL_OUTCOMES",
-            "intercept": None,
-            "slope": None,
-        }
+    if repeated_event_dependence:
+        calibration_fit = _not_estimable_calibration_fit("REPEATED_EVENT_DEPENDENCE")
+    elif has_multirow_event_cluster:
+        calibration_fit = _not_estimable_calibration_fit(
+            "DEPENDENT_GROUP_FRACTIONAL_OUTCOMES")
     else:
         calibration_fit = _calibration_fit(
-            independent_outcomes, independent_probabilities)
+            cluster_outcomes, cluster_probabilities)
     return {
         "n": n,
+        "descriptive_aggregation_unit": "EVENT_CONTRACT_GROUP",
+        "inferential_aggregation_unit": "EVENT_CLUSTER",
         "mean_calibrated_probability": mean_p,
         "observed_hit_rate": hit_rate,
         "independent_hit_rate": independent_hit_rate,
@@ -319,7 +347,7 @@ def _metrics(
         "calibration_bins": bins,
         "calibration_fit_status": calibration_fit["status"],
         "calibration_fit_reason": calibration_fit["reason"],
-        "calibration_fit_n": independent_n,
+        "calibration_fit_n": cluster_n,
         "calibration_intercept": calibration_fit["intercept"],
         "calibration_slope": calibration_fit["slope"],
         "mean_calibrated_lower_bound": mean_lb,
@@ -328,7 +356,12 @@ def _metrics(
         "wilson_95_two_sided_lower_hit_rate": wilson_two_lower,
         "wilson_95_two_sided_upper_hit_rate": wilson_two_upper,
         "wilson_interval_status": wilson_status,
-        "wilson_independent_n": independent_n,
+        "inference_withheld": inference_withheld,
+        "inference_independence_status": (
+            withholding_status if withholding_status is not None
+            else "INDEPENDENT_EVENT_CLUSTERS"
+        ),
+        "wilson_independent_n": cluster_n,
         "wilson_independent_successes": wilson_successes,
         "lower_bound_empirical_gap": hit_rate - mean_lb,
         "independent_lower_bound_empirical_gap": independent_hit_rate - independent_mean_lb,
@@ -668,12 +701,18 @@ def evaluate_statistical_evidence(
 
     normalized: list[dict[str, Any]] = []
     seen_predictions: set[str] = set()
-    seen_directions: set[tuple[str, str, str, str, str]] = set()
-    # One entry per event contract; sides let two-sided rows share a contract
-    # while still counting as one independent observation.
-    directional_groups: dict[tuple[str, str, str, str], set[str]] = {}
-    directional_outcomes: dict[tuple[str, str, str, str], dict[str, int]] = {}
-    independent_members: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    seen_directions: set[tuple[str, str, str, str, str, str]] = set()
+    # Contract groups describe distinct event contracts; event clusters are the
+    # predeclared dependence unit. Two sides of one contract share a contract
+    # group, and several contracts on one event share an event cluster.
+    # HOME/AWAY are event-level sides; other sides key the contract subject by
+    # participant so different players or props on one event stay distinct.
+    directional_groups: dict[tuple[str, str, str, str, str], set[str]] = {}
+    directional_outcomes: dict[tuple[str, str, str, str, str], dict[str, int]] = {}
+    event_contract_sides: dict[tuple[str, str, str, str], set[str]] = {}
+    contract_members: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
+    event_members: dict[str, list[dict[str, Any]]] = {}
+    event_contract_groups: dict[str, set[tuple[str, str, str, str, str]]] = {}
     cohort_identity: tuple[Any, ...] | None = None
 
     for index, raw in enumerate(rows or []):
@@ -687,6 +726,7 @@ def evaluate_statistical_evidence(
         if missing:
             blockers.append(f"ROW_{index}_MISSING_FIELDS:{','.join(missing)}")
             continue
+        row_blocker_count = len(blockers)
 
         prediction_id = str(row["prediction_id"]).strip()
         event_id = str(row["official_event_id"]).strip()
@@ -700,12 +740,18 @@ def evaluate_statistical_evidence(
         if side not in _VALID_SELECTION_SIDES:
             blockers.append(f"INVALID_SELECTION_SIDE:{event_id}:{side}")
             continue
-        directional_key = (event_id, market_identity, period, side, line)
-        group_key = (event_id, market_identity, period, line)
+        participant = str(row["participant"]).strip().casefold()
+        opponent = str(row["opponent"]).strip().casefold()
+        contract_subject = (
+            "" if side in {"HOME", "AWAY"} else f"{participant}|{opponent}")
+        base_contract_key = (event_id, market_identity, period, line)
+        group_key = base_contract_key + (contract_subject,)
+        directional_key = group_key + (side,)
         existing_sides = directional_groups.get(group_key, set())
+        event_level_sides = event_contract_sides.get(base_contract_key, set())
         if directional_key in seen_directions:
-            # Same event, market, period, direction and line twice: a duplicated
-            # directional row, not a legitimate opposite-side pair.
+            # Same event, market, period, contract subject, direction and line
+            # twice: a duplicated directional row, not an opposing pair.
             blockers.append(f"DUPLICATE_EVENT_ID:{event_id}")
             blockers.append(f"DUPLICATE_DIRECTIONAL_ROW:{event_id}:{side}")
         elif existing_sides and _OPPOSITE_SELECTION_SIDE[side] not in existing_sides:
@@ -713,8 +759,18 @@ def evaluate_statistical_evidence(
             # the existing side for this event contract.
             blockers.append(f"INVALID_OPPOSING_DIRECTION:{event_id}:{side}")
             continue
+        elif (
+            ({side} & {"HOME", "AWAY"} or event_level_sides & {"HOME", "AWAY"})
+            and event_level_sides
+            and _OPPOSITE_SELECTION_SIDE[side] not in event_level_sides
+        ):
+            # HOME/AWAY are event-level two-sided sides; another side kind on
+            # the same event contract is not a valid opposite.
+            blockers.append(f"INVALID_OPPOSING_DIRECTION:{event_id}:{side}")
+            continue
         seen_directions.add(directional_key)
         directional_groups.setdefault(group_key, set()).add(side)
+        event_contract_sides.setdefault(base_contract_key, set()).add(side)
 
         identity = (
             row["sport"], row["league"], row["market_family"], row["market_identity"],
@@ -734,18 +790,25 @@ def evaluate_statistical_evidence(
         prediction_time = _aware_time(row["prediction_timestamp"])
         model_time = _aware_time(row["model_timestamp"])
         feature_time = _aware_time(row["feature_as_of"])
+        locked_time = _aware_time(row["locked_at"])
         event_time = _aware_time(row["event_start_time"])
         event_end_time = _aware_time(row["event_end_time"])
         settled_time = _aware_time(row["settled_at"])
-        if None in (prediction_time, model_time, feature_time, event_time, event_end_time, settled_time):
+        if None in (prediction_time, model_time, feature_time, locked_time,
+                    event_time, event_end_time, settled_time):
             blockers.append(f"INVALID_OR_NAIVE_TIMESTAMP:{event_id}")
             continue
-        if prediction_time >= event_time or model_time >= event_time or feature_time >= event_time:
+        if (prediction_time >= event_time or model_time >= event_time
+                or feature_time >= event_time or locked_time >= event_time):
             blockers.append(f"PREGAME_TEMPORAL_LEAKAGE:{event_id}")
         if feature_time > model_time:
             blockers.append(f"FEATURE_AFTER_MODEL_INVOCATION:{event_id}")
         if model_time > prediction_time:
             blockers.append(f"MODEL_INVOCATION_AFTER_PREDICTION:{event_id}")
+        if model_time > locked_time:
+            blockers.append(f"MODEL_INVOCATION_AFTER_IMMUTABLE_LOCK:{event_id}")
+        if prediction_time > locked_time:
+            blockers.append(f"PREDICTION_AFTER_IMMUTABLE_LOCK:{event_id}")
         if event_end_time < event_time:
             blockers.append(f"EVENT_END_PRECEDES_START:{event_id}")
         if settled_time < event_end_time:
@@ -770,13 +833,16 @@ def evaluate_statistical_evidence(
             "calibrated_probability": probability,
             "calibrated_lower_bound": lower_bound,
         }
-        normalized.append(normalized_row)
-        independent_members.setdefault(group_key, []).append(normalized_row)
         side_outcomes = directional_outcomes.setdefault(group_key, {})
         opposite_side = _OPPOSITE_SELECTION_SIDE[side]
         if opposite_side in side_outcomes and side_outcomes[opposite_side] + outcome != 1:
             blockers.append(f"CONTRADICTORY_TWO_SIDED_OUTCOME:{event_id}:{side}")
         side_outcomes[side] = outcome
+        if len(blockers) == row_blocker_count:
+            normalized.append(normalized_row)
+            contract_members.setdefault(group_key, []).append(normalized_row)
+            event_members.setdefault(event_id, []).append(normalized_row)
+            event_contract_groups.setdefault(event_id, set()).add(group_key)
 
     cohort_payload = None if cohort_identity is None else {
         "sport": cohort_identity[0],
@@ -831,10 +897,18 @@ def evaluate_statistical_evidence(
             "terminal_authority": TERMINAL_AUTHORITY,
         }
 
-    metrics = _metrics(normalized, list(independent_members.values()))
+    repeated_event_dependence = any(
+        len(group_keys) > 1 for group_keys in event_contract_groups.values())
+    metrics = _metrics(
+        normalized,
+        list(contract_members.values()),
+        event_clusters=list(event_members.values()),
+        repeated_event_dependence=repeated_event_dependence)
     metrics["directional_two_sided_groups"] = sum(
         1 for sides in directional_groups.values() if len(sides) >= 2)
-    metrics["independent_observation_count"] = len(directional_groups)
+    metrics["distinct_event_count"] = len(event_members)
+    metrics["contract_group_count"] = len(directional_groups)
+    metrics["independent_observation_count"] = len(event_members)
     return {
         "status": "REVIEW_EVIDENCE_COMPUTED",
         "blockers": [],
