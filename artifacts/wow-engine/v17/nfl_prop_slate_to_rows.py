@@ -137,14 +137,15 @@ def resolve_event(
                 "pass a per-line event_id",
                 3,
             )
-        if not matches:
+        if not matches and not line_time:
             raise TypedExit(
                 "EVENT_UNRESOLVED",
                 f"{where}: no event matches {line.get('team')} vs {line.get('opponent')} "
                 "(team values must match events after case/punctuation folding)",
                 3,
             )
-        event = matches[0]
+        if matches:
+            event = matches[0]
 
     event_id = line_id or (_first_text(event, EVENT_ID_KEYS) if event else "")
     start_time = line_time or (_first_text(event, EVENT_TIME_KEYS) if event else "")
@@ -402,9 +403,9 @@ def self_test() -> int:
                     f"{label} stops {code} with exit 3 and no output",
                 )
 
-        expect_stop("missing", "EVENT_ID_MISSING")
+        expect_stop("missing_start", "EVENT_START_TIME_MISSING")
         expect_stop(
-            "start_time_missing",
+            "timezone_missing",
             "EVENT_START_TIME_MISSING",
             {
                 "events": [
