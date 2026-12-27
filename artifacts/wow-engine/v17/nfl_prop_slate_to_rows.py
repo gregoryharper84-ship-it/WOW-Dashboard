@@ -426,12 +426,8 @@ def self_test() -> int:
         expect_stop("missing_start", "EVENT_START_TIME_MISSING")
         expect_stop(
             "timezone_missing",
-            "EVENT_START_TIME_MISSING",
-            {
-                "events": [
-                    {key: value for key, value in event.items() if key != "scheduled_start_utc"}
-                ]
-            },
+            "EVENT_START_TIME_INVALID",
+            {"events": [{**event, "scheduled_start_utc": "2026-12-27T18:00:00"}]},
         )
         expect_stop(
             "unresolved",
