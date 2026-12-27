@@ -47,8 +47,10 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:  # Package import inside the engine.
     from v17.agent_identity_policy import governance_trust_roots, is_trust_root
+    from v17.engineering_incident_identity import exact_incident_id
 except ImportError:  # pragma: no cover - worker runs with the v17 dir on sys.path
     from agent_identity_policy import governance_trust_roots, is_trust_root  # type: ignore
+    from engineering_incident_identity import exact_incident_id  # type: ignore
 
 # This file lives at <repo>/artifacts/wow-engine/v17/. Never derive the trust-root
 # policy from the working directory: a cycle started inside artifacts/wow-engine
@@ -377,6 +379,15 @@ def pr_refusals(pr: Any, *, incident: int) -> tuple[str, ...]:
         reasons.append("PR_BRANCH_INVALID")
     if not incident_marker(incident).search(str(pr.get("body") or "")):
         reasons.append("INCIDENT_MARKER_MISSING")
+    else:
+        # The worker binds only a body with exactly one canonical Incident line.
+        # Selecting anything else would spend an attempt on a certain refusal.
+        try:
+            exact = exact_incident_id(str(pr.get("body") or "")) == str(incident)
+        except ValueError:
+            exact = False
+        if not exact:
+            reasons.append("INCIDENT_MARKER_AMBIGUOUS")
 
     changed = pr.get("changed_files")
     if isinstance(changed, bool) or not isinstance(changed, int) or not 1 <= changed <= MAX_REPAIR_FILES:
