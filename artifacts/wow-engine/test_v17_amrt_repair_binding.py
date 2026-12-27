@@ -98,6 +98,8 @@ def test_two_eligible_prs_are_ambiguous_and_bind_nothing():
     ({"branch": "-bad"}, "PR_BRANCH_INVALID"),
     ({"head_sha": "abc"}, "PR_HEAD_SHA_INVALID"),
     ({"body": "Incident: #2136"}, "INCIDENT_MARKER_MISSING"),
+    ({"body": "Incident: #1021\nIncident: #1021"}, "INCIDENT_MARKER_AMBIGUOUS"),
+    ({"body": "Incident: #1021\nIncident: #2136"}, "INCIDENT_MARKER_AMBIGUOUS"),
     ({"changed_files": 101}, "PR_SCOPE_UNBOUNDED"),
     ({"head_repo": "someone/WOW-Dashboard"}, "PR_FORK"),
 ])
