@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the exact governed activation artifacts for validated NFL direct props.
+"""Generate the exact governed activation migration for validated NFL direct props.
 
-This script refuses to generate production registration unless all four frozen
-candidate artifacts satisfy the offline validation contract. It does not touch a
-database, publish a probability, or enable wager execution.
+This script refuses to generate the migration unless all four frozen candidate
+artifacts satisfy the offline validation contract. It writes only the migration
+file; it does not edit the capability manifest or tests, touch a database,
+publish a probability, or enable wager execution.
 """
 from __future__ import annotations
 
@@ -198,183 +199,11 @@ commit;
 """
 
 
-MANIFEST_LANE_ROWS = '''    ("WNBA", WNBA_THREES_MADE): _wnba_candidate(WNBA_THREES_MADE),
-    # NFL direct-prop prospective shadow routes (#1896 Option A). Registry
-    # promotion/activation never grants publication; probability_publishable
-    # stays false until forward calibration and owner ratification.
-    ("NFL", NFL_PASSING_YARDS): PropCapability(
-        sport="NFL", stat_type=NFL_PASSING_YARDS, lane_status=SUPPORTED_HOLD_ONLY,
-        controlling_specialist=NFL_PLAYER_PROP_EXPERT, route_active=True, declared_skill_status="PROSPECTIVE_CERTIFIED",
-        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT, certified_line_support_source="wow_prop_fitted_model_artifacts",
-        publication_allowed=False, blocker="NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE",
-        notes="Validated rolling fitted NFL passing-yards route; prospective shadow hold pending forward calibration and publication ratification."),
-    ("NFL", NFL_RUSHING_YARDS): PropCapability(
-        sport="NFL", stat_type=NFL_RUSHING_YARDS, lane_status=SUPPORTED_HOLD_ONLY,
-        controlling_specialist=NFL_PLAYER_PROP_EXPERT, route_active=True, declared_skill_status="PROSPECTIVE_CERTIFIED",
-        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT, certified_line_support_source="wow_prop_fitted_model_artifacts",
-        publication_allowed=False, blocker="NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE",
-        notes="Validated rolling fitted NFL rushing-yards route; prospective shadow hold pending forward calibration and publication ratification."),
-    ("NFL", NFL_RECEIVING_YARDS): PropCapability(
-        sport="NFL", stat_type=NFL_RECEIVING_YARDS, lane_status=SUPPORTED_HOLD_ONLY,
-        controlling_specialist=NFL_PLAYER_PROP_EXPERT, route_active=True, declared_skill_status="PROSPECTIVE_CERTIFIED",
-        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT, certified_line_support_source="wow_prop_fitted_model_artifacts",
-        publication_allowed=False, blocker="NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE",
-        notes="Validated rolling fitted NFL receiving-yards route; prospective shadow hold pending forward calibration and publication ratification."),
-    ("NFL", NFL_ANYTIME_TD): PropCapability(
-        sport="NFL", stat_type=NFL_ANYTIME_TD, lane_status=SUPPORTED_HOLD_ONLY,
-        controlling_specialist=NFL_PLAYER_PROP_EXPERT, route_active=True, declared_skill_status="PROSPECTIVE_CERTIFIED",
-        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT, certified_line_support_source="wow_prop_fitted_model_artifacts",
-        publication_allowed=False, blocker="NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE",
-        notes="Validated fitted NFL anytime-TD Bernoulli route; prospective shadow hold pending forward calibration and publication ratification."),
-
-    # Fantasy Score candidate parity.'''
-
-
-TEST_SOURCE = r'''import hashlib
-import importlib.util
-import json
-from pathlib import Path
-
-from v17.prop_capability_manifest import SUPPORTED_HOLD_ONLY, prop_capability
-
-ROOT = Path(__file__).resolve().parent
-EXPECTED = {"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"}
-SPECIALIST = "wow.nfl-player-prop-probability-expert"
-BLOCKER = "NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE"
-
-
-def _artifacts():
-    return json.loads((ROOT / "data/wow_nfl_prop_artifacts_v1.json").read_text(encoding="utf-8"))
-
-
-def _load_generator():
-    spec = importlib.util.spec_from_file_location(
-        "generate_nfl_prop_activation",
-        ROOT / "scripts/generate_nfl_prop_activation.py",
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_all_exact_routes_have_passed_frozen_certification_evidence():
-    rows = _artifacts()
-    assert {r["stat_type"] for r in rows} == EXPECTED
-    for row in rows:
-        m = row["validation_metrics"]
-        assert row["certification_eligible"] is True
-        assert row["lifecycle_state"] == "PROSPECTIVE_CERTIFIED"
-        assert row["promoted"] is True and row["active"] is True
-        assert m["validation_status"] == "PASS" and m["blockers"] == []
-        assert m["holdout_season"] == 2025 and m["whole_week_chronological_split"] is True
-        assert m["holdout_rows"] >= 300 and m["calibration_rows"] >= 300 and m["train_rows"] >= 1000
-        assert m["holdout_ood_rate_z_gt_6"] <= 0.08
-        assert row["source_license_id"] == "CC-BY-4.0"
-        assert row["can_execute"] is False and row["probability_publishable"] is False
-        blob = json.dumps(row["artifact_payload"], sort_keys=True, separators=(",", ":"), default=str)
-        assert hashlib.sha256(blob.encode()).hexdigest() == row["artifact_checksum"]
-        if row["stat_type"] == "ANYTIME_TD":
-            assert m["brier_ratio_vs_naive"] <= 1.03
-        else:
-            assert m["mae_ratio_vs_naive"] <= 1.03
-
-
-def test_manifest_declares_only_validated_exact_routes_as_nfl_prospective_hold():
-    for stat in EXPECTED:
-        lane = prop_capability("NFL", stat)
-        assert lane.lane_status == SUPPORTED_HOLD_ONLY
-        assert lane.route_active is True
-        assert lane.publication_allowed is False
-        assert lane.declared_skill_status == "PROSPECTIVE_CERTIFIED"
-        assert lane.blocker == BLOCKER
-        assert lane.controlling_specialist == SPECIALIST
-        assert lane.certified_line_support_source == "wow_prop_fitted_model_artifacts"
-        assert lane.can_execute is False
-    unsupported = prop_capability("NFL", "TACKLES")
-    assert unsupported.route_active is False and unsupported.publication_allowed is False
-
-
-def test_activation_migration_is_exact_and_fail_closed():
-    sql = (ROOT / "migrations/20260920_nfl_direct_prop_governed_activation.sql").read_text(encoding="utf-8")
-    for stat in EXPECTED:
-        assert stat in sql
-    assert SPECIALIST in sql
-    assert "PROSPECTIVE_CERTIFIED" in sql
-    compact = sql.replace(" ", "")
-    assert "probability_publishable=false" in compact and "can_execute=false" in compact
-    assert "MODEL_UNAVAILABLE" in sql
-
-
-def test_activation_generator_cannot_regenerate_production_publication():
-    generator = _load_generator()
-    by_stat = generator._validated_artifacts()
-    assert set(by_stat) == EXPECTED
-    migration_path = ROOT / "migrations/20260920_nfl_direct_prop_governed_activation.sql"
-    assert generator._migration(by_stat) == migration_path.read_text(encoding="utf-8")
-    assert generator.TEST_SOURCE == (ROOT / "test_nfl_prop_certification_evidence.py").read_text(encoding="utf-8")
-    combined = generator.TEST_SOURCE + generator.MANIFEST_LANE_ROWS
-    forbidden = (
-        "CERTIFIED" + "_PRODUCTION",
-        "publication_" + "allowed=True",
-        "declared_skill_" + 'status="PRODUCTION"',
-    )
-    for token in forbidden:
-        assert token not in combined
-    assert BLOCKER in generator.MANIFEST_LANE_ROWS
-
-
-def test_activation_generator_accepts_trainer_candidate_but_never_publishable_rows():
-    generator = _load_generator()
-    row = generator._validated_artifacts()["PASSING_YARDS"]
-    trainer_shaped = {**row, "lifecycle_state": "CANDIDATE", "promoted": False, "active": False}
-    assert generator._artifact_row_blockers("PASSING_YARDS", trainer_shaped) == []
-    publishable = {**row, "probability_publishable": True}
-    assert "probability_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", publishable)
-    executable = {**row, "can_execute": True}
-    assert "can_execute_false" in generator._artifact_row_blockers("PASSING_YARDS", executable)
-    legacy = {**row, "lifecycle_state": "CERTIFIED" + "_PRODUCTION"}
-    assert "lifecycle_state_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", legacy)
-'''
-
-
-def _patch_manifest() -> None:
-    path = ROOT / "v17/prop_capability_manifest.py"
-    text = path.read_text(encoding="utf-8")
-    if "NFL_PLAYER_PROP_EXPERT" in text:
-        return
-    anchor = 'WNBA_PLAYER_PROP_EXPERT = "wow.wnba-player-prop-probability-expert"\n'
-    if anchor not in text:
-        raise RuntimeError("NFL_PROP_MANIFEST_SPECIALIST_ANCHOR_MISSING")
-    text = text.replace(anchor, anchor + f'NFL_PLAYER_PROP_EXPERT = "{SPECIALIST}"\n')
-    anchor = 'WNBA_THREES_MADE = "THREE_POINTERS_MADE"\n'
-    if anchor not in text:
-        raise RuntimeError("NFL_PROP_MANIFEST_STAT_ANCHOR_MISSING")
-    text = text.replace(
-        anchor,
-        anchor
-        + 'NFL_PASSING_YARDS = "PASSING_YARDS"\n'
-        + 'NFL_RUSHING_YARDS = "RUSHING_YARDS"\n'
-        + 'NFL_RECEIVING_YARDS = "RECEIVING_YARDS"\n'
-        + 'NFL_ANYTIME_TD = "ANYTIME_TD"\n',
-    )
-    marker = '    ("WNBA", WNBA_THREES_MADE): _wnba_candidate(WNBA_THREES_MADE),\n\n    # Fantasy Score candidate parity.'
-    if marker not in text:
-        raise RuntimeError("NFL_PROP_MANIFEST_LANE_ANCHOR_MISSING")
-    path.write_text(text.replace(marker, MANIFEST_LANE_ROWS), encoding="utf-8")
-
-
-def _write_test() -> None:
-    path = ROOT / "test_nfl_prop_certification_evidence.py"
-    path.write_text(TEST_SOURCE, encoding="utf-8")
-
-
 def main() -> int:
     by_stat = _validated_artifacts()
     (ROOT / "migrations/20260920_nfl_direct_prop_governed_activation.sql").write_text(
         _migration(by_stat), encoding="utf-8"
     )
-    _patch_manifest()
-    _write_test()
     print("NFL_PROP_ACTIVATION_GENERATED=PASS can_execute=false")
     return 0
 

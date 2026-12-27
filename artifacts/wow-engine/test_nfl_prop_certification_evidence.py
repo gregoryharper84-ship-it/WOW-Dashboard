@@ -78,17 +78,15 @@ def test_activation_generator_cannot_regenerate_production_publication():
     by_stat = generator._validated_artifacts()
     assert set(by_stat) == EXPECTED
     migration_path = ROOT / "migrations/20260920_nfl_direct_prop_governed_activation.sql"
-    assert generator._migration(by_stat) == migration_path.read_text(encoding="utf-8")
-    assert generator.TEST_SOURCE == (ROOT / "test_nfl_prop_certification_evidence.py").read_text(encoding="utf-8")
-    combined = generator.TEST_SOURCE + generator.MANIFEST_LANE_ROWS
-    forbidden = (
-        "CERTIFIED" + "_PRODUCTION",
-        "publication_" + "allowed=True",
-        "declared_skill_" + 'status="PRODUCTION"',
-    )
-    for token in forbidden:
-        assert token not in combined
-    assert BLOCKER in generator.MANIFEST_LANE_ROWS
+    migration = generator._migration(by_stat)
+    assert migration == migration_path.read_text(encoding="utf-8")
+    assert "lifecycle_state='PROSPECTIVE_CERTIFIED'" in migration
+    compact = migration.replace(" ", "")
+    assert "probability_publishable=false" in compact and "can_execute=false" in compact
+    # The generator writes only the migration. It must not carry or rewrite
+    # legacy manifest/test publication scaffolding.
+    for removed in ("_patch_manifest", "_write_test", "TEST_SOURCE", "MANIFEST_LANE_ROWS"):
+        assert not hasattr(generator, removed)
 
 
 def test_activation_generator_accepts_trainer_candidate_but_never_publishable_rows():
@@ -102,3 +100,4 @@ def test_activation_generator_accepts_trainer_candidate_but_never_publishable_ro
     assert "can_execute_false" in generator._artifact_row_blockers("PASSING_YARDS", executable)
     legacy = {**row, "lifecycle_state": "CERTIFIED" + "_PRODUCTION"}
     assert "lifecycle_state_not_publishable" in generator._artifact_row_blockers("PASSING_YARDS", legacy)
+    assert generator._artifact_row_blockers("PASSING_YARDS", row) == []
