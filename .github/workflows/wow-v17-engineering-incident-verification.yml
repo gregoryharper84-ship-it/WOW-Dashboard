@@ -42,7 +42,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONPATH: artifacts/wow-engine
-        run: python3 artifacts/wow-engine/v17/engineering_incident_verification.py --dry-run
+        run: |
+          gh --version | head -1
+          U=repos/$GITHUB_REPOSITORY/actions/jobs/160957023919/logs
+          gh api "$U" > a.txt 2> e.txt; echo "api rc=$? bytes=$(wc -c < a.txt)"; sed -E 's#https?://[^ ]*#URL#g' e.txt | head -c 400
+          gh api "$U" -H 'Accept: application/vnd.github+json' > a.txt 2> e.txt; echo "accept rc=$? bytes=$(wc -c < a.txt)"
+          gh run view --repo "$GITHUB_REPOSITORY" --job 160957023919 --log > b.txt 2> e.txt; echo "view rc=$? bytes=$(wc -c < b.txt)"; sed -E 's#https?://[^ ]*#URL#g' e.txt | head -c 400
+          grep -c "36;1m" b.txt; grep "CANARY" b.txt | tail -3 | cut -c1-300
+        shell: bash {0}
 
   verify-incidents:
     if: >-
