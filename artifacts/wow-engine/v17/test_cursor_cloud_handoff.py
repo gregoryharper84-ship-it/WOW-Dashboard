@@ -751,6 +751,40 @@ class InventoryOnlyRegressionTests(unittest.TestCase):
                     )
                 self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_ITEM_INVALID")
 
+    def test_agent_inventory_total_mismatch_fails_closed(self):
+        def api(url, **kwargs):
+            return {"items": [], "totalCount": 1, "nextCursor": None}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_TOTAL_MISMATCH")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_inventory_probe_uses_dynamic_pr_scope_key(self):
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            if "/v1/repositories" in url:
+                return {"items": [{"url": f"https://github.com/{REPO}"}], "nextCursor": None}
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            if "prUrl" in query:
+                self.assertIn("/pull/42", query["prUrl"][0])
+            return {"items": [], "totalCount": 0, "nextCursor": None}
+        receipt = mod.run_inventory_only_probe(
+            api_key="cursor-test-key", repo=REPO,
+            pr_url=f"https://github.com/{REPO}/pull/42", api=api,
+        )
+        self.assertIn("pr_42", receipt)
+        self.assertNotIn("pr_3355", receipt)
+        self.assertEqual(receipt["target"]["pr_number"], 42)
+        self.assertEqual(receipt["target"]["pr_url"],
+                         f"https://github.com/{REPO}/pull/42")
+
+    def test_repository_query_keeps_sixty_second_timeout(self):
+        response = BytesIO(b"{}")
+        with patch.object(mod.request, "urlopen", return_value=response) as opener:
+            mod.api_json(mod.CURSOR_API + "/v1/repositories?limit=100",
+                         token="cursor", basic=True, method="GET")
+        self.assertEqual(opener.call_args.kwargs["timeout"], 60)
+
     def test_repository_inventory_paginates_and_reconciles_total(self):
         calls = []
         pages = {
