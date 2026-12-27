@@ -634,11 +634,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.preflight_only or any((args.pr_number, args.incident_number, args.actor,
                                            args.expected_head, args.task)):
                 raise HandoffBlocked("CURSOR_INVENTORY_ONLY_LAUNCH_INPUTS_NOT_ALLOWED")
-            receipt = run_inventory_only_probe(
-                api_key=os.environ.get("CURSOR_API_KEY", ""), repo=args.repo,
-                pr_url=args.inventory_pr_url,
-            )
-            receipt["status"] = "CURSOR_INVENTORY_ONLY_COMPLETE"
+            receipt = {
+                **run_inventory_only_probe(
+                    api_key=os.environ.get("CURSOR_API_KEY", ""), repo=args.repo,
+                    pr_url=args.inventory_pr_url,
+                ),
+                "status": "CURSOR_INVENTORY_ONLY_COMPLETE",
+            }
             Path(args.receipt).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
             print(json.dumps(receipt, sort_keys=True))
             return 0
