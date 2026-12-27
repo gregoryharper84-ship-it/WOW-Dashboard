@@ -46,15 +46,19 @@ APP_PASSES = [
 class GitHub:
     """Answers the two reads by head SHA and records every command."""
 
-    def __init__(self, behind=None, checks=None, history=None, fail=()):
+    def __init__(self, behind=None, checks=None, history=None, fail=(), files=None):
         self.behind, self.checks = behind or {}, checks or {}
         self.history, self.fail, self.calls = history or {}, fail, []
+        self.files = files or ["artifacts/wow-engine/v17/ordinary_change.py"]
 
     def __call__(self, command, **_kwargs):
         self.calls.append(command)
         path = next(part for part in command if part.startswith("/repos/"))
         if any(word in path for word in self.fail):
             return SimpleNamespace(returncode=1, stdout="")
+        if "/files" in path:
+            return SimpleNamespace(returncode=0, stdout="".join(
+                json.dumps(name) + "\n" for name in self.files))
         if "/compare/" in path:
             head = path.split("...")[1].split("?")[0]
             return SimpleNamespace(returncode=0, stdout=f"{self.behind.get(head, 0)}\n")
@@ -89,11 +93,30 @@ class AssessTests(unittest.TestCase):
                          (False, "SEMANTIC_REJECT_SAME_SHA"))
 
     def test_unreadable_evidence_is_held_never_actionable(self):
-        for word in ("/compare/", "/check-runs"):
+        for word in ("/compare/", "/check-runs", "/files"):
             with self.subTest(word=word):
                 result = self.assess(GitHub(checks={sha(10): APP_PASSES}, fail=(word,)))
                 self.assertEqual((result["actionable"], result["decision"]),
                                  (False, "RESUME_EVIDENCE_UNREADABLE"))
+
+    def test_absent_semantic_review_holds_a_change_it_applies_to(self):
+        for path in (".github/workflows/x.yml", "CLAUDE.md", "render.yaml",
+                     "artifacts/wow-engine/v17/engineering_24x7_selector.py",
+                     "artifacts/wow-engine/v17/nfl_calibration.py",
+                     "artifacts/wow-engine/migrations/20261227_x.sql"):
+            with self.subTest(path=path):
+                result = self.assess(GitHub(checks={sha(10): APP_PASSES}, files=["a.py", path]))
+                self.assertEqual((result["actionable"], result["decision"]),
+                                 (False, "SEMANTIC_REVIEW_REQUIRED"))
+
+    def test_present_semantic_pass_satisfies_a_change_it_applies_to(self):
+        review = check(pipeline.QA_CHECK, pipeline.QA_APP_ID, title="PASS")
+        github = GitHub(checks={sha(10): [review, *APP_PASSES]}, files=["CLAUDE.md"])
+        self.assertTrue(self.assess(github)["actionable"])
+
+    def test_empty_or_truncated_file_list_requires_the_review(self):
+        self.assertTrue(evidence.semantic_review_required([]))
+        self.assertTrue(evidence.semantic_review_required(["a.py"] * evidence.GITHUB_FILE_LIMIT))
 
     def test_only_read_requests_are_made(self):
         github = GitHub(checks={sha(10): APP_PASSES})
@@ -174,10 +197,15 @@ class ManualOnlyReviewTests(unittest.TestCase):
         ]
         for checks, expected in cases:
             with self.subTest(expected=expected):
-                result = pipeline.reduce_pr(pr(10, 1), checks, sha(10))
+                result = pipeline.reduce_pr(pr(10, 1), checks, sha(10), semantic_required=False)
                 self.assertEqual(result["decision"], expected)
                 self.assertFalse(result["merge_authorized"])
                 self.assertFalse(result["review_approved"])
+
+    def test_unverified_applicability_is_held(self):
+        for required in (None, True):
+            result = pipeline.reduce_pr(pr(10, 1), APP_PASSES, sha(10), semantic_required=required)
+            self.assertEqual(result["decision"], "SEMANTIC_REVIEW_REQUIRED")
 
     def test_present_manual_review_still_binds(self):
         for conclusion, title, expected in (

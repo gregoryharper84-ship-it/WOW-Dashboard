@@ -550,14 +550,8 @@ def _prior_attempt_analysis(
             "diagnosis": zero_work,
         }
     if conclusion == "failure":
-        if not new_evidence:
-            return {
-                **base,
-                "reasons": ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"],
-                "decision": "RECEIPT_UNCHANGED",
-                "recovery": None,
-                "diagnosis": diagnosis("FAILED_ATTEMPT_AWAITING_NEW_EVIDENCE"),
-            }
+        # The cap comes first: an unchanged failure may still fail over to
+        # another provider, and that must never exceed the incident's attempts.
         if retry_count >= max_attempts:
             return {
                 **base,
@@ -565,6 +559,14 @@ def _prior_attempt_analysis(
                 "decision": "ATTEMPT_CAP",
                 "recovery": None,
                 "diagnosis": diagnosis("FAILED_ATTEMPT_CAP"),
+            }
+        if not new_evidence:
+            return {
+                **base,
+                "reasons": ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"],
+                "decision": "RECEIPT_UNCHANGED",
+                "recovery": None,
+                "diagnosis": diagnosis("FAILED_ATTEMPT_AWAITING_NEW_EVIDENCE"),
             }
         return {
             **base,

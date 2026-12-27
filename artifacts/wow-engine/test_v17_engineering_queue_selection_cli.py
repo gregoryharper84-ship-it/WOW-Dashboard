@@ -329,6 +329,17 @@ def test_cli_select_publishes_blocked_failover_for_failed_attempt_only(tmp_path)
         "latest_run_id": 970, "lease_group": "P0_NBA_RESTORE",
     }]
 
+    # At the attempt cap an unchanged failure must not reach another provider.
+    (case_dir / "runs.json").write_text(json.dumps([
+        base.run(970 + n, incident=1988, lease="P0_NBA_RESTORE", conclusion="failure",
+                 updated=NOW - timedelta(minutes=60 - 20 * n)) for n in range(3)]))
+    outputs = run_select()
+    assert json.loads(outputs["blocked_failover"]) == []
+    selection = json.loads((case_dir / "selection.json").read_text())
+    assert [row["reasons"] for row in selection["blocked"]
+            if row["incident_id"] == "1988"] == [["ATTEMPT_CAP_REACHED"]]
+    (case_dir / "runs.json").write_text(json.dumps([failed]))
+
     # An owner hold keeps the blocked incident out of failover.
     (case_dir / "issues.json").write_text(json.dumps([
         issue(1988, updated=NOW - timedelta(minutes=60), labels=("needs-owner",)),
