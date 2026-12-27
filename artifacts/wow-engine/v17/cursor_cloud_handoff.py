@@ -137,7 +137,7 @@ def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
         },
     )
     try:
-        timeout = 60 if basic and method == "GET" and url == CURSOR_API + "/v1/repositories" else 15
+        timeout = 60 if basic and method == "GET" and url.split("?", 1)[0] == CURSOR_API + "/v1/repositories" else 15
         with request.urlopen(req, timeout=timeout) as response:
             out = json.load(response, object_pairs_hook=_unique_object)
             if not isinstance(out, dict) and not (not basic and isinstance(out, list)):
@@ -196,6 +196,7 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
     rows, seen_ids, seen_cursors = [], set(), set()
     cursor = None
     pages = 0
+    reported_total = None
     while True:
         if pages >= max_pages:
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_PAGE_LIMIT_EXCEEDED", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
@@ -211,6 +212,14 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
         pages += 1
         if not isinstance(response, dict) or not isinstance(response.get("items"), list):
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_RESPONSE_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+        page_total = response.get("totalCount")
+        if page_total is not None:
+            if type(page_total) is not int or page_total < 0 or (
+                    reported_total is not None and page_total != reported_total):
+                raise HandoffBlocked("CURSOR_AGENT_TOTAL_INVALID",
+                                     pages_scanned=pages, items_scanned=len(rows),
+                                     inventory_complete=False)
+            reported_total = page_total
         for item in response["items"]:
             status = item.get("status") if isinstance(item, dict) else None
             if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
@@ -223,8 +232,14 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
             rows.append(item)
         next_cursor = response.get("nextCursor")
         if next_cursor is None or next_cursor == "":
+            if reported_total is not None and len(rows) != reported_total:
+                raise HandoffBlocked("CURSOR_AGENT_TOTAL_MISMATCH",
+                                     pages_scanned=pages, items_scanned=len(rows),
+                                     reported_total=reported_total,
+                                     inventory_complete=False)
             return {"items": rows, "is_complete": True, "pages_scanned": pages,
-                    "items_scanned": len(rows), "terminal_cursor": "absent_or_empty"}
+                    "items_scanned": len(rows), "reported_total": reported_total,
+                    "terminal_cursor": "absent_or_empty"}
         if not isinstance(next_cursor, str):
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_CURSOR_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
         if next_cursor in seen_cursors or next_cursor == cursor:
@@ -312,10 +327,19 @@ def run_inventory_only_probe(*, api_key: str, repo: str, pr_url: str,
         raise HandoffBlocked("CURSOR_API_KEY_MISSING", can_execute=False)
     if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
         raise HandoffBlocked("CURSOR_IDENTITY_INPUT_INVALID", can_execute=False)
+    pr_match = re.fullmatch(
+        "https://github\\.com/" + re.escape(repo) + "/pull/([1-9][0-9]*)/?",
+        pr_url if isinstance(pr_url, str) else "",
+    )
+    if not pr_match:
+        raise HandoffBlocked("CURSOR_AGENT_INVENTORY_FILTER_INVALID", can_execute=False)
+    pr_number = int(pr_match.group(1))
     global_result = cursor_agent_inventory(api, token=api_key)
     pr_result = cursor_agent_inventory(api, token=api_key, pr_url=pr_url)
     repositories = cursor_repository_inventory(api, token=api_key)
+    pr_scope_key = "pr_" + str(pr_number)
     return {
+        "target": {"repository": repo, "pr_number": pr_number, "pr_url": pr_url},
         "mode": "inventory_only_readonly",
         "global": {
             "is_complete": global_result["is_complete"],
@@ -326,7 +350,7 @@ def run_inventory_only_probe(*, api_key: str, repo: str, pr_url: str,
                               if row["status"] == "ACTIVE"],
             "terminal_cursor": global_result["terminal_cursor"],
         },
-        "pr_3355": {
+        pr_scope_key: {
             "is_complete": pr_result["is_complete"],
             "pages_scanned": pr_result["pages_scanned"],
             "items_scanned": pr_result["items_scanned"],
