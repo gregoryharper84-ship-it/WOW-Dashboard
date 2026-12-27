@@ -397,24 +397,28 @@ def test_registry_check_is_read_only_and_never_certifies():
     assert "CERTIFICATION_REGISTRY_COHORT_IDENTITY_INVALID" in invalid["blockers"]
 
 
-def test_two_sided_rows_wilson_uses_one_independent_observation_not_two_rows():
+def test_two_sided_rows_withhold_wilson_for_dependent_fractional_group():
     home, away = two_sided_rows()
     metrics = evaluate([home, away])["metrics"]
     assert metrics["n"] == 2
     assert metrics["independent_observation_count"] == 1
     assert metrics["wilson_independent_n"] == 1
-    assert metrics["wilson_independent_successes"] == pytest.approx(0.5)
-    # The group mean outcome is 0.5 with n=1, not one success out of two rows.
-    assert metrics["wilson_95_one_sided_lower_hit_rate"] == pytest.approx(
-        _wilson_lower(0.5, 1))
-    assert metrics["wilson_95_one_sided_lower_hit_rate"] != pytest.approx(
-        _wilson_lower(1, 2))
+    assert metrics["wilson_independent_successes"] is None
+    assert metrics["wilson_interval_status"] == "WITHHELD_DEPENDENT_GROUP"
+    # A dependent two-sided pair has a fractional group mean, so no binomial
+    # Wilson interval is reported.
+    assert metrics["wilson_95_one_sided_lower_hit_rate"] is None
+    assert metrics["wilson_95_two_sided_lower_hit_rate"] is None
+    assert metrics["wilson_95_two_sided_upper_hit_rate"] is None
+    assert metrics["lower_bound_wilson_gap"] is None
 
 
 def test_independent_events_use_one_wilson_observation_each():
     metrics = evaluate([make_row(1), make_row(2)])["metrics"]
     assert metrics["independent_observation_count"] == 2
     assert metrics["wilson_independent_n"] == 2
+    assert metrics["wilson_independent_successes"] == pytest.approx(1.0)
+    assert metrics["wilson_interval_status"] == "COMPUTED_INDEPENDENT_OBSERVATIONS"
     assert metrics["wilson_95_one_sided_lower_hit_rate"] == pytest.approx(
         _wilson_lower(1, 2))
 
@@ -449,6 +453,23 @@ def test_lowercase_opposite_side_is_still_a_valid_pair():
     assert result["metrics"]["independent_observation_count"] == 1
 
 
+def test_contradictory_two_sided_outcomes_are_blocked():
+    home, away = two_sided_rows()
+    home["outcome"] = 1
+    away["outcome"] = 1
+    both_win = evaluate([home, away])
+    assert both_win["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "CONTRADICTORY_TWO_SIDED_OUTCOME:NCAAB:event-1:AWAY" in both_win["blockers"]
+    assert both_win["metrics"] is None
+
+    home["outcome"] = 0
+    away["outcome"] = 0
+    both_lose = evaluate([home, away])
+    assert both_lose["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "CONTRADICTORY_TWO_SIDED_OUTCOME:NCAAB:event-1:AWAY" in both_lose["blockers"]
+    assert both_lose["metrics"] is None
+
+
 def test_feature_recorded_after_model_invocation_is_blocked():
     result = evaluate([make_row(1, feature_as_of="2026-11-01T10:00:01Z")])
     assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
@@ -457,6 +478,18 @@ def test_feature_recorded_after_model_invocation_is_blocked():
 
 def test_feature_as_of_equal_to_model_timestamp_is_allowed():
     result = evaluate([make_row(1, feature_as_of="2026-11-01T10:00:00Z")])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+
+
+def test_model_invocation_after_prediction_creation_is_blocked():
+    result = evaluate([make_row(1, model_timestamp="2026-11-01T10:01:01Z")])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "MODEL_INVOCATION_AFTER_PREDICTION:NCAAB:event-1" in result["blockers"]
+    assert result["metrics"] is None
+
+
+def test_model_invocation_equal_to_prediction_timestamp_is_allowed():
+    result = evaluate([make_row(1, model_timestamp="2026-11-01T10:01:00Z")])
     assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
 
 
@@ -495,7 +528,7 @@ def runtime_attestation(**overrides):
     return attestation
 
 
-def evaluate_attested(rows, attestation):
+def evaluate_attested(rows, attestation, expected_runtime_code_sha256="e" * 64):
     return evaluate_statistical_evidence(
         rows,
         reviewer_identity="SIRT_STATS_REVIEWER",
@@ -504,6 +537,7 @@ def evaluate_attested(rows, attestation):
         outcome_review_ref="outcome-review-receipt",
         exact_cohort_ref="exact-cohort-manifest",
         runtime_identity_attestation=attestation,
+        expected_runtime_code_sha256=expected_runtime_code_sha256,
     )
 
 
@@ -568,7 +602,7 @@ def test_calibration_fit_uses_independent_event_groups():
     assert metrics["calibration_fit_reason"] == "INSUFFICIENT_OBSERVATIONS"
 
 
-def test_lower_bound_coverage_report_includes_interval_bins_and_shortfall():
+def test_lower_bound_report_separates_relative_attainment_from_bin_coverage():
     rows = [
         make_row(index, calibrated_probability=0.7, calibrated_lower_bound=0.6,
                  outcome=outcome)
@@ -577,32 +611,76 @@ def test_lower_bound_coverage_report_includes_interval_bins_and_shortfall():
     metrics = evaluate(rows)["metrics"]
     assert metrics["independent_hit_rate"] == pytest.approx(0.25)
     assert metrics["independent_mean_calibrated_lower_bound"] == pytest.approx(0.6)
-    assert metrics["lower_bound_empirical_coverage"] == pytest.approx(0.25 / 0.6)
-    assert metrics["row_level_lower_bound_empirical_coverage"] == pytest.approx(0.25 / 0.6)
-    assert metrics["lower_bound_coverage_shortfall"] == pytest.approx(1.0 - 0.25 / 0.6)
+    assert metrics["lower_bound_relative_attainment"] == pytest.approx(0.25 / 0.6)
+    assert metrics["row_level_lower_bound_relative_attainment"] == pytest.approx(0.25 / 0.6)
+    assert metrics["independent_lower_bound_empirical_gap"] == pytest.approx(-0.35)
+    assert metrics["lower_bound_relative_attainment_interpretation"] == (
+        "OBSERVED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_NOT_EMPIRICAL_COVERAGE")
+    for removed in (
+        "lower_bound_empirical_coverage",
+        "row_level_lower_bound_empirical_coverage",
+        "lower_bound_coverage_shortfall",
+        "lower_bound_coverage_confidence_interval",
+        "lower_bound_coverage_interpretation",
+    ):
+        assert removed not in metrics
     expected_lower, expected_upper = _wilson_interval(1, 4, z=1.959963984540054)
+    assert metrics["wilson_interval_status"] == "COMPUTED_INDEPENDENT_OBSERVATIONS"
     assert metrics["wilson_95_two_sided_lower_hit_rate"] == pytest.approx(expected_lower)
     assert metrics["wilson_95_two_sided_upper_hit_rate"] == pytest.approx(expected_upper)
-    interval = metrics["lower_bound_coverage_confidence_interval"]
-    assert interval["lower"] == pytest.approx(min(expected_lower / 0.6, 1.0))
-    assert interval["upper"] == pytest.approx(min(expected_upper / 0.6, 1.0))
+    assert metrics["lower_bound_reliability_bin_coverage"] == pytest.approx(0.0)
+    assert metrics["lower_bound_reliability_observation_coverage"] == pytest.approx(0.0)
+    assert metrics["lower_bound_reliability_covered_bin_count"] == 0
+    assert metrics["lower_bound_reliability_populated_bin_count"] == 1
+    assert metrics["lower_bound_reliability_coverage_method"] == (
+        "EQUAL_WIDTH_LOWER_BOUND_BIN_RELIABILITY_ON_INDEPENDENT_GROUPS_"
+        "NOT_FORMAL_CONFIDENCE_COVERAGE")
     assert metrics["lower_bound_reliability_violation_bins"] == [6]
     assert metrics["lower_bound_reliability_violation_count"] == 1
     bin_6 = next(b for b in metrics["lower_bound_reliability_bins"] if b["bin"] == 6)
     assert bin_6["n"] == 4
     assert bin_6["mean_lower_bound"] == pytest.approx(0.6)
     assert bin_6["observed_rate"] == pytest.approx(0.25)
+    assert bin_6["relative_attainment"] == pytest.approx(0.25 / 0.6)
+    assert bin_6["covered"] is False
     assert bin_6["observed_below_lower_bound"] is True
 
 
-def test_lower_bound_coverage_uses_independent_event_groups():
+def test_lower_bound_bin_reliability_coverage_counts_bins_and_observations():
+    rows = [
+        make_row(1, calibrated_probability=0.4, calibrated_lower_bound=0.2, outcome=1),
+        make_row(2, calibrated_probability=0.4, calibrated_lower_bound=0.2, outcome=1),
+        make_row(3, calibrated_probability=0.9, calibrated_lower_bound=0.8, outcome=0),
+        make_row(4, calibrated_probability=0.9, calibrated_lower_bound=0.8, outcome=0),
+    ]
+    metrics = evaluate(rows)["metrics"]
+    assert metrics["independent_hit_rate"] == pytest.approx(0.5)
+    assert metrics["independent_mean_calibrated_lower_bound"] == pytest.approx(0.5)
+    assert metrics["lower_bound_relative_attainment"] == pytest.approx(1.0)
+    assert metrics["lower_bound_reliability_violation_bins"] == [8]
+    assert metrics["lower_bound_reliability_covered_bin_count"] == 1
+    assert metrics["lower_bound_reliability_populated_bin_count"] == 2
+    assert metrics["lower_bound_reliability_bin_coverage"] == pytest.approx(0.5)
+    assert metrics["lower_bound_reliability_observation_coverage"] == pytest.approx(0.5)
+    bin_2 = next(b for b in metrics["lower_bound_reliability_bins"] if b["bin"] == 2)
+    bin_8 = next(b for b in metrics["lower_bound_reliability_bins"] if b["bin"] == 8)
+    assert bin_2["covered"] is True
+    assert bin_2["relative_attainment"] == pytest.approx(5.0)
+    assert bin_8["covered"] is False
+    assert bin_8["relative_attainment"] == pytest.approx(0.0)
+
+
+def test_lower_bound_report_uses_independent_groups_and_withholds_wilson():
     home, away = two_sided_rows()
     metrics = evaluate([home, away])["metrics"]
     assert metrics["independent_observation_count"] == 1
-    assert metrics["lower_bound_empirical_coverage"] == pytest.approx(1.0)
+    assert metrics["independent_hit_rate"] == pytest.approx(0.5)
+    assert metrics["lower_bound_relative_attainment"] == pytest.approx(1.0)
+    assert metrics["wilson_interval_status"] == "WITHHELD_DEPENDENT_GROUP"
+    assert metrics["wilson_95_two_sided_lower_hit_rate"] is None
     assert sum(b["n"] for b in metrics["lower_bound_reliability_bins"]) == 1
-    interval = metrics["lower_bound_coverage_confidence_interval"]
-    assert 0.0 <= interval["lower"] <= interval["upper"] <= 1.0
+    assert metrics["lower_bound_reliability_bin_coverage"] == pytest.approx(1.0)
+    assert metrics["lower_bound_reliability_observation_coverage"] == pytest.approx(1.0)
 
 
 def test_valid_runtime_identity_attestation_binds_reviewer_and_cohort():
@@ -613,14 +691,18 @@ def test_valid_runtime_identity_attestation_binds_reviewer_and_cohort():
     assert check["attested"] is True
     assert check["attestation_id"] == "runtime-att-1"
     assert check["runtime_id"] == "sirt-stats-reviewer-runtime-1"
+    assert check["expected_runtime_code_sha256"] == "e" * 64
+    assert check["runtime_code_matches_expected"] is True
     assert check["interpretation"] == (
-        "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED")
+        "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_TRUSTED_RUNTIME_CODE_"
+        "NOT_CRYPTOGRAPHICALLY_VERIFIED")
     assert check["certification_recommendation"] == "NOT_ISSUED"
     assert check["probability_publishable"] is False
     assert check["can_execute"] is False
     assert check["terminal_authority"] == "V17_TERMINAL_REDUCER"
     assert result["reviewer_identity_check"] == (
-        "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED")
+        "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_AND_EXPECTED_CODE_MATCHED_"
+        "NOT_CRYPTOGRAPHICALLY_VERIFIED")
     assert result["can_execute"] is False
     assert result["probability_publishable"] is False
     assert result["certification_recommendation"] == "NOT_ISSUED"
@@ -646,6 +728,8 @@ def test_runtime_identity_attestation_rejects_identity_and_scope_defects():
          "RUNTIME_IDENTITY_ATTESTATION_CAN_EXECUTE_FORBIDDEN:runtime-att-1"),
         ({"runtime_code_sha256": "not-a-sha"},
          "RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_SHA_INVALID:runtime-att-1"),
+        ({"runtime_code_sha256": "f" * 64},
+         "RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_MISMATCH:runtime-att-1"),
         ({"artifact_sha256": "f" * 64},
          "RUNTIME_IDENTITY_ATTESTATION_ARTIFACT_MISMATCH:runtime-att-1"),
         ({"calibrator_sha256": "f" * 64},
@@ -658,6 +742,27 @@ def test_runtime_identity_attestation_rejects_identity_and_scope_defects():
         assert result["metrics"] is None
         assert result["reviewer_identity_check"] == "RUNTIME_IDENTITY_ATTESTATION_REJECTED"
         assert result["can_execute"] is False
+
+
+def test_runtime_identity_attestation_requires_trusted_expected_code_hash():
+    missing = evaluate_attested(
+        [make_row(1)], runtime_attestation(), expected_runtime_code_sha256=None)
+    assert missing["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "RUNTIME_IDENTITY_ATTESTATION_TRUSTED_CODE_HASH_MISSING" in missing["blockers"]
+    assert missing["reviewer_identity_check"] == "RUNTIME_IDENTITY_ATTESTATION_REJECTED"
+    assert missing["can_execute"] is False
+
+    malformed = evaluate_attested(
+        [make_row(1)], runtime_attestation(), expected_runtime_code_sha256="not-a-sha")
+    assert malformed["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "RUNTIME_IDENTITY_ATTESTATION_TRUSTED_CODE_HASH_MISSING" in malformed["blockers"]
+
+    different_well_formed = evaluate_attested(
+        [make_row(1)], runtime_attestation(), expected_runtime_code_sha256="0" * 64)
+    assert different_well_formed["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert ("RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_MISMATCH:runtime-att-1"
+            in different_well_formed["blockers"])
+    assert different_well_formed["metrics"] is None
 
 
 def test_runtime_identity_attestation_rejects_bad_timing():

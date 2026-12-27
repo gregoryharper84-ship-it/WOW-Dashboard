@@ -224,22 +224,27 @@ def _metrics(
     independent_successes = sum(independent_outcomes)
     independent_hit_rate = independent_successes / independent_n
     independent_mean_lb = sum(independent_lower_bounds) / independent_n
-    wilson = _wilson_lower(independent_successes, independent_n)
-    wilson_two_lower, wilson_two_upper = _wilson_interval(
-        independent_successes, independent_n, WILSON_Z_95_TWO_SIDED)
+    # A two-sided pair shares one event outcome, so their group mean is
+    # fractional and a binomial Wilson interval is not valid. Withhold it.
+    has_dependent_group = any(len(group) > 1 for group in groups)
+    if has_dependent_group:
+        wilson: float | None = None
+        wilson_two_lower: float | None = None
+        wilson_two_upper: float | None = None
+        wilson_successes: float | None = None
+        wilson_status = "WITHHELD_DEPENDENT_GROUP"
+    else:
+        wilson = _wilson_lower(independent_successes, independent_n)
+        wilson_two_lower, wilson_two_upper = _wilson_interval(
+            independent_successes, independent_n, WILSON_Z_95_TWO_SIDED)
+        wilson_successes = independent_successes
+        wilson_status = "COMPUTED_INDEPENDENT_OBSERVATIONS"
 
-    coverage = (
-        min(independent_hit_rate / independent_mean_lb, 1.0)
-        if independent_mean_lb > 0.0 else 1.0
+    relative_attainment = (
+        independent_hit_rate / independent_mean_lb
+        if independent_mean_lb > 0.0 else None
     )
-    row_level_coverage = min(hit_rate / mean_lb, 1.0) if mean_lb > 0.0 else 1.0
-    coverage_interval = {
-        "method": "WILSON_95_TWO_SIDED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_CAPPED_AT_ONE",
-        "lower": (min(wilson_two_lower / independent_mean_lb, 1.0)
-                  if independent_mean_lb > 0.0 else 1.0),
-        "upper": (min(wilson_two_upper / independent_mean_lb, 1.0)
-                  if independent_mean_lb > 0.0 else 1.0),
-    }
+    row_level_relative_attainment = hit_rate / mean_lb if mean_lb > 0.0 else None
 
     lower_bound_bins: list[dict[str, Any]] = []
     violation_bins: list[int] = []
@@ -253,16 +258,27 @@ def _metrics(
             continue
         avg_lb = sum(lb for lb, _ in members) / len(members)
         observed = sum(y for _, y in members) / len(members)
-        violated = observed < avg_lb
-        if violated:
+        covered = observed >= avg_lb
+        if not covered:
             violation_bins.append(index)
         lower_bound_bins.append({
             "bin": index, "lower_edge": low, "upper_edge": high,
             "n": len(members), "mean_lower_bound": avg_lb,
             "observed_rate": observed, "absolute_gap": abs(observed - avg_lb),
-            "coverage": (min(observed / avg_lb, 1.0) if avg_lb > 0.0 else 1.0),
-            "observed_below_lower_bound": violated,
+            "relative_attainment": (observed / avg_lb if avg_lb > 0.0 else None),
+            "covered": covered,
+            "observed_below_lower_bound": not covered,
         })
+
+    populated_bin_count = len(lower_bound_bins)
+    covered_bins = [entry for entry in lower_bound_bins if entry["covered"]]
+    bin_coverage = (
+        len(covered_bins) / populated_bin_count if populated_bin_count else None
+    )
+    observation_coverage = (
+        sum(entry["n"] for entry in covered_bins) / independent_n
+        if independent_n else None
+    )
 
     calibration_fit = _calibration_fit(
         independent_outcomes, independent_probabilities)
@@ -287,17 +303,24 @@ def _metrics(
         "wilson_95_one_sided_lower_hit_rate": wilson,
         "wilson_95_two_sided_lower_hit_rate": wilson_two_lower,
         "wilson_95_two_sided_upper_hit_rate": wilson_two_upper,
+        "wilson_interval_status": wilson_status,
         "wilson_independent_n": independent_n,
-        "wilson_independent_successes": independent_successes,
+        "wilson_independent_successes": wilson_successes,
         "lower_bound_empirical_gap": hit_rate - mean_lb,
+        "independent_lower_bound_empirical_gap": independent_hit_rate - independent_mean_lb,
         "lower_bound_wilson_gap": None if wilson is None else wilson - independent_mean_lb,
-        "lower_bound_empirical_coverage": coverage,
-        "row_level_lower_bound_empirical_coverage": row_level_coverage,
-        "lower_bound_coverage_shortfall": max(0.0, 1.0 - coverage),
-        "lower_bound_coverage_confidence_interval": coverage_interval,
-        "lower_bound_coverage_interpretation": (
-            "OBSERVED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_CAPPED_AT_ONE_"
-            "NOT_A_PER_ROW_GUARANTEE"
+        "lower_bound_relative_attainment": relative_attainment,
+        "row_level_lower_bound_relative_attainment": row_level_relative_attainment,
+        "lower_bound_relative_attainment_interpretation": (
+            "OBSERVED_HIT_RATE_DIVIDED_BY_MEAN_LOWER_BOUND_NOT_EMPIRICAL_COVERAGE"
+        ),
+        "lower_bound_reliability_bin_coverage": bin_coverage,
+        "lower_bound_reliability_observation_coverage": observation_coverage,
+        "lower_bound_reliability_covered_bin_count": len(covered_bins),
+        "lower_bound_reliability_populated_bin_count": populated_bin_count,
+        "lower_bound_reliability_coverage_method": (
+            "EQUAL_WIDTH_LOWER_BOUND_BIN_RELIABILITY_ON_INDEPENDENT_GROUPS_"
+            "NOT_FORMAL_CONFIDENCE_COVERAGE"
         ),
         "lower_bound_reliability_bins": lower_bound_bins,
         "lower_bound_reliability_violation_bins": violation_bins,
@@ -422,6 +445,7 @@ def check_runtime_identity_attestation(
     reviewer_identity: str,
     implementation_owner: str,
     cohort_identity: Mapping[str, Any] | None,
+    expected_runtime_code_sha256: str | None = None,
     now: datetime | str | None = None,
 ) -> dict[str, Any]:
     """Validate a supplied runtime identity attestation without side effects.
@@ -452,6 +476,12 @@ def check_runtime_identity_attestation(
     if not _sha256(runtime_code_sha256):
         blockers.append(
             f"RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_SHA_INVALID:{label}")
+    expected_code_sha256 = str(expected_runtime_code_sha256 or "").strip().lower()
+    if not _sha256(expected_code_sha256):
+        blockers.append("RUNTIME_IDENTITY_ATTESTATION_TRUSTED_CODE_HASH_MISSING")
+    elif runtime_code_sha256 != expected_code_sha256:
+        blockers.append(
+            f"RUNTIME_IDENTITY_ATTESTATION_RUNTIME_CODE_MISMATCH:{label}")
     if (not isinstance(attestation.get("reviewer_identity"), str)
             or attestation["reviewer_identity"].strip() != str(reviewer_identity or "").strip()):
         blockers.append(f"RUNTIME_IDENTITY_ATTESTATION_REVIEWER_MISMATCH:{label}")
@@ -507,6 +537,10 @@ def check_runtime_identity_attestation(
         "runtime_id": str(attestation.get("runtime_id") or "").strip() or None,
         "runtime_environment": str(attestation.get("runtime_environment") or "").strip() or None,
         "runtime_code_sha256": runtime_code_sha256 or None,
+        "expected_runtime_code_sha256": (
+            expected_code_sha256 if _sha256(expected_code_sha256) else None),
+        "runtime_code_matches_expected": (
+            result["attested"] and runtime_code_sha256 == expected_code_sha256),
         "attested_by": attester or None,
         "attestation_receipt_ref": (
             str(attestation.get("attestation_receipt_ref") or "").strip() or None),
@@ -533,7 +567,8 @@ def _runtime_attestation_result(
         "reviewer_identity": reviewer_identity,
         "implementation_owner": implementation_owner,
         "interpretation": (
-            "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED"
+            "SUPPLIED_ATTESTATION_BINDINGS_MATCHED_TRUSTED_RUNTIME_CODE_"
+            "NOT_CRYPTOGRAPHICALLY_VERIFIED"
         ),
         "certification_recommendation": "NOT_ISSUED",
         "probability_publishable": False,
@@ -546,7 +581,10 @@ def _reviewer_identity_check(runtime_check: Mapping[str, Any] | None) -> str:
     if runtime_check is None:
         return "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED"
     if runtime_check.get("attested") is True:
-        return "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_MATCHED_NOT_CRYPTOGRAPHICALLY_VERIFIED"
+        return (
+            "RUNTIME_IDENTITY_ATTESTATION_BINDINGS_AND_EXPECTED_CODE_MATCHED_"
+            "NOT_CRYPTOGRAPHICALLY_VERIFIED"
+        )
     return "RUNTIME_IDENTITY_ATTESTATION_REJECTED"
 
 
@@ -560,6 +598,7 @@ def evaluate_statistical_evidence(
     exact_cohort_ref: str,
     certification_registry: Sequence[Mapping[str, Any]] | Mapping[str, Any] | None = None,
     runtime_identity_attestation: Mapping[str, Any] | None = None,
+    expected_runtime_code_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate and recompute one exact fitted-model cohort; never issue certification."""
     blockers: list[str] = []
@@ -583,6 +622,7 @@ def evaluate_statistical_evidence(
     # One entry per event contract; sides let two-sided rows share a contract
     # while still counting as one independent observation.
     directional_groups: dict[tuple[str, str, str, str], set[str]] = {}
+    directional_outcomes: dict[tuple[str, str, str, str], dict[str, int]] = {}
     independent_members: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     cohort_identity: tuple[Any, ...] | None = None
 
@@ -654,6 +694,8 @@ def evaluate_statistical_evidence(
             blockers.append(f"PREGAME_TEMPORAL_LEAKAGE:{event_id}")
         if feature_time > model_time:
             blockers.append(f"FEATURE_AFTER_MODEL_INVOCATION:{event_id}")
+        if model_time > prediction_time:
+            blockers.append(f"MODEL_INVOCATION_AFTER_PREDICTION:{event_id}")
         if event_end_time < event_time:
             blockers.append(f"EVENT_END_PRECEDES_START:{event_id}")
         if settled_time < event_end_time:
@@ -680,6 +722,11 @@ def evaluate_statistical_evidence(
         }
         normalized.append(normalized_row)
         independent_members.setdefault(group_key, []).append(normalized_row)
+        side_outcomes = directional_outcomes.setdefault(group_key, {})
+        opposite_side = _OPPOSITE_SELECTION_SIDE[side]
+        if opposite_side in side_outcomes and side_outcomes[opposite_side] + outcome != 1:
+            blockers.append(f"CONTRADICTORY_TWO_SIDED_OUTCOME:{event_id}:{side}")
+        side_outcomes[side] = outcome
 
     cohort_payload = None if cohort_identity is None else {
         "sport": cohort_identity[0],
@@ -707,6 +754,7 @@ def evaluate_statistical_evidence(
             reviewer_identity=reviewer_identity,
             implementation_owner=implementation_owner,
             cohort_identity=cohort_payload,
+            expected_runtime_code_sha256=expected_runtime_code_sha256,
         )
         if not runtime_check["attested"]:
             blockers.extend(runtime_check["blockers"])
