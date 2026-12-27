@@ -205,6 +205,31 @@ def test_only_consecutive_repair_cycles_meet_the_target(rows, streak):
     assert report["acceptance"] == "OWNER_DECISION"
 
 
+def test_cycles_are_ordered_by_run_not_by_recording_time():
+    # 2026-12-27: run 2 (#1152, PR) was recorded two seconds before run 1 (#1309, blocked).
+    rows = _rows("BLOCKED_WITH_EXACT_REASON", "PR_CREATED")
+    rows[0]["recorded_at"], rows[1]["recorded_at"] = rows[1]["recorded_at"], rows[0]["recorded_at"]
+    assert cycles.summarize(rows, lambda run, attempt: BOT)["consecutive_repair_cycles"] == 1
+
+
+def test_failed_github_call_names_the_endpoint_but_not_the_response(monkeypatch):
+    class Done:
+        returncode, stdout, stderr = 1, "", "gh: secret-looking text (HTTP 403)"
+    calls = []
+    monkeypatch.setattr(v.subprocess, "run", lambda args, **k: calls.append(args) or Done)
+    with pytest.raises(v.VerificationError) as exc:
+        v._gh_log(5)
+    assert str(exc.value) == "GITHUB_CALL_FAILED:actions/jobs/5/logs:403"
+    assert "--allow-escape-sequences" in calls[0]
+
+
+def test_dry_run_never_writes(capsys):
+    w = World()
+    assert v.dry_run({"restoration": [ENTRY], "acceleration": []}, read=w.read,
+                     read_log=lambda j: PROOF, now=NOW) == 0
+    assert '"verdict": "PASSED"' in capsys.readouterr().out and w.events == []
+
+
 def test_runs_started_or_rerun_by_a_person_do_not_count():
     for field in ("actor", "triggering_actor"):
         run = copy.deepcopy(BOT)

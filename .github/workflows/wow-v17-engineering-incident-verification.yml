@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "52 * * * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/wow-v17-engineering-incident-verification.yml
+      - artifacts/wow-engine/v17/engineering_incident_verification.py
+      - artifacts/wow-engine/v17/engineering_dispatch_manifest.json
 
 permissions:
   actions: read
@@ -15,12 +20,33 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: wow-v17-engineering-incident-verification
+  group: wow-v17-engineering-incident-verification-${{ github.event.pull_request.number || 'main' }}
   cancel-in-progress: false
 
 jobs:
+  dry-run:
+    # Same evidence reads as production, before merge. Read-only: no secret, no environment.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Assess merged repairs without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: artifacts/wow-engine
+        run: python3 artifacts/wow-engine/v17/engineering_incident_verification.py --dry-run
+
   verify-incidents:
     if: >-
+      github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
     runs-on: ubuntu-latest

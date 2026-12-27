@@ -43,9 +43,10 @@ def unattended(run: dict[str, Any]) -> bool:
 
 def summarize(rows: list[dict[str, Any]], read_run: Callable[[str, str], dict[str, Any]]) -> dict[str, Any]:
     cycles = []
-    for row in sorted(rows, key=lambda r: str(r.get("recorded_at"))):
-        match = _RUN.fullmatch(str(row.get("worker_run_id")))
-        if not match or not unattended(read_run(match.group(1), match.group(2))):
+    matched = [(_RUN.fullmatch(str(row.get("worker_run_id"))), row) for row in rows]
+    # Order by run: the recorder can store a later run before an earlier one.
+    for match, row in sorted((m for m in matched if m[0]), key=lambda m: int(m[0].group(1))):
+        if not unattended(read_run(match.group(1), match.group(2))):
             continue
         cycles.append({"incident": row["incident_id"], "run": int(match.group(1)),
                        "recorded_at": row["recorded_at"], "disposition": row["disposition"],
