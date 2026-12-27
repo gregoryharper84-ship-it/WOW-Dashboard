@@ -186,6 +186,57 @@ def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
         raise HandoffBlocked("CURSOR_NETWORK_OR_RESPONSE_UNVERIFIED") from exc
 
 
+CURSOR_AGENT_PAGE_SIZE = 100
+CURSOR_AGENT_MAX_PAGES = 100
+CURSOR_AGENT_STATUSES = {"ACTIVE", "IDLE", "ARCHIVED"}
+
+def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
+                           max_pages: int = CURSOR_AGENT_MAX_PAGES) -> dict:
+    """Read a complete Cursor agent inventory; never treat a truncated page as complete."""
+    if type(max_pages) is not int or not 1 <= max_pages <= CURSOR_AGENT_MAX_PAGES:
+        raise HandoffBlocked("CURSOR_AGENT_INVENTORY_PAGE_LIMIT_INVALID")
+    base_params = {"limit": CURSOR_AGENT_PAGE_SIZE}
+    if pr_url is not None:
+        if not isinstance(pr_url, str) or not pr_url.startswith("https://github.com/"):
+            raise HandoffBlocked("CURSOR_AGENT_INVENTORY_FILTER_INVALID")
+        base_params["prUrl"] = pr_url
+    rows, seen_ids, seen_cursors = [], set(), set()
+    cursor = None
+    pages = 0
+    while True:
+        if pages >= max_pages:
+            raise HandoffBlocked("CURSOR_AGENT_INVENTORY_PAGE_LIMIT_EXCEEDED", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+        params = dict(base_params)
+        if cursor is not None:
+            params["cursor"] = cursor
+        url = CURSOR_API + "/v1/agents?" + parse.urlencode(params)
+        try:
+            response = api(url, token=token, basic=True)
+        except HandoffBlocked as exc:
+            exc.details.update(pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+            raise
+        pages += 1
+        if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+            raise HandoffBlocked("CURSOR_AGENT_INVENTORY_RESPONSE_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+        for item in response["items"]:
+            if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                    or not item["id"].strip() or item.get("status") not in CURSOR_AGENT_STATUSES):
+                raise HandoffBlocked("CURSOR_AGENT_INVENTORY_ITEM_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+            if item["id"] in seen_ids:
+                raise HandoffBlocked("CURSOR_AGENT_INVENTORY_DUPLICATE_ID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+            seen_ids.add(item["id"])
+            rows.append(item)
+        next_cursor = response.get("nextCursor")
+        if next_cursor is None or next_cursor == "":
+            return {"items": rows, "is_complete": True, "pages_scanned": pages,
+                    "items_scanned": len(rows), "terminal_cursor": "absent_or_empty"}
+        if not isinstance(next_cursor, str):
+            raise HandoffBlocked("CURSOR_AGENT_INVENTORY_CURSOR_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+        if next_cursor in seen_cursors or next_cursor == cursor:
+            raise HandoffBlocked("CURSOR_AGENT_INVENTORY_CURSOR_REPEATED", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
 def repository_entitlement(repo: str, cursor_token: str, api=api_json) -> dict:
     """Read-only confirmation using the actual handoff credential; no launch."""
     if not REPO_RE.fullmatch(repo):
@@ -295,25 +346,17 @@ def dispatch(repo: str, pr_number: int, expected_head: str, task: str,
     if not SHA_RE.fullmatch(main_sha):
         raise HandoffBlocked("CURSOR_CURRENT_MAIN_UNVERIFIED")
 
-    # Budget guard: only one active Cloud Agent for this account at a time.
-    # An opaque/paginated inventory is not proof that no competing agent exists.
-    active = api(CURSOR_API + "/v1/agents?" + parse.urlencode({"limit": 100}),
-                 token=cursor_token, basic=True)
-    if not isinstance(active.get("items"), list) or active.get("nextCursor"):
+    # Require complete account-wide and PR-scoped inventories before reservation.
+    active = cursor_agent_inventory(api, token=cursor_token)
+    if not active["is_complete"]:
         raise HandoffBlocked("CURSOR_GLOBAL_AGENT_INVENTORY_UNVERIFIED")
-    if any(not isinstance(item, dict) for item in active["items"]):
-        raise HandoffBlocked("CURSOR_GLOBAL_AGENT_INVENTORY_UNVERIFIED")
-    if any(item.get("status") == "ACTIVE" for item in active["items"]):
+    if any(item["status"] == "ACTIVE" for item in active["items"]):
         raise HandoffBlocked("CURSOR_GLOBAL_ACTIVE_AGENT_EXISTS")
 
-    # No second Cloud Agent while a PR already has an active run.
-    inventory = api(CURSOR_API + "/v1/agents?" + parse.urlencode({"prUrl": pr_url, "limit": 100}),
-                    token=cursor_token, basic=True)
-    if not isinstance(inventory.get("items"), list) or inventory.get("nextCursor"):
+    inventory = cursor_agent_inventory(api, token=cursor_token, pr_url=pr_url)
+    if not inventory["is_complete"]:
         raise HandoffBlocked("CURSOR_AGENT_INVENTORY_UNVERIFIED")
-    if any(not isinstance(item, dict) for item in inventory["items"]):
-        raise HandoffBlocked("CURSOR_AGENT_INVENTORY_UNVERIFIED")
-    if any(item.get("status") == "ACTIVE" for item in inventory["items"]):
+    if any(item["status"] == "ACTIVE" for item in inventory["items"]):
         raise HandoffBlocked("CURSOR_ACTIVE_PR_AGENT_EXISTS")
 
     repository_entitlement(repo, cursor_token, api)
