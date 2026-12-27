@@ -454,6 +454,20 @@ def dispatch(repo: str, pr_number: int, expected_head: str, task: str,
         "expected_head": expected_head,
         "writer_lease_comment_id": lease_id,
         "writer_lease_status": lease["status"],
+        "cursor_inventory": {
+            "global": {
+                "is_complete": active["is_complete"],
+                "pages_scanned": active["pages_scanned"],
+                "items_scanned": active["items_scanned"],
+                "terminal_cursor": active["terminal_cursor"],
+            },
+            "pr": {
+                "is_complete": inventory["is_complete"],
+                "pages_scanned": inventory["pages_scanned"],
+                "items_scanned": inventory["items_scanned"],
+                "terminal_cursor": inventory["terminal_cursor"],
+            },
+        },
         "stages": {
             "TASK_DISPATCHED": "CONFIRMED",
             "CURSOR_AGENT_STARTED": "NOT_CONFIRMED",
