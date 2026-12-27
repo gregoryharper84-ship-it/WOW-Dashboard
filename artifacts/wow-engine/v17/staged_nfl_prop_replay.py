@@ -271,6 +271,9 @@ def load_rows_with_fingerprint(request_file: str) -> tuple[dict[str, Any], dict[
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: event_start_time must be ISO-8601", 3) from exc
         if kickoff.tzinfo is None or kickoff.utcoffset() is None:
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: event_start_time must include an explicit timezone", 3)
+        if row.get("opponent") is not None and not isinstance(row["opponent"], str):
+            raise TypedExit("SLATE_FILE_INVALID", f"{where}: invalid opponent", 3)
+        identity_fields(row)
         if isinstance(row["line"], bool) or not isinstance(row["line"], (int, float)):
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: line must be a number", 3)
         if row.get("can_execute") not in (None, False):
@@ -297,6 +300,18 @@ def provider_alias(value: Any) -> str | None:
     return text if text.isdigit() else None
 
 
+def identity_fields(row: dict[str, Any]) -> tuple[str, datetime.datetime, str, str]:
+    event_id = (row.get("event_id") or "").strip().upper()
+    if event_id and not (provider_alias(event_id) or is_canonical_nfl_event_id(event_id)):
+        raise TypedExit("SLATE_FILE_INVALID", "unsupported NFL event id", 3)
+    return (
+        row["player"].strip().casefold(),
+        datetime.datetime.fromisoformat(row["event_start_time"].replace("Z", "+00:00")),
+        (row.get("opponent") or "").strip().casefold(),
+        event_id,
+    )
+
+
 def line_identity_key(row: dict[str, Any]) -> str:
     """The line a scoring row belongs to: ``{line_key}-{direction}`` minus direction."""
     return str(row.get("row_key") or "").rsplit("-", 1)[0]
@@ -318,7 +333,11 @@ def resolve_event_identities(
     lines: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         lines.setdefault(line_identity_key(row), []).append(row)
-    pending = [group[0] for group in lines.values()]
+    pending = []
+    for key, group in lines.items():
+        if len({identity_fields(row) for row in group}) != 1:
+            raise TypedExit("EVENT_IDENTITY_CONFLICT", f"{key}: conflicting line identities", 3)
+        pending.append(group[0])
 
     receipts: dict[str, dict[str, Any]] = {}
     for offset in range(0, len(pending), IDENTITY_BATCH_SIZE):
@@ -707,6 +726,7 @@ def self_test() -> int:
         *,
         call_main: bool = False,
         missing_request: bool = False,
+        schedule_only: bool = False,
     ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
         stats = {"identity_calls": 0, "identity_rows_sent": 0, "score_calls": 0, "scored_rows": []}
 
@@ -720,6 +740,9 @@ def self_test() -> int:
                 returned = []
                 for item in sent:
                     alias = str(item.get("provider_event_id"))
+                    if schedule_only:
+                        assert item["provider_event_id"] is None and item["current_event_id"] is None
+                        alias = "401999001"
                     returned.append(
                         {
                             "row_key": item["row_key"],
@@ -776,6 +799,10 @@ def self_test() -> int:
                 row("P-02-MORE", "401999002", "Other Player"),
             ],
         }
+        if schedule_only:
+            slate["rows"] = slate["rows"][:2]
+            slate["rows"][0].pop("event_id")
+            slate["rows"][1].update(event_id="", event_start_time="2026-12-27T12:00:00-06:00")
         env = dict(os.environ)
         try:
             os.environ["WOW_ACTION_API_KEY"] = action_secret
@@ -903,6 +930,7 @@ def self_test() -> int:
         for label, candidate in (
             ("missing sport", {k: v for k, v in schema_row.items() if k != "sport"}),
             ("non-string event id", {**schema_row, "event_id": 12345}),
+            ("unknown id", {**schema_row, "event_id": "pm-game-1"}),
             ("timezone missing", {**schema_row, "event_start_time": "2026-12-27T18:00:00"}),
             ("unknown scoring field", {**schema_row, "source_event_id_alias": "401999001"}),
         ):
@@ -919,8 +947,28 @@ def self_test() -> int:
                     f"loader rejects row with {label} before network",
                 )
 
+    for field, value in (
+        ("player", "Different Player"),
+        ("event_start_time", "2026-12-27T19:00:00Z"),
+        ("opponent", "BUF"),
+        ("event_id", "401999001"),
+        ("event_id", "2026_17_BUF_MIA"),
+    ):
+        other = {**schema_row, "row_key": "SCHEMA-01-LESS", "direction": "LESS", field: value}
+        try:
+            resolve_event_identities(base="", action_key="", rows=[schema_row, other])
+            check(False, f"reject conflicting {field}")
+        except TypedExit as exc:
+            check(exc.code == "EVENT_IDENTITY_CONFLICT", f"stop before lookup for {field}")
+
     # The action key must never leak into receipts or printed output.
     success_health = {"status": "ok", "deployed_sha": f"  {sha}  "}
+    _, _, schedule = drive_run(success_health, schedule_only=True)
+    check(
+        schedule["identity_rows_sent"] == 1
+        and [r["event_id"] for r in schedule["scored_rows"]] == ["2026_17_CHI_SEA"] * 2,
+        "missing and blank ids bind once across equivalent time zones",
+    )
     _, success_receipt, success_run = drive_run(success_health, call_main=True)
     _, missing_sha_receipt, missing_sha_run = drive_run({"status": "ok"}, call_main=True)
     _, missing_file_receipt, missing_file_run = drive_run(
