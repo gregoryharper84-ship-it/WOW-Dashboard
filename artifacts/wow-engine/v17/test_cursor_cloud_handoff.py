@@ -471,6 +471,10 @@ class HandoffTests(unittest.TestCase):
         })
         self.assertEqual(result["writer_lease_comment_id"], 55)
         self.assertEqual(result["writer_lease_status"], "CURSOR_AGENT_ENQUEUED")
+        self.assertTrue(result["cursor_inventory"]["global"]["is_complete"])
+        self.assertTrue(result["cursor_inventory"]["pr"]["is_complete"])
+        self.assertEqual(result["cursor_inventory"]["global"]["pages_scanned"], 1)
+        self.assertEqual(result["cursor_inventory"]["pr"]["pages_scanned"], 1)
         self.assertEqual(remote.reservations(api.comments)[0][1]["branch"], "fix/daily")
         self.assertEqual(len(api.cursor_posts), 1)
         self.assertLess(
