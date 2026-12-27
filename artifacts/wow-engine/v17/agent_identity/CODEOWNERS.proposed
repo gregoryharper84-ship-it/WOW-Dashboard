@@ -17,6 +17,8 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_24x7_selector.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_delivery_pipeline.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_resume_evidence.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_autonomous_dispatch.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_manifest.json @gregoryharper84-ship-it

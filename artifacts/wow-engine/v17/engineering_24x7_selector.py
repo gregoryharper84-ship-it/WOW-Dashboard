@@ -56,6 +56,8 @@ PRIORITY = {
 MAX_ISSUES = 5000
 MAX_PRS = 2000
 MAX_RUNS = 1998
+# One compare call per held PR; more candidates than this is reported, not hidden.
+MAX_RESUME_ASSESSMENTS = 40
 ATTEMPT_INCIDENT = re.compile(r"(?:^|\s)incident=([1-9][0-9]*)(?=\s|$)")
 
 
@@ -212,7 +214,8 @@ def _explicit_retry_authorized(incident: int, runs: list, retry_after_run_id: in
 def plan(issues: list, prs: list, *, target: int | None = None,
          runs: list | None = None, retry_after_run_id: int | None = None,
          allowed_incidents: set[int] | None = None,
-         conflict_held: set[int] | None = None) -> dict:
+         conflict_held: set[int] | None = None,
+         resume_held: set[tuple[int, str]] | None = None) -> dict:
     """Prefer P0/P1 restoration; resume existing PR, never duplicate its writer."""
     if not isinstance(issues, list) or not isinstance(prs, list):
         raise ValueError("inventory is not a pair of arrays")
@@ -286,7 +289,11 @@ def plan(issues: list, prs: list, *, target: int | None = None,
             ready = [pr for pr in related if pr.get("draft") is not True]
             if not ready:
                 continue
-            if resumable is None:
+            # Heads already proven unable to advance keep their incident claim
+            # (no duplicate BUILD) but give up the resume slot.
+            ready = [pr for pr in ready if
+                     (pr["number"], pr["head"]["sha"]) not in (resume_held or set())]
+            if resumable is None and ready:
                 pr = min(ready, key=lambda row: row["number"])
                 resumable = {
                     "action": "RESUME_PR", "incident": number,
@@ -333,6 +340,42 @@ def plan(issues: list, prs: list, *, target: int | None = None,
         "head_sha": None, "priority": None,
         "reason": reason, "can_execute": False,
     }
+
+
+def plan_with_resume_evidence(issues: list, prs: list, assess, **kwargs) -> dict:
+    """Skip resume candidates whose exact head cannot advance right now.
+
+    ``assess(pr)`` reads evidence only. Holds are not remembered between runs:
+    a new head or new check result is re-read on the next tick, so re-entry
+    needs no cleanup. Every skipped PR is returned with its typed reason.
+    """
+    by_number = {pr["number"]: pr for pr in prs
+                 if isinstance(pr, dict) and type(pr.get("number")) is int}
+    held: set[tuple[int, str]] = set()
+    receipts: list[dict] = []
+    truncated = False
+    while True:
+        result = plan(issues, prs, resume_held=held, **kwargs)
+        if result["action"] != "RESUME_PR":
+            break
+        if len(held) >= MAX_RESUME_ASSESSMENTS:
+            truncated = True
+            result = {**result, "action": "IDLE", "incident": None, "pr": None,
+                      "head_sha": None, "priority": None}
+            break
+        evidence = assess(by_number[result["pr"]])
+        if evidence["actionable"]:
+            result["reason"] = evidence["decision"]
+            break
+        held.add((result["pr"], result["head_sha"]))
+        receipts.append({"incident": result["incident"], "pr": result["pr"],
+                         "head_sha": result["head_sha"],
+                         "decision": evidence["decision"],
+                         "reentry_trigger": evidence["reentry_trigger"]})
+    if receipts and result["action"] == "IDLE":
+        result["reason"] = ("RESUME_ASSESSMENT_LIMIT_REACHED" if truncated
+                            else "ALL_RESUMABLE_PRS_HELD_BY_EVIDENCE")
+    return {**result, "resume_held": receipts}
 
 
 def manifest_issue_allowlist(manifest: dict) -> set[int]:
@@ -387,6 +430,8 @@ def main() -> None:
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--target", type=int)
     parser.add_argument("--retry-after-run-id", type=int)
+    parser.add_argument("--resume-evidence-main-sha",
+                        help="Protected main SHA; read exact-head evidence for RESUME_PR")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     issues = json.loads(args.issues.read_text(encoding="utf-8"))
@@ -395,15 +440,26 @@ def main() -> None:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         allowed_incidents = manifest_issue_allowlist(manifest)
         conflict_held = p0_conflict_held_incidents(manifest, issues)
-    result = plan(
-        issues,
-        json.loads(args.prs.read_text(encoding="utf-8")),
+    prs = json.loads(args.prs.read_text(encoding="utf-8"))
+    options = dict(
         target=args.target,
         runs=json.loads(args.runs.read_text(encoding="utf-8")) if args.runs else [],
         retry_after_run_id=args.retry_after_run_id,
         allowed_incidents=allowed_incidents,
         conflict_held=conflict_held,
     )
+    if args.resume_evidence_main_sha is not None:
+        try:
+            from .engineering_resume_evidence import SHA as FULL_SHA, assess
+        except ImportError:  # executed as a script
+            from engineering_resume_evidence import SHA as FULL_SHA, assess  # type: ignore
+        main_sha = args.resume_evidence_main_sha
+        if not FULL_SHA.fullmatch(main_sha):
+            raise ValueError("--resume-evidence-main-sha must be a full commit SHA")
+        result = plan_with_resume_evidence(
+            issues, prs, lambda pr: assess(pr, main_sha), **options)
+    else:
+        result = plan(issues, prs, **options)
     args.output.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(result, sort_keys=True))
 
