@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Callable
 
 from v17 import engineering_receipts as ledger
@@ -220,9 +221,19 @@ def process(entry: dict[str, Any], *, read: Read, read_log: Callable[[int], str]
     return {**result, "closed": closes}
 
 
+def _call(what: str, args: list[str], **kwargs: Any) -> str:
+    """Run gh; a failure names the endpoint and HTTP status, never the response text."""
+    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True,
+                          errors="replace", timeout=60, **kwargs)
+    if done.returncode:
+        status = re.search(r"HTTP (\d{3})", done.stderr)
+        endpoint = what.split("?")[0].removeprefix(f"repos/{REPO}/")
+        raise VerificationError(f"GITHUB_CALL_FAILED:{endpoint}:{status.group(1) if status else 'NO_STATUS'}")
+    return done.stdout
+
+
 def _gh_text(path: str) -> str:
-    return subprocess.run(["gh", "api", path], check=True, capture_output=True,
-                          text=True, errors="replace", timeout=60).stdout
+    return _call(path, [path])
 
 
 def _gh(path: str) -> Any:
@@ -230,17 +241,35 @@ def _gh(path: str) -> Any:
 
 
 def _gh_log(job_id: int) -> str:
-    return _gh_text(f"repos/{REPO}/actions/jobs/{job_id}/logs")
+    # Job logs carry colour codes, which gh 2.107 refuses to print without this flag.
+    path = f"repos/{REPO}/actions/jobs/{job_id}/logs"
+    return _call(path, [path, "--allow-escape-sequences"])
 
 
 def _gh_write(method: str, path: str, payload: dict) -> Any:
-    subprocess.run(["gh", "api", "-X", method, path, "--input", "-"], check=True,
-                   capture_output=True, text=True, timeout=60, input=json.dumps(payload))
+    _call(path, ["-X", method, path, "--input", "-"], input=json.dumps(payload))
+
+
+def dry_run(manifest: dict[str, Any], *, read: Read, read_log: Callable[[int], str],
+            now: dt.datetime) -> int:
+    """Print what the evidence says. No write, no ledger, no Render credential."""
+    failed = False
+    for entry in manifest["restoration"] + manifest["acceleration"]:
+        if entry.get("work_type") != "VERIFY":
+            continue
+        try:
+            outcome = assess(entry, read=read, read_log=read_log, web_failures=lambda hours: 0, now=now)
+        except VerificationError as exc:
+            outcome, failed = {"incident": entry["issue_number"], "verdict": f"HELD:{exc}"}, True
+        print("WOW_INCIDENT_VERIFICATION_DRY_RUN " + json.dumps(outcome, sort_keys=True))
+    return 1 if failed else 0
 
 
 def main() -> int:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     _validate_manifest(manifest)
+    if sys.argv[1:] == ["--dry-run"]:
+        return dry_run(manifest, read=_gh, read_log=_gh_log, now=dt.datetime.now(dt.timezone.utc))
     url = os.getenv("SUPABASE_URL", "")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY", "")
     run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
