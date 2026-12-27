@@ -329,6 +329,10 @@ def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
         renewal = steps[steps.index(step) - 1]
         assert renewal["name"] == f"Renew canonical writer lease before {step['name']}"
         assert renewal["if"] == claim["if"]
+        assert renewal["shell"] == "bash"
+        assert renewal["run"] == (
+            'python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" '
+            'renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"')
         assert renewal["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
     for name in ("Claim canonical writer admission lease",
                  "Normalize Implementation result", "Open governed engineering PR",
