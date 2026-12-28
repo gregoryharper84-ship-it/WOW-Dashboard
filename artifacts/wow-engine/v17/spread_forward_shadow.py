@@ -121,11 +121,11 @@ def _ncaaf_forward_source_fingerprint(client: Any) -> tuple[str | None, str | No
     """Read only the latest immutable feature/game identities used by the forward fit."""
     feature_rows = (
         _execute_read_with_retry(
-            lambda: client.table("wow_d1_training_rows")
+            # The security-invoker view pins SPORT and the exact persisted
+            # family/schema constants above; migration regression checks both.
+            # Literal predicates allow the narrow chronological partial index.
+            lambda: client.table("wow_ncaaf_spread_forward_feature_identity")
             .select("official_event_id,event_start_time")
-            .eq("sport", SPORT)
-            .eq("model_family", NCAAF_PERSISTED_FEATURE_MODEL_FAMILY)
-            .eq("feature_schema_version", NCAAF_PERSISTED_FEATURE_SCHEMA_VERSION)
             .order("event_start_time", desc=True)
             .order("official_event_id", desc=True)
             .limit(1),
