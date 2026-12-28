@@ -125,3 +125,22 @@ def test_persistent_57014_propagates_without_hit(monkeypatch):
 def test_constants_unchanged():
     assert shadow.FORWARD_CONTEXT_CACHE_TTL_SECONDS == 300.0
     assert replay.NCAAF_PERSISTED_READ_TIMEOUT_RETRIES == 2
+
+
+@pytest.mark.parametrize("stored_id,stored_start,same", [
+    ("NCAAF:g1", "2026-09-20T18:00:00+00:00", True),
+    ("NCAAF:g1", "2026-09-20T18:00:00Z", True),
+    ("NCAAF:g2", "2026-09-20T18:00:00+00:00", False),
+    ("NCAAF:g1", "2026-09-27T18:00:00+00:00", False),
+])
+def test_loaded_and_read_fingerprints_use_one_identity_form(stored_id, stored_start, same):
+    """Production stores feature ids as "NCAAF:<id>"; the loaded context drops the prefix."""
+    from types import SimpleNamespace
+
+    client = _Client()
+    client.rows[VIEW] = {"official_event_id": stored_id, "event_start_time": stored_start}
+    loaded = shadow._ncaaf_loaded_source_fingerprint(
+        [SimpleNamespace(event_id="g1", event_start_time=START)],
+        [{"event_id": "g1", "event_start_time": START}],
+    )
+    assert (shadow._ncaaf_forward_source_fingerprint(client) == loaded) is same
