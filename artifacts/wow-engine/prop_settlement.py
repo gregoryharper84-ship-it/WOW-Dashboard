@@ -19,11 +19,18 @@ SETTLEMENT_RULE_UNRESOLVED = "WOW_HOLD_SETTLEMENT_RULE_UNRESOLVED"
 LINE_MISMATCH = "WOW_HOLD_LINE_MISMATCH"
 NO_VIG_UNAVAILABLE = "WOW_HOLD_NO_VIG_UNAVAILABLE"
 LINEUP_PAYOUT_CONTEXT_REQUIRED = "WOW_HOLD_LINEUP_PAYOUT_CONTEXT_REQUIRED"
+CONTRACT_PRICE_CONTEXT_REQUIRED = "WOW_HOLD_CONTRACT_PRICE_CONTEXT_REQUIRED"
 
 _ALLOWED_BOUNDARIES = {"GT", "GE", "LT", "LE"}
 _ALLOWED_EQUALITY = {"PUSH", "WIN", "LOSS"}
-_ALLOWED_VOID = {"NONE", "RETURN_STAKE", "REMOVE_LEG_REPRICE"}
-_ALLOWED_MONEY = {"FIXED_ODDS_RETURN_STAKE", "LINEUP_CONTEXT_REQUIRED"}
+_ALLOWED_VOID = {"NONE", "RETURN_STAKE", "REMOVE_LEG_REPRICE", "SETTLE_AT_FAIR_PRICE"}
+_ALLOWED_MONEY = {
+    "FIXED_ODDS_RETURN_STAKE",
+    "LINEUP_CONTEXT_REQUIRED",
+    "CONTRACT_PRICE_CONTEXT_REQUIRED",
+}
+# Semantics whose payout this module cannot price from per-leg odds alone.
+_CONTEXT_ONLY_MONEY = {"LINEUP_CONTEXT_REQUIRED", "CONTRACT_PRICE_CONTEXT_REQUIRED"}
 
 
 @dataclass(frozen=True)
@@ -143,6 +150,11 @@ def settle_prop_probability(
         return _hold(SETTLEMENT_RULE_UNRESOLVED)
     if void_treatment == "REMOVE_LEG_REPRICE" and money_semantics != "LINEUP_CONTEXT_REQUIRED":
         return _hold(SETTLEMENT_RULE_UNRESOLVED)
+    # An exchange fair-price settlement is not a refund: the holder receives the
+    # exchange's price, which can differ from the entry price. Neither side of
+    # this pairing may be combined with refund or lineup semantics.
+    if (void_treatment == "SETTLE_AT_FAIR_PRICE") != (money_semantics == "CONTRACT_PRICE_CONTEXT_REQUIRED"):
+        return _hold(SETTLEMENT_RULE_UNRESOLVED)
 
     try:
         p_more = float(probability_more)
@@ -155,7 +167,7 @@ def settle_prop_probability(
         return _hold(SETTLEMENT_RULE_UNRESOLVED)
     if abs((p_more + p_less + p_equal) - 1.0) > 1e-9:
         return _hold(SETTLEMENT_RULE_UNRESOLVED)
-    if p_void > 0 and void_treatment not in {"RETURN_STAKE", "REMOVE_LEG_REPRICE"}:
+    if p_void > 0 and void_treatment not in {"RETURN_STAKE", "REMOVE_LEG_REPRICE", "SETTLE_AT_FAIR_PRICE"}:
         return _hold(SETTLEMENT_RULE_UNRESOLVED)
 
     p_win = p_more if direction == "MORE" else p_less
@@ -183,7 +195,7 @@ def settle_prop_probability(
     be_conditional = None
     ev = None
     normalized_odds = None
-    money_context_required = money_semantics == "LINEUP_CONTEXT_REQUIRED"
+    money_context_required = money_semantics in _CONTEXT_ONLY_MONEY
 
     if american_odds is not None:
         try:

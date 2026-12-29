@@ -9,6 +9,7 @@ telemetry branch, while the public observability return contract stays unchanged
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -34,6 +35,8 @@ from v17.pick_request_state_reliability_patch import (
 from v17.pick_request_state_runtime import schedule_pick_request_state_install
 from v17.scout_handoff_queue_installer import schedule_scout_handoff_queue
 from v17.posthog_observability import initialize_posthog_observability
+
+_LOGGER = logging.getLogger("wow.v17.observability")
 
 
 def initialize_observability() -> dict[str, Any]:
@@ -192,7 +195,9 @@ def initialize_observability() -> dict[str, Any]:
             db_client_fn=_accepted_base.market_api.prod.get_client,
         )
     except Exception:
-        pass
+        # Preserve historical fail-open startup, but never hide a failed route
+        # hook install that backend jobs and durable state depend on.
+        _LOGGER.exception("WOW_V17_OBSERVABILITY_HOOK_INSTALL_FAILED can_execute=false")
 
     # Keep the canonical sport-aware hydration router untouched: true canonical
     # or opponent conflicts retain PROP_EVENT_IDENTITY_CONFLICT. Only the new

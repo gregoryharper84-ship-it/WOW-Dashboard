@@ -23,7 +23,8 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
            artifact="", run_identity="", run_id="",
            breaker_code="OPENAI_API_QUOTA_EXCEEDED", breaker_age_minutes=999999,
            source_workflow="wow-v17-nightly-engineering-scan", claude_code="",
-           claude_today="0", secondary_updated="", gemini=False, gemini_history=""):
+           claude_today="0", secondary_updated="", gemini=False, gemini_history="",
+           claude_task="", claude_non_invoked=False):
     if not shutil.which("jq"):
         pytest.skip("Workflow shell fixture requires jq (present on GitHub Actions)")
     text = DISPATCHER.read_text()
@@ -34,11 +35,12 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
         bin_dir = root / "bin"
         bin_dir.mkdir()
         gh = bin_dir / "gh"
-        gh.write_text("#!/usr/bin/env python3\nimport json\nimport os\nimport sys\nfrom pathlib import Path\n\nargs = sys.argv[1:]\nenv = os.environ\nrepo = \"test/repo\"\nrun_id = 901\nsha = \"a\" * 40\nname = \"wow-v17-dual-stream-receipt-901-1\"\ndef emit(value):\n    print(json.dumps(value))\n\nif args[:2] == [\"run\", \"list\"]:\n    workflow = args[args.index(\"--workflow\") + 1]\n    if \"chatgpt\" in workflow:\n        emit([{\"databaseId\": 900, \"conclusion\": env[\"TEST_PRIMARY\"], \"updatedAt\": \"2026-10-23T03:00:00Z\"}])\n    elif \"claude\" in workflow:\n        if \"--branch\" not in args or args[args.index(\"--branch\") + 1] != \"main\":\n            sys.exit(2)\n        if env[\"TEST_SECONDARY\"] == \"none\":\n            emit([])\n        else:\n            rid = \"../escape\" if env.get(\"TEST_RUN_ID\") == \"malicious\" else 901.5 if env.get(\"TEST_RUN_ID\") == \"float\" else run_id\n            emit([{\"databaseId\": rid, \"conclusion\": env[\"TEST_SECONDARY\"], \"updatedAt\": env.get(\"TEST_SECONDARY_UPDATED\") or __import__(\"datetime\").datetime.now(__import__(\"datetime\").timezone.utc).strftime(\"%Y-%m-%dT%H:%M:%SZ\")}])\n    else:\n        sys.exit(3)\nelif args[:2] == [\"run\", \"view\"]:\n    if env.get(\"TEST_RECEIPT_INVALID\") == \"log\":\n        print(\"##[error]UNVERIFIED_DELIVERY\")\n    else:\n        line = f\"##[error]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident={env.get('TEST_LAST_INCIDENT', '1150')}; triage repairable=false.\"\n        print(line)\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"duplicate-log\":\n            print(line)\nelif args[:1] == [\"api\"]:\n    path = args[1]\n    if \"/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D\" in path:\n        if env.get(\"TEST_CLAUDE_TODAY\") == \"api-fail\":\n            sys.exit(6)\n        n_today = int(env.get(\"TEST_CLAUDE_TODAY\") or 0)\n        emit({\"total_count\": n_today, \"workflow_runs\": [{\"id\": 1000 + i, \"status\": \"completed\"} for i in range(n_today)]})\n    elif path.endswith(\"/actions/runs/901/jobs?per_page=100\"):\n        if env.get(\"TEST_RECEIPT_FETCH\") == \"api-fail\":\n            sys.exit(4)\n        names = [\n            (\"Verify Anthropic authentication\", \"success\"),\n            (\"Engineering Lead agent\", \"success\"),\n            (\"Research / Root-Cause Triage agent\", \"success\"),\n            (\"Normalize Triage packet\", \"success\"),\n            (\"Specialist diagnostic subagent\", \"success\"),\n            (\"Normalize specialist packet\", \"success\"),\n            (\"Implementation agent\", \"skipped\"),\n            (\"Enforce mutation safety gate\", \"skipped\"),\n            (\"Enforce actionable repair delivery\", \"failure\")\n        ]\n        steps = [{\"name\": n, \"status\": \"completed\", \"conclusion\": c} for n, c in names]\n        if env.get(\"TEST_CLAUDE_FAILURE\") == \"provider\":\n            steps[0][\"conclusion\"] = \"failure\"\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"lease\":\n            steps[6][\"conclusion\"] = \"success\"\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"incident\":\n            steps[8][\"conclusion\"] = \"success\"\n        job = {\"id\": 1, \"run_id\": 901, \"name\": \"WOW V17 Claude fallback engineering team\",\n               \"status\": \"completed\", \"conclusion\": \"failure\", \"steps\": steps}\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"worker\":\n            job[\"name\"] = \"Unrelated workflow\"\n        items = [] if env.get(\"TEST_ARTIFACT\") == \"missing\" else [job, job] if env.get(\"TEST_ARTIFACT\") == \"duplicate\" else [job]\n        emit({\"total_count\": len(items), \"jobs\": items})\n    elif path.endswith(\"/actions/runs/901\"):\n        emit({\n            \"id\": run_id, \"repository\": {\"full_name\": repo},\n            \"path\": \".github/workflows/other.yml\" if env.get(\"TEST_RUN_IDENTITY\") == \"bad\" else \".github/workflows/wow-v17-claude-engineering-worker.yml\",\n            \"head_branch\": \"main\", \"event\": \"workflow_dispatch\",\n            \"status\": \"completed\", \"conclusion\": \"failure\",\n            \"head_sha\": sha, \"run_attempt\": 1\n        })\n    else:\n        sys.exit(5)\nelse:\n    sys.exit(8)\n")
+        gh.write_text("#!/usr/bin/env python3\nimport json\nimport os\nimport sys\nfrom pathlib import Path\n\nargs = sys.argv[1:]\nenv = os.environ\nrepo = \"test/repo\"\nrun_id = 901\nsha = \"a\" * 40\nname = \"wow-v17-dual-stream-receipt-901-1\"\nstamp = env.get(\"TEST_SECONDARY_UPDATED\") or __import__(\"datetime\").datetime.now(__import__(\"datetime\").timezone.utc).strftime(\"%Y-%m-%dT%H:%M:%SZ\")\ndef emit(value):\n    print(json.dumps(value))\n\nif args[:2] == [\"run\", \"list\"]:\n    workflow = args[args.index(\"--workflow\") + 1]\n    if \"chatgpt\" in workflow:\n        emit([{\"databaseId\": 900, \"conclusion\": env[\"TEST_PRIMARY\"], \"updatedAt\": \"2026-10-23T03:00:00Z\"}])\n    elif \"claude\" in workflow:\n        if \"--branch\" not in args or args[args.index(\"--branch\") + 1] != \"main\":\n            sys.exit(2)\n        if env[\"TEST_SECONDARY\"] == \"none\":\n            emit([])\n        else:\n            rid = \"../escape\" if env.get(\"TEST_RUN_ID\") == \"malicious\" else 901.5 if env.get(\"TEST_RUN_ID\") == \"float\" else run_id\n            emit([{\"databaseId\": rid, \"conclusion\": env[\"TEST_SECONDARY\"], \"updatedAt\": stamp}])\n    else:\n        sys.exit(3)\nelif args[:2] == [\"run\", \"view\"]:\n    if env.get(\"TEST_RECEIPT_INVALID\") == \"log\":\n        print(\"##[error]UNVERIFIED_DELIVERY\")\n    elif env.get(\"TEST_CLAUDE_TASK\") in (\"triage\", \"triage_provider\"):\n        print(f\"##[error]ACTIONABLE_REPAIR_TRIAGE_FAILED: incident={env.get('TEST_LAST_INCIDENT', '1951')}; triage outcome=failure.\")\n        if env.get(\"TEST_CLAUDE_TASK\") == \"triage_provider\":\n            print(\"##[error]Claude AI usage limit reached\")\n    else:\n        line = f\"##[error]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident={env.get('TEST_LAST_INCIDENT', '1150')}; triage repairable=false.\"\n        print(line)\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"duplicate-log\":\n            print(line)\nelif args[:1] == [\"api\"]:\n    path = args[1]\n    if \"/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D\" in path:\n        if env.get(\"TEST_CLAUDE_TODAY\") == \"api-fail\":\n            sys.exit(6)\n        n_today = int(env.get(\"TEST_CLAUDE_TODAY\") or 0)\n        emit({\"total_count\": n_today, \"workflow_runs\": [{\"id\": 1000 + i, \"status\": \"completed\"} for i in range(n_today)]})\n    elif path.endswith(\"/actions/runs/901/jobs?per_page=100\") or path.endswith(\"/actions/runs/901/attempts/1/jobs?per_page=100\"):\n        if env.get(\"TEST_RECEIPT_FETCH\") == \"api-fail\":\n            sys.exit(4)\n        names = [\n            (\"Verify Anthropic authentication\", \"success\"),\n            (\"Engineering Lead agent\", \"success\"),\n            (\"Research / Root-Cause Triage agent\", \"success\"),\n            (\"Normalize Triage packet\", \"success\"),\n            (\"Specialist diagnostic subagent\", \"success\"),\n            (\"Normalize specialist packet\", \"success\"),\n            (\"Implementation agent\", \"skipped\"),\n            (\"Enforce mutation safety gate\", \"skipped\"),\n            (\"Enforce actionable repair delivery\", \"failure\")\n        ]\n        steps = [{\"name\": n, \"status\": \"completed\", \"conclusion\": c} for n, c in names]\n        if env.get(\"TEST_CLAUDE_FAILURE\") == \"provider\":\n            steps[0][\"conclusion\"] = \"failure\"\n        if env.get(\"TEST_CLAUDE_NON_INVOKED\") == \"1\":\n            steps[0][\"conclusion\"] = \"skipped\"\n            steps[1][\"conclusion\"] = \"skipped\"\n            for s in steps[2:]:\n                s[\"conclusion\"] = \"skipped\"\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"lease\":\n            steps[6][\"conclusion\"] = \"success\"\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"incident\":\n            steps[8][\"conclusion\"] = \"success\"\n        job = {\"id\": 1, \"run_id\": 901, \"name\": \"WOW V17 Claude fallback engineering team\",\n               \"status\": \"completed\", \"conclusion\": \"failure\", \"steps\": steps}\n        if env.get(\"TEST_RECEIPT_INVALID\") == \"worker\":\n            job[\"name\"] = \"Unrelated workflow\"\n        items = [] if env.get(\"TEST_ARTIFACT\") == \"missing\" else [job, job] if env.get(\"TEST_ARTIFACT\") == \"duplicate\" else [job]\n        emit({\"total_count\": len(items), \"jobs\": items})\n    elif path.endswith(\"/actions/runs/901\"):\n        emit({\n            \"id\": run_id, \"repository\": {\"full_name\": repo},\n            \"path\": \".github/workflows/other.yml\" if env.get(\"TEST_RUN_IDENTITY\") == \"bad\" else \".github/workflows/wow-v17-claude-engineering-worker.yml\",\n            \"head_branch\": \"main\", \"event\": \"workflow_dispatch\",\n            \"status\": \"completed\", \"conclusion\": \"failure\",\n            \"head_sha\": sha, \"run_attempt\": 1, \"updated_at\": stamp\n        })\n    else:\n        sys.exit(5)\nelse:\n    sys.exit(8)\n")
         gh.chmod(0o755)
         python = bin_dir / "python"
         python.write_text(
             "#!/bin/sh\n"
+            "case \"$*\" in *engineering_provider_routing.py*) exec /usr/bin/python3 \"$@\" ;; esac\n"
             "if [ \"$1\" = -c ]; then printf '%s\\n' \"${TEST_AGE_MINUTES:-5}\"; exit 0; fi\n"
             "if [ \"$1\" = - ]; then printf '%s\\n' \"${TEST_GEMINI_AGE:-2000}\"; exit 0; fi\n"
             "case \"$*\" in\n"
@@ -48,6 +50,10 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             "  *' classify '*'--provider anthropic'*)\n"
             "    if [ -n \"${TEST_CLAUDE_CODE:-}\" ]; then\n"
             "      printf '{\"provider\":\"anthropic\",\"code\":\"%s\",\"failover_eligible\":false}\\n' \"$TEST_CLAUDE_CODE\"\n"
+            "    elif [ \"$TEST_CLAUDE_TASK\" = triage ]; then\n"
+            "      printf '{\"provider\":\"anthropic\",\"code\":\"ACTIONABLE_REPAIR_TRIAGE_FAILED\",\"provider_signal\":null,\"disposition\":\"UNRESOLVED_TYPED_FAILURE\",\"failover_eligible\":false}\\n'\n"
+            "    elif [ \"$TEST_CLAUDE_TASK\" = triage_provider ]; then\n"
+            "      printf '{\"provider\":\"anthropic\",\"code\":\"ACTIONABLE_REPAIR_TRIAGE_FAILED\",\"provider_signal\":\"ANTHROPIC_API_RATE_LIMITED\",\"disposition\":\"UNRESOLVED_TYPED_FAILURE\",\"failover_eligible\":false}\\n'\n"
             "    elif [ \"$TEST_CLAUDE_FAILURE\" = delivery ]; then\n"
             "      printf '{\"provider\":\"anthropic\",\"code\":\"ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE\",\"provider_signal\":null,\"disposition\":\"UNRESOLVED_TYPED_FAILURE\",\"failover_eligible\":false}\\n'\n"
             "    else\n"
@@ -97,6 +103,8 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             TEST_PRIMARY=primary,
             TEST_SECONDARY=secondary,
             TEST_CLAUDE_FAILURE=claude_failure,
+            TEST_CLAUDE_TASK=claude_task,
+            TEST_CLAUDE_NON_INVOKED="1" if claude_non_invoked else "",
             TEST_LAST_INCIDENT=last_incident,
             TEST_RECEIPT_FETCH=receipt_fetch,
             TEST_RECEIPT_INVALID=receipt_invalid,
@@ -113,8 +121,8 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             GEMINI_SPEND_CAP_CONFIRMED="true" if gemini else "",
             GEMINI_AUTO_ROUTING_ENABLED="",
         )
-        proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
-                              text=True, timeout=20)
+        proc = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=20)
         assert proc.returncode == 0, proc.stderr
         receipt = json.loads((root / "provider-route.json").read_text())
         assert receipt["can_execute"] is False
@@ -377,3 +385,64 @@ def test_subscription_usage_limit_text_is_a_typed_quota_hold():
     for text in ("Claude AI usage limit reached|1765300000",
                  "5-hour limit reached ∙ resets 3pm", "Weekly limit reached"):
         assert classify_provider_failure("anthropic", text).code == "ANTHROPIC_API_RATE_LIMITED"
+
+
+def test_secondary_route_receipt_records_decision_and_evidence_on_success():
+    receipt = _route(secondary="success")
+    assert (receipt["action"], receipt["provider"]) == ("DISPATCH", "anthropic")
+    assert receipt["secondary_decision"] == "ALLOW:PRIOR_RUN_SUCCESS"
+    assert receipt["secondary_evidence"]["run_id"] == 901
+    assert receipt["secondary_evidence"]["evidence"] == "CLAUDE_PRIOR_RUN_SUCCESS"
+    assert receipt["can_execute"] is False
+    assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
+
+def test_non_provider_triage_failure_allows_route_and_records_exact_evidence():
+    receipt = _route(secondary="failure", target="2749", claude_task="triage",
+                     last_incident="1951")
+    assert (receipt["action"], receipt["provider"]) == ("DISPATCH", "anthropic")
+    assert receipt["secondary_decision"] == "ALLOW:NON_PROVIDER_TASK_FAILURE"
+    evidence = receipt["secondary_evidence"]
+    assert evidence["run_id"] == 901
+    assert evidence["run_attempt"] == 1
+    assert evidence["head_sha"] == "a" * 40
+    assert evidence["auth_step"] == "success"
+    assert evidence["lead_step"] == "success"
+    assert evidence["code"] == "ACTIONABLE_REPAIR_TRIAGE_FAILED"
+    assert evidence["provider_signal"] is None
+    assert evidence["disposition"] == "UNRESOLVED_TYPED_FAILURE"
+    assert "TASK_INCIDENT=1951:TARGET=2749" in evidence["evidence"]
+
+
+def test_provider_signal_with_task_code_still_holds_and_records_evidence():
+    receipt = _route(secondary="failure", target="2749", claude_task="triage_provider",
+                     last_incident="1951")
+    assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
+    assert receipt["secondary_decision"] == "HELD:PROVIDER_FAILURE_POLICY"
+    evidence = receipt["secondary_evidence"]
+    assert evidence["code"] == "ANTHROPIC_API_RATE_LIMITED"
+    assert evidence["provider_signal"] == "ANTHROPIC_API_RATE_LIMITED"
+    assert evidence["auth_step"] == "success"
+    assert evidence["lead_step"] == "success"
+
+
+def test_non_invoked_hold_receipt_has_no_stale_provider_policy():
+    receipt = _route(secondary="failure", target="2749", claude_non_invoked=True)
+    assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
+    assert receipt["secondary_decision"] == "HELD:NON_INVOKED_ADMISSION_HOLD"
+    evidence = receipt["secondary_evidence"]
+    assert evidence["auth_step"] == "skipped"
+    assert evidence["lead_step"] == "skipped"
+    assert evidence["code"] is None
+    assert evidence["provider_signal"] is None
+
+
+def test_provider_failure_route_records_policy_hold_evidence():
+    receipt = _route(secondary="failure", target="1021", claude_failure="provider")
+    assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
+    assert receipt["secondary_decision"] == "HELD:PROVIDER_FAILURE_POLICY"
+    evidence = receipt["secondary_evidence"]
+    assert evidence["run_id"] == 901
+    assert evidence["code"] == "ANTHROPIC_API_RATE_LIMITED"
+    assert evidence["auth_step"] == "failure"
+    assert evidence["lead_step"] == "success"

@@ -1,0 +1,38 @@
+{
+  "schema": "wow.pm.candidate-package.v1",
+  "governance": { "can_execute": false },
+  "slips": [
+    { "slip_id": "PLACEHOLDER-SLIP-1", "rank": 1, "candidate_ids": ["candidate-1", "candidate-2"], "rank_eligible": true, "display_authorized": true }
+  ],
+  "candidates": [
+    {
+      "candidate_id": "candidate-1",
+      "player": "Example Player",
+      "league": "NBA",
+      "market": "POINTS",
+      "exact_line": "24.5",
+      "direction": "MORE",
+      "prediction_id": "PLACEHOLDER-PREDICTION-1",
+      "score_receipt_id": "PLACEHOLDER-SCORE-1",
+      "model_id": "nba-points-specialist-v17",
+      "probability": 0.64,
+      "rank_eligible": true,
+      "display_authorized": true,
+      "event_id": "PLACEHOLDER-CANONICAL-EVENT-ID"
+    },
+    {
+      "candidate_id": "candidate-2",
+      "player": "Example Teammate",
+      "league": "NBA",
+      "market": "REBOUNDS",
+      "exact_line": "7.5",
+      "direction": "LESS",
+      "prediction_id": "PLACEHOLDER-PREDICTION-2",
+      "score_receipt_id": "PLACEHOLDER-SCORE-2",
+      "model_id": "nba-rebounds-specialist-v17",
+      "probability": 0.61,
+      "rank_eligible": true,
+      "display_authorized": true
+    }
+  ]
+}

@@ -151,7 +151,8 @@
         "TEAM_MARKET_CERTIFICATION",
         "ALL_SPORTS_MONEYLINE",
         "ALL_SPORTS_SPREADS"
-      ]
+      ],
+      "work_type": "PROGRAM"
     },
     {
       "issue_number": 487,
@@ -184,7 +185,44 @@
       "conflict_keys": [
         "PRODUCTION_RUNTIME",
         "DEPLOY_VERIFY"
-      ]
+      ],
+      "work_type": "VERIFY",
+      "verification": {
+        "repair_prs": [
+          1089,
+          1415
+        ],
+        "workflow": "wow-v17-post-deploy-verification-orchestrator.yml",
+        "min_consecutive_passes": 12,
+        "max_web_failures": 0,
+        "web_failure_window_hours": 72,
+        "checks": [
+          {
+            "job": "Verify production NCAAF spread forward shadow",
+            "proof": "\"status\": \"(?:PASS|DEFERRED_WITH_JUSTIFICATION)\""
+          },
+          {
+            "job": "Verify production NFL spread forward shadow",
+            "proof": "\"status\": \"(?:PASS|DEFERRED_WITH_JUSTIFICATION)\""
+          },
+          {
+            "job": "Verify production WNBA spread forward shadow",
+            "proof": "\"status\": \"(?:PASS|DEFERRED_WITH_JUSTIFICATION)\""
+          },
+          {
+            "job": "Verify production MLB run-line forward shadow",
+            "proof": "\"status\": \"(?:PASS|DEFERRED_WITH_JUSTIFICATION)\""
+          },
+          {
+            "job": "priority-lifecycle (",
+            "proof": "\"failed_stages\": \\[\\]"
+          },
+          {
+            "job": "Reconcile serialized domain-isolated",
+            "proof": "\"status\": \"WEB_WORKER_LIVE_SHA_AND_HEALTH_OBSERVED\""
+          }
+        ]
+      }
     },
     {
       "issue_number": 1150,
@@ -230,6 +268,23 @@
         "NBA_PREGAME_FEATURES",
         "NBA_GAME_WIN",
         "NBA_MODEL_CALIBRATION"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 1988,
+      "severity": "P0",
+      "priority_rank": 8,
+      "execution_lane": "RAPID",
+      "rapid_stream": "NBA_PROPS_RESTORE",
+      "lease_group": "P0_NBA_RESTORE",
+      "conflict_keys": [
+        "NBA_PROPS",
+        "NBA_POINT_SPECIALIST",
+        "ALL_SPORTS_PROPS"
       ],
       "amrt_owned": true,
       "change_class": "B",
@@ -290,6 +345,43 @@
       "change_class": "B",
       "can_execute": false,
       "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 2401,
+      "severity": "P0",
+      "priority_rank": 10,
+      "execution_lane": "RAPID",
+      "rapid_stream": "RECOMMENDATION_CONTRACT_RESTORE",
+      "lease_group": "P0_RECOMMENDATION_RESTORE",
+      "conflict_keys": [
+        "ACTION_SCHEMA",
+        "RECOMMENDATION_LEDGER",
+        "PROP_RESPONSE_CONTRACT",
+        "DAILY_DIRECTIONAL_PUBLICATION"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 3184,
+      "severity": "P1",
+      "priority_rank": 14,
+      "execution_lane": "STANDARD",
+      "conflict_keys": [
+        "DATABASE_FUNCTION_SECURITY",
+        "REVIEWER_QUOTA_LEDGER"
+      ]
+    },
+    {
+      "issue_number": 3386,
+      "severity": "P1",
+      "priority_rank": 15,
+      "execution_lane": "STANDARD",
+      "conflict_keys": [
+        "NFL_PROP_LIFECYCLE_AUDIT"
+      ]
     }
   ],
   "acceleration": []

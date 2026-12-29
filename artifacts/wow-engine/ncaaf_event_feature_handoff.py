@@ -43,6 +43,7 @@ class NCAAFEventFeatureHandoffUnavailable(RuntimeError):
     def __init__(self, code: str, detail: str = ""):
         super().__init__(detail or code)
         self.code = code
+        self.detail = detail
 
 
 def _aware(value: Any, field: str) -> datetime:
@@ -627,6 +628,9 @@ def score_current_event_snapshot(
         "static_calibrated_home_probability": static.calibrated_probability,
         "static_calibration_lower_diagnostic": static.calibration_lower_diagnostic,
         "static_calibration_upper_diagnostic": static.calibration_upper_diagnostic,
+        "calibrator_version": str(getattr(static, "calibrator_version", "") or ""),
+        "calibration_method": str(getattr(static, "calibration_method", "") or ""),
+        "calibration_training_n": int(getattr(static, "calibration_training_n", 0) or 0),
         "calibrated_lower_bound": None,
         "rank_eligible": False,
         "probability_publishable": False,

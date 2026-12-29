@@ -89,10 +89,10 @@ def _admit(env) -> VerificationAdmission:
     github = GitHub(gh_token)
     try:
         comments = github.pages(LEDGER)
-        assert_no_local_writer(comments)
-        assert_no_remote_writer(comments, get_run=lambda run_id: github.request(
-            f"/repos/{REPOSITORY}/actions/runs/{run_id}"
-        ))
+        def get_run(run_id):
+            return github.request(f"/repos/{REPOSITORY}/actions/runs/{run_id}")
+        assert_no_local_writer(comments, get_run=get_run)
+        assert_no_remote_writer(comments, get_run=get_run)
     except ProviderUnavailable:
         raise PilotHold("CURSOR_AUTOMATION_WRITER_FENCE_UNVERIFIED") from None
     _inventory(inventory_key)

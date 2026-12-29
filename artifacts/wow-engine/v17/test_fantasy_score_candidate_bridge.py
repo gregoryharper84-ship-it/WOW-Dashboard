@@ -275,7 +275,7 @@ def test_schema_repair_selector_omits_nonexistent_team_and_opponent_columns():
         def gt(self, *_args):
             return self
 
-        def order(self, *_args):
+        def order(self, *_args, **_kwargs):
             return self
 
         def limit(self, *_args):

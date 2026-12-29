@@ -254,93 +254,37 @@ def test_nba_incomplete_final_roster_holds_instead_of_voiding_as_dnp(game_patch:
     assert result["blocker"] == "NBA_FINAL_BOXSCORE_ROSTER_INCOMPLETE"
     assert "outcome" not in result
 
-_RIGHTS_BLOCKER = "NBA_OFFICIAL_SOURCE_RIGHTS_NOT_APPROVED"
-
-
-def test_missing_exact_url_rights_do_not_call_http(monkeypatch: pytest.MonkeyPatch) -> None:
-    checks = []
-    calls = []
-
-    def deny(purpose: str, url: str) -> bool:
-        checks.append((purpose, url))
-        return False
-
-    monkeypatch.setattr(source_rights, "nba_official_source_url_allowed", deny)
-    result = nba_overlay.settle_nba_scalar(
-        _prediction("POINTS", line=25.5), _snapshot(),
-        http_get=lambda *a, **kw: calls.append(a) or _FakeResponse(_boxscore()),
-    )
-    assert calls == []
-    assert checks == [("FINAL_BOXSCORE", f"{nba_overlay.BOX_BASE}boxscore_0022600123.json")]
-    assert result["blocker"] == _RIGHTS_BLOCKER
-    assert "outcome" not in result
-
-
-@pytest.mark.parametrize("runner", [
-    nba_overlay.run_exact_route_settlement, nfl_overlay.run_exact_route_settlement,
-])
-def test_denied_nba_does_not_enter_cohort_or_use_other_sport_budget(monkeypatch, runner) -> None:
+def test_empty_permit_registry_does_not_block_final_boxscore_settlement(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_rights, "nba_official_source_ready", lambda *purposes: False)
-    reads = []
-    nba = _prediction("POINTS", line=25.5)
-    nfl = {**nba, "sport": "NFL", "stat_type": "PASSING_YARDS", "prediction_id": "nfl-1"}
-
-    def read(db, *, requested_routes, now):
-        reads.append(requested_routes)
-        return [x for x in [nba, nfl] if (x["sport"], x["stat_type"]) in requested_routes]
-
-    monkeypatch.setattr(nba_overlay.scope_guard, "_eligible_forward_predictions", read)
-    monkeypatch.setattr(settlement, "_existing_outcomes", lambda db, ids: set())
-    monkeypatch.setattr(settlement, "_snapshots", lambda db, ids: {"snap-1": _snapshot()})
-    monkeypatch.setattr(nfl_overlay, "settle_nfl_scalar", lambda *a, **kw: {"status": "NOT_FINAL"})
-    monkeypatch.setattr(settlement, "settle_nfl_scalar", nfl_overlay.settle_nfl_scalar)
+    monkeypatch.setattr(source_rights, "nba_official_source_url_allowed", lambda purpose, url: False)
     calls = []
-    writes = []
-    monkeypatch.setattr(settlement, "_persist_outcome", lambda db, row: writes.append(row))
-    kwargs = dict(db=object(), http_get=lambda *a, **kw: calls.append(a) or _FakeResponse(_boxscore()))
-    blocked = runner(settlement.ExactRouteSettlementRequest(routes=["NBA:POINTS"]), **kwargs)
-    assert reads == []
-    assert writes == []
-    assert blocked["route_dispositions"][0]["blocker"] == _RIGHTS_BLOCKER
-    assert blocked["route_dispositions"][0]["official_source"] is None
-    result = runner(
-        settlement.ExactRouteSettlementRequest(routes=["NBA:POINTS", "NFL:PASSING_YARDS"], limit=1),
-        **kwargs,
-    )
-    assert reads == [{("NFL", "PASSING_YARDS")}]
-    assert [x["prediction_id"] for x in result["results"]] == ["nfl-1"]
-    assert calls == []
-
-
-@pytest.mark.parametrize("runner", [
-    nba_overlay.run_exact_route_settlement, nfl_overlay.run_exact_route_settlement,
-])
-def test_nba_rights_revoked_during_fetch_prevent_outcome_persist(monkeypatch, runner) -> None:
-    active = True
-    writes = []
-    calls = []
-    monkeypatch.setattr(source_rights, "nba_official_source_ready", lambda *purposes: active)
-    monkeypatch.setattr(source_rights, "nba_official_source_url_allowed", lambda purpose, url: active)
-    monkeypatch.setattr(nba_overlay.scope_guard, "_eligible_forward_predictions",
-                        lambda db, **kw: [_prediction("POINTS", line=25.5)])
-    monkeypatch.setattr(settlement, "_existing_outcomes", lambda db, ids: set())
-    monkeypatch.setattr(settlement, "_snapshots", lambda db, ids: {"snap-1": _snapshot()})
-    monkeypatch.setattr(settlement, "_persist_outcome", lambda db, row: writes.append(row))
 
     def fetch(url, **kwargs):
-        nonlocal active
         calls.append((url, kwargs["follow_redirects"]))
-        active = False
         return _FakeResponse(_boxscore())
 
-    result = runner(settlement.ExactRouteSettlementRequest(routes=["NBA:POINTS"]),
-                    db=object(), http_get=fetch)
-    assert len(calls) == 1
-    assert calls[0][1] is False
-    assert writes == []
-    assert result["settled_or_voided"] == 0
-    assert result["results"][0]["blocker"] == _RIGHTS_BLOCKER
-    assert "outcome" not in result["results"][0]
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("POINTS", line=25.5), _snapshot(), http_get=fetch,
+        now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+    )
+    assert calls == [(f"{nba_overlay.BOX_BASE}boxscore_0022600123.json", False)]
+    assert result["status"] == "SETTLED"
+    assert result["can_execute"] is False
+    assert "outcome" in result
+    assert nba_overlay.nba_final_boxscore_ready() is True
+    assert nba_overlay.nba_settlement_route_ready(("NBA", "POINTS")) is True
+
+
+def test_fixed_final_boxscore_url_scope_still_applies(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(source_rights, "_valid_url_for_purpose", lambda purpose, url: False)
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("POINTS", line=25.5), _snapshot(),
+        http_get=lambda *args, **kwargs: calls.append(args) or _FakeResponse(_boxscore()),
+    )
+    assert calls == []
+    assert result["blocker"] == "NBA_FINAL_BOXSCORE_SOURCE_UNAVAILABLE"
+    assert "outcome" not in result
 
 
 def test_nba_boxscore_does_not_follow_or_accept_redirects() -> None:

@@ -32,6 +32,7 @@ ADVISORY_OR_AUTO = (
 GUARD = "!contains(steps.*.outcome, 'failure')"
 EVALUATION = ("lifecycle", "policy", "policy_receipt", "policy_artifact", "readiness", "reuse", "review_credential",
               "preflight", "capture", "review", "recheck", "source_review", "source_review_artifact",
+              "source_review_index", "source_review_index_artifact",
               "reviewer_app", "reviewer_attest", "reviewer_verify", "decide")
 HARD_EVALUATION = ("lifecycle", "policy", "policy_receipt", "policy_artifact", "readiness", "decide")
 ADVISORY_OPTIONAL = tuple(sid for sid in EVALUATION if sid not in HARD_EVALUATION)

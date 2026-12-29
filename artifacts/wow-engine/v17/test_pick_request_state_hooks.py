@@ -1,6 +1,10 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from types import SimpleNamespace
 
 import v17.pick_request_state_hooks as hooks
+import v17.pick_request_state_runtime as state
 
 
 def test_validate_hook_forwards_normalized_payload_to_readiness_recorder(monkeypatch):
@@ -33,3 +37,55 @@ def test_validate_hook_forwards_normalized_payload_to_readiness_recorder(monkeyp
     assert normalized["event_id"] == "evt-1"
     assert calls["record"] == (row, normalized)
     assert getattr(hooks.pick_runtime._validate_evidence, "_v17_pick_state_hook") is True
+
+
+def test_distinct_run_contexts_use_distinct_persist_locks():
+    first = state.RunContext(
+        db=object(), request_id="run-a", run_id="run-a", batch=object()
+    )
+    second = state.RunContext(
+        db=object(), request_id="run-b", run_id="run-b", batch=object()
+    )
+    assert hooks._get_persist_lock(first) is not hooks._get_persist_lock(second)
+
+
+def test_persist_serializes_calls_for_shared_run_context():
+    ctx = state.RunContext(
+        db=object(),
+        request_id="shared-run-request",
+        run_id="shared-run",
+        batch=object(),
+    )
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    release_first = threading.Event()
+
+    def operation(entered, release):
+        entered.set()
+        if release is not None:
+            release.wait(timeout=1.0)
+        return "ok"
+
+    token = state._ACTIVE.set(ctx)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(
+                copy_context().run,
+                hooks._persist,
+                lambda: operation(first_entered, release_first),
+            )
+            assert first_entered.wait(timeout=1.0)
+            second = pool.submit(
+                copy_context().run,
+                hooks._persist,
+                lambda: operation(second_entered, None),
+            )
+            assert not second_entered.wait(timeout=0.1)
+            release_first.set()
+            assert first.result(timeout=1.0) == "ok"
+            assert second.result(timeout=1.0) == "ok"
+    finally:
+        release_first.set()
+        state._ACTIVE.reset(token)
+
+    assert second_entered.is_set()

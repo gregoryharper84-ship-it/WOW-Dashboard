@@ -1,7 +1,8 @@
 """Observational release checks that cannot authorize a Render POST.
 
-The connected application project ``iczfhsmjrrafhvcpmqhr`` is
-``wow-engine-validation``. A matching Supabase URL is not a certified
+The owner-designated canonical application project is ``iczfhsmjrrafhvcpmqhr``,
+with legacy display name ``wow-engine-validation``. The display name is
+informational; matching the application project is not certification of a
 ``wow_release_control`` schema, principal, or workload identity.
 
 A Render ``/deploys`` list is a point-in-time snapshot. It is not the
@@ -16,11 +17,16 @@ import re
 import urllib.parse
 from typing import Any
 
+from v17.database_project_identity import (
+    CANONICAL_APPLICATION_DATABASE_PROJECT_NAME,
+    CANONICAL_APPLICATION_DATABASE_PROJECT_REF,
+)
+
 
 QA_CHECK = "WOW Independent QA exact-head"
 RELEASE_CHECK = "WOW Release Authority exact-head"
-COMMITTED_APPLICATION_DATABASE_PROJECT_REF = "iczfhsmjrrafhvcpmqhr"
-APPLICATION_DATABASE_PROJECT_NAME = "wow-engine-validation"
+COMMITTED_APPLICATION_DATABASE_PROJECT_REF = CANONICAL_APPLICATION_DATABASE_PROJECT_REF
+APPLICATION_DATABASE_PROJECT_NAME = CANONICAL_APPLICATION_DATABASE_PROJECT_NAME
 EXPECTED_RENDER_SERVICE_ID = "srv-da7sa9gu01pc73brt80g"
 _PROJECT_REF_RE = re.compile(r"^[a-z0-9]{20}$")
 _TERMINAL_DEPLOY_STATUSES = frozenset(

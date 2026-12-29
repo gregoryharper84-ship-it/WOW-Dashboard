@@ -1,0 +1,77 @@
+name: wow-v17-engineering-incident-verification
+
+# Verifies incidents whose repair is already merged and closes the proven ones
+# (#1021). Reads finished runs only: no model, no coding worker, no deploy.
+on:
+  schedule:
+    - cron: "52 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/wow-v17-engineering-incident-verification.yml
+      - artifacts/wow-engine/v17/engineering_incident_verification.py
+      - artifacts/wow-engine/v17/engineering_dispatch_manifest.json
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: wow-v17-engineering-incident-verification-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    # Same evidence reads as production, before merge. Read-only: no secret, no environment.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Assess merged repairs without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: artifacts/wow-engine
+        run: python3 artifacts/wow-engine/v17/engineering_incident_verification.py --dry-run
+
+  verify-incidents:
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds the Render key for the read-only service failure events.
+    environment: wow-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+      PYTHONPATH: artifacts/wow-engine
+      WOW_CAN_EXECUTE: "false"
+      WOW_DRY_RUN_ONLY: "true"
+    steps:
+      - name: Checkout protected main
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify merged repairs against production evidence
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python3 artifacts/wow-engine/v17/engineering_incident_verification.py
+
+      - name: Report productive unattended cycles
+        if: always()
+        run: python3 artifacts/wow-engine/v17/engineering_cycle_evidence.py | tee -a "$GITHUB_STEP_SUMMARY"

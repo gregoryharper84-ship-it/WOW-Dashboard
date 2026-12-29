@@ -1,4 +1,4 @@
-"""Negative tests: native Render CI-gated web/worker readback never self-certifies."""
+"""Negative tests: web release-controller and CI-gated worker readback never self-certify."""
 import sys
 from pathlib import Path
 
@@ -11,7 +11,9 @@ SHA = "a" * 40
 OLD = "b" * 40
 
 
-def service(role, trigger="checksPass"):
+def service(role, trigger=None):
+    if trigger is None:
+        trigger = m.EXPECTED_AUTO_DEPLOY_TRIGGERS[role]
     return {
         "id": m.SERVICES[role], "branch": "main",
         "repo": "https://github.com/" + m.REPO,
@@ -79,7 +81,7 @@ def test_source_provenance_rejected(mutate):
     ({"health": False}, "HEALTH_LIVE_NOT_SUCCESS"),
     ({"services": {"web": service("web"), "worker": service("worker", trigger="off")}},
      "RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:worker"),
-    ({"services": {"web": service("web", trigger="commit"), "worker": service("worker")}},
+    ({"services": {"web": service("web", trigger="checksPass"), "worker": service("worker")}},
      "RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:web"),
     ({"deploys": {"web": [deploy(OLD)], "worker": [deploy()]}},
      "RENDER_LIVE_SHA_MISMATCH:web"),

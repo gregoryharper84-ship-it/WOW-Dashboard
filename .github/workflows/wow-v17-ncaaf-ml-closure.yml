@@ -2,6 +2,11 @@ name: wow-v17-ncaaf-ml-closure
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate_id:
+        description: Immutable NCAAF candidate UUID
+        required: true
+        type: string
   push:
     branches:
       - main
@@ -28,7 +33,7 @@ jobs:
       WOW_ACTION_ORIGIN: https://wow-governed-probability-engine.onrender.com
       WOW_CAN_EXECUTE: "false"
       WOW_DRY_RUN_ONLY: "true"
-      NCAAF_CANDIDATE_ID: "87f4a425-7ae6-44fd-84a0-56aaf145d6af"
+      NCAAF_CANDIDATE_ID: ${{ inputs.candidate_id || '2d64af71-ada6-4397-9794-0a125e17ed2e' }}
     steps:
       - name: Assert governance
         shell: bash
@@ -42,6 +47,15 @@ jobs:
           python - <<'PY'
           import json, os, time, urllib.parse, urllib.request, urllib.error
 
+          from uuid import UUID
+
+          candidate = os.environ["NCAAF_CANDIDATE_ID"]
+          # Exact UUID read from the canonical NCAAF candidate registry.
+          # The evidence endpoint persists receipts; arbitrary UUIDs are forbidden.
+          verified_ncaaf_candidate = "2d64af71-ada6-4397-9794-0a125e17ed2e"
+          if str(UUID(candidate)) != candidate or candidate != verified_ncaaf_candidate:
+              raise ValueError("NCAAF_CANDIDATE_ID_NOT_VERIFIED_FOR_THIS_WORKFLOW")
+
           def oidc_token():
               url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
               sep = "&" if "?" in url else "?"
@@ -50,26 +64,17 @@ jobs:
               with urllib.request.urlopen(req, timeout=20) as r:
                   return json.load(r)["value"]
 
-          def post(path, *, attempts=12):
-              last = None
-              for i in range(attempts):
-                  token = oidc_token()
-                  req = urllib.request.Request(
-                      os.environ["WOW_ACTION_ORIGIN"].rstrip("/") + path,
-                      data=b"", method="POST",
-                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                  )
-                  try:
-                      with urllib.request.urlopen(req, timeout=1200) as r:
-                          return json.load(r)
-                  except urllib.error.HTTPError as exc:
-                      last = f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:500]}"
-                      if exc.code not in (404, 409, 502, 503):
-                          raise
-                  except Exception as exc:
-                      last = f"{type(exc).__name__}:{exc}"
-                  time.sleep(min(20, 3 + i * 2))
-              raise RuntimeError(f"route unavailable after retries: {path}: {last}")
+          def post(path):
+              # These POST routes may persist evidence; never retry an ambiguous
+              # response because a timeout/5xx does not prove the first write failed.
+              token = oidc_token()
+              req = urllib.request.Request(
+                  os.environ["WOW_ACTION_ORIGIN"].rstrip("/") + path,
+                  data=b"", method="POST",
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+              )
+              with urllib.request.urlopen(req, timeout=1200) as r:
+                  return json.load(r)
 
           maintenance = post("/internal/v17/ncaaf-model-maintenance")
           assert maintenance.get("can_execute") is False
@@ -95,6 +100,8 @@ jobs:
           # blocker must not prevent source review/replay evidence from being
           # produced, but it still blocks full current-history closure below.
           evidence = post(f"/internal/v17/team-event-certification-evidence/{os.environ['NCAAF_CANDIDATE_ID']}")
+          if evidence.get("candidate_id") != candidate:
+              raise RuntimeError("NCAAF_CANDIDATE_ID_MISMATCH")
           assert evidence.get("can_execute") is False
           assert evidence.get("automatic_certification") is False
           assert evidence.get("automatic_promotion") is False

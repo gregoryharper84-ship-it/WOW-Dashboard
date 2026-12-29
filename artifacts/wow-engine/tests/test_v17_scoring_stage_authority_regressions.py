@@ -153,6 +153,27 @@ def test_nba_server_provenance_rejects_post_tipoff_and_invalid_clock(as_of):
     assert nba._validated_server_hydration(_server_payload(as_of), _START) is None
 
 
+def test_nba_typed_producer_failure_is_preserved_not_collapsed():
+    from v17.nba_scoreboard_capture_loader import NbaScoreboardCaptureError
+
+    def fail(_req):
+        raise NbaScoreboardCaptureError("NBA_SCOREBOARD_HTTP_403")
+
+    with pytest.raises(HTTPException) as got:
+        nba.score_nba_team_event_request(
+            _nba_request(),
+            event_api=SimpleNamespace(hydrate_nba_features=fail),
+            canonical_hydration_required=True,
+        )
+    assert got.value.status_code == 422
+    assert got.value.detail["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert "NBA_SCOREBOARD_HTTP_403" in got.value.detail["blockers"]
+    assert got.value.detail["hydration_failure_code"] == "NBA_SCOREBOARD_HTTP_403"
+    assert got.value.detail["hydration_error_type"] == "NbaScoreboardCaptureError"
+    assert got.value.detail["model_invoked"] is False
+    assert got.value.detail["can_execute"] is False
+
+
 def test_nba_server_hydration_requires_own_lineup_not_caller_fallback(monkeypatch):
     monkeypatch.setattr(nba, "prepare_nba_current_pregame_scorer_receipt",
                         lambda **_kw: pytest.fail("unsafe caller lineup reached scorer"))

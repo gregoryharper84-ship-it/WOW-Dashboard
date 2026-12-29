@@ -1,7 +1,8 @@
 """NBA moneyline challenger features: season-isolated form, shrunk to last season.
 
-Class C challenger only. Nothing imports this from a serving, training-job or
-registry path. Promotion needs governed review (#1950).
+Class C (#1950). Used by the frozen forward challenger and, since the owner
+decision of 2026-12-21, by the daily NBA fit (`nba_fit_corpus_window`). Those fits
+are saved inactive; promotion still needs governed review.
 
 Incumbent (`basketball_team_event_specialist.build_pregame_features`) averages
 each team's whole history, so old seasons dominate current form. This builder

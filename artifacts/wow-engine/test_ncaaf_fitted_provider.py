@@ -1,3 +1,5 @@
+from hashlib import sha256
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +50,10 @@ def certified_payload(**overrides):
         "can_execute": False,
     }
     payload.update(overrides)
+    if "artifact_checksum" not in overrides:
+        payload["artifact_checksum"] = sha256(
+            json.dumps(payload["artifact_payload"], sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
     return payload
 
 
@@ -122,6 +128,13 @@ def test_invalid_probability_output_is_rejected():
     with pytest.raises(provider.NCAAFFittedProviderUnavailable) as exc:
         provider.infer_raw_probability(client, request=request, features={})
     assert exc.value.code == "NCAAF_MODEL_OUTPUT_NOT_NORMALIZED"
+
+
+def test_artifact_checksum_must_match_canonical_payload():
+    client = RPCClient(certified_payload(artifact_checksum="a" * 64))
+    with pytest.raises(provider.NCAAFFittedProviderUnavailable) as exc:
+        provider.resolve_certified_artifact(client, feature_schema_version="NCAAF_FEATURES_V1")
+    assert exc.value.code == "NCAAF_MODEL_ARTIFACT_CHECKSUM_MISMATCH"
 
 
 def test_sql_contracts_remain_fail_closed():

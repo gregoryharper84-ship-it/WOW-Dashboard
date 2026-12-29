@@ -28,6 +28,7 @@ on:
       - "artifacts/wow-engine/test_v17_d1_candidate_registry.py"
       - "artifacts/wow-engine/test_v17_nhl_candidate_pipeline.py"
       - "artifacts/wow-engine/test_v17_nhl_model_maintenance.py"
+      - "artifacts/wow-engine/test_v17_nhl_model_maintenance_identity_receipt.py"
       - "artifacts/wow-engine/test_v17_nhl_workflow_oidc_refresh_contract.py"
       - "artifacts/wow-engine/tests/test_v17_nhl_timeline_refresh_client.py"
       - "artifacts/wow-engine/test_v17_capability_build_registry.py"
@@ -49,6 +50,7 @@ on:
       - "artifacts/wow-engine/test_v17_d1_candidate_registry.py"
       - "artifacts/wow-engine/test_v17_nhl_candidate_pipeline.py"
       - "artifacts/wow-engine/test_v17_nhl_model_maintenance.py"
+      - "artifacts/wow-engine/test_v17_nhl_model_maintenance_identity_receipt.py"
       - "artifacts/wow-engine/test_v17_nhl_workflow_oidc_refresh_contract.py"
       - "artifacts/wow-engine/tests/test_v17_nhl_timeline_refresh_client.py"
       - "artifacts/wow-engine/test_v17_capability_build_registry.py"
@@ -85,6 +87,7 @@ jobs:
           test_v17_d1_candidate_registry.py
           test_v17_nhl_candidate_pipeline.py
           test_v17_nhl_model_maintenance.py
+          test_v17_nhl_model_maintenance_identity_receipt.py
           test_v17_nhl_workflow_oidc_refresh_contract.py
           tests/test_v17_nhl_timeline_refresh_client.py
           test_v17_capability_build_registry.py
@@ -214,8 +217,11 @@ jobs:
               "code": payload.get("code"),
               "source_event_n": payload.get("source_event_n"),
               "training_feature_n": payload.get("training_feature_n"),
+              "candidate_id": payload.get("candidate_id"),
               "model_artifact_version": payload.get("model_artifact_version"),
+              "submitted_model_artifact_version": payload.get("submitted_model_artifact_version"),
               "source_review_status": payload.get("source_review_status"),
+              "candidate_identity_receipt": payload.get("candidate_identity_receipt"),
               "can_execute": False,
           }, sort_keys=True))
           PY

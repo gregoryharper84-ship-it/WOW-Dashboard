@@ -76,6 +76,7 @@ class CapabilityProbe:
     scorer_resolvable: bool
     model_artifact_loader: str | None
     notes: str
+    artifact_presence_policy: str = "STATIC_MODULE"
     can_execute: bool = False
 
     def as_dict(self) -> dict[str, Any]:
@@ -87,6 +88,7 @@ class CapabilityProbe:
             "adapter_importable": self.adapter_importable,
             "scorer_resolvable": self.scorer_resolvable,
             "model_artifact_loader": self.model_artifact_loader,
+            "artifact_presence_policy": self.artifact_presence_policy,
             "notes": self.notes,
             "can_execute": False,
         }
@@ -120,20 +122,20 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
             "Champion promotion remains a runtime/database condition."
         ),
     },
-    # NCAAF and NCAAB are registered from the bridge runtime module itself, so
-    # their adapter/scorer coverage is recorded here. Their fitted providers are
-    # named in the notes only: a provider module is not a promoted serving
-    # artifact, and artifact presence must stay fail-closed until a governed
-    # runtime proof resolves one. Both resolvers return lifecycle-CERTIFIED rows
-    # only, so declaring presence would assert an unproven database row.
+    # NCAAF's fitted implementation is declared, but its serving artifact is
+    # resolved only through the governed registry RPC at runtime. A provider
+    # module is not a promoted artifact, so health keeps model_artifact_present
+    # false until that live resolver proves one.
     "NCAAF": {
+        "fitted_module": "ncaaf_fitted_provider",
         "adapter_module": "v17.team_event_bridge_runtime",
         "scorer_symbol": "score_ncaaf_team_event_request",
+        "model_artifact_loader": "ncaaf_fitted_provider:resolve_certified_artifact",
+        "artifact_presence_policy": "RUNTIME_PROBE_REQUIRED",
         "notes": (
-            "ncaaf_fitted_provider and ncaaf_logistic_adapter are present and the registered "
-            "bridge resolves a lifecycle-certified artifact from the governed registry, "
-            "failing closed with MODEL_UNAVAILABLE when none exists. No promoted artifact "
-            "is proven here, so no fitted-module presence is claimed."
+            "ncaaf_fitted_provider and ncaaf_logistic_adapter are present; the registered "
+            "bridge scores only a server-owned snapshot through the governed registry and "
+            "active static calibrator, failing closed when no certified artifact exists."
         ),
     },
     "NCAAB": {
@@ -157,11 +159,14 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
         ),
     },
     "NHL": {
+        "fitted_module": "v17.nhl_fitted_specialist",
         "adapter_module": "v17.multisport_team_event_bridges",
         "scorer_symbol": "score_nhl_team_event_request",
+        "model_artifact_loader": "v17.nhl_fitted_specialist:load_nhl_fitted_candidate",
+        "artifact_presence_policy": "RUNTIME_PROBE_REQUIRED",
         "notes": (
-            "Numerical NHL Elo/goalie/special-teams bridge is importable; fitted candidate "
-            "artifacts exist separately and require replay/promotion before publication."
+            "Fitted NHL specialist resolves a governed research candidate and a certified "
+            "serving artifact separately; candidate availability is not production certification."
         ),
     },
     "SOCCER": {
@@ -221,6 +226,7 @@ def _probe_chain(sport: str, chain: dict[str, Any]) -> CapabilityProbe:
         scorer_resolvable=scorer_resolvable,
         model_artifact_loader=chain.get("model_artifact_loader"),
         notes=str(chain.get("notes") or ""),
+        artifact_presence_policy=str(chain.get("artifact_presence_policy") or "STATIC_MODULE"),
     )
 
 

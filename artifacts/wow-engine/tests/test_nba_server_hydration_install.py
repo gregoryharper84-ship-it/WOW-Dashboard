@@ -21,6 +21,13 @@ from v17.nba_scoreboard_capture_loader import (
 )
 from v17.nba_server_hydration import MAX_CAPTURE_BYTES, replay_scoreboard
 
+@pytest.fixture(autouse=True)
+def _reset_nba_install_state():
+    install_mod.reset_nba_hydration_install_state()
+    yield
+    install_mod.reset_nba_hydration_install_state()
+
+
 NOW = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
 TIP = NOW + timedelta(hours=1)  # 18:00 ET on 12-01
 PACKAGE = {"status": "PASS", "sport": "NBA", "official_event_id": "espn-401999999", "home_team_id": "espn-1",
@@ -151,3 +158,202 @@ def test_production_route_installer_wires_producer_only_with_grant(monkeypatch, 
     request_runtime.install_team_event_request_routes(_fake_app(), auth_dependency=object(),
                                                       db_client_fn=lambda: object(), event_api=api)
     assert callable(getattr(api, "hydrate_nba_features", None)) is granted
+
+
+def test_health_clears_nba_hydration_blocker_only_while_producer_is_authorized(monkeypatch):
+    import v17.team_event_bridge_runtime as bridges
+
+    # Other test modules can install the global all-sport readiness overlay at
+    # import time. This test covers the raw bridge health contract; the overlay
+    # composition has its own coverage in test_v17_all_sport_capability_readiness.
+    if getattr(bridges, "_v17_all_sport_capability_readiness_installed", False):
+        monkeypatch.setattr(
+            bridges,
+            "team_event_bridge_health",
+            bridges._v17_all_sport_capability_readiness_original_health,
+        )
+
+    monkeypatch.setattr(bridges, "TEAM_EVENT_BRIDGES", dict(bridges.TEAM_EVENT_BRIDGES))
+    monkeypatch.setenv("WOW_V17_NBA_TEAM_EVENT_BRIDGE", "1")
+    monkeypatch.delenv(install_mod.AUTHORIZATION_ENV, raising=False)
+    assert bridges._register_nba_bridge_if_available() is True
+
+    blocked = bridges.team_event_bridge_health()["NBA"]
+    assert blocked["status"] == "BLOCKED"
+    assert blocked["request_scoring_path_ready"] is False
+    assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" in blocked["readiness_blockers"]
+    assert blocked["nba_hydration_producer"]["available"] is False
+
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.setattr(install_mod, "hydrate_nba_features", lambda *a, **k: "hydrated")
+    install_mod.install_nba_server_hydration(SimpleNamespace(), db_client_fn=lambda: object())
+
+    live = bridges.team_event_bridge_health()["NBA"]
+    assert live["status"] == "UP"
+    assert live["request_scoring_path_ready"] is True
+    assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" not in live["readiness_blockers"]
+    assert live["nba_hydration_producer"]["available"] is True
+
+    # Revoking the owner grant disables the producer on the next call.
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "false")
+    revoked = bridges.team_event_bridge_health()["NBA"]
+    assert revoked["status"] == "BLOCKED"
+    assert revoked["nba_hydration_producer"]["reason"] == "NBA_SCOREBOARD_CAPTURE_NOT_AUTHORIZED"
+
+
+def test_authorized_producer_scores_actual_eligible_pregame_input_to_typed_hold(monkeypatch):
+    """One real eligible pregame capture reaches a typed hold; no generic fallback."""
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from fastapi import HTTPException
+
+    import v17.basketball_team_event_forward_features as forward_features
+    import v17.nba_current_pregame_scorer as nba_scorer
+    import v17.nba_event_identity as nba_identity
+    import v17.team_event_bridge_runtime as bridges
+    import v17.team_event_request_runtime as runtime
+    from test_nba_capture_observation import ObservationDb
+    from v17.source_capture_attestation import NBA_OBSERVATION_POLICY
+
+    class _LiveObservationDb(ObservationDb):
+        def __init__(self):
+            super().__init__(datetime.now(timezone.utc))
+
+        @property
+        def server_now(self):
+            return datetime.now(timezone.utc)
+
+        @server_now.setter
+        def server_now(self, _value):
+            pass
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    tip = now + timedelta(hours=2)
+    target_date = tip.astimezone(ZoneInfo("America/New_York")).date()
+    body = json.dumps({
+        "events": [{
+            "id": "401999999",
+            "date": tip.isoformat(),
+            "competitions": [{
+                "id": "401999999",
+                "date": tip.isoformat(),
+                "status": {"type": {"state": "pre", "completed": False}},
+                "competitors": [
+                    {"homeAway": "home", "team": {"id": "1"}},
+                    {"homeAway": "away", "team": {"id": "2"}},
+                ],
+            }],
+        }],
+    }).encode()
+    cap = {
+        "body": body,
+        "sha256": sha256(body).hexdigest(),
+        "source_http_date": now.isoformat(),
+        "capture_time": now.isoformat(),
+    }
+
+    schedule_row = {
+        "game_id": "401999999",
+        "game_date": target_date.isoformat(),
+        "home_id": "1",
+        "away_id": "2",
+        "home_display_name": "Home",
+        "away_display_name": "Away",
+    }
+    real_resolve = nba_identity.resolve_nba_current_event_identity
+
+    def fixture_identity(**kwargs):
+        return real_resolve(**kwargs, fetcher=lambda _sport, _season: [dict(schedule_row)])
+
+    history = []
+    for index in range(6):
+        day = target_date - timedelta(days=26 - 2 * index)
+        history.append(SimpleNamespace(
+            source_provider="SPORTSDATAVERSE_ESPN", game_id=f"h{index}", game_date=day,
+            home_team_id="espn-1", away_team_id=f"espn-10{index}",
+            home_score=100 + index, away_score=90, home_win=True,
+        ))
+        history.append(SimpleNamespace(
+            source_provider="SPORTSDATAVERSE_ESPN", game_id=f"a{index}", game_date=day,
+            home_team_id=f"espn-20{index}", away_team_id="espn-2",
+            home_score=95, away_score=98 + index, home_win=False,
+        ))
+
+    real_build = forward_features.hydrate_current_basketball_features
+
+    def build_with_fixture_identity(db_arg, **kwargs):
+        kwargs["nba_identity_resolver"] = fixture_identity
+        return real_build(db_arg, **kwargs)
+
+    monkeypatch.setattr(forward_features, "load_games", lambda _db, _sport: history)
+    monkeypatch.setattr(forward_features, "hydrate_current_basketball_features", build_with_fixture_identity)
+    monkeypatch.setattr(nba_scorer, "resolve_nba_current_event_identity", fixture_identity)
+    monkeypatch.setattr(runtime, "_run_mandatory_scout_research", lambda _req: {"pass_scout_research_barrier": True})
+    monkeypatch.setattr(bridges, "TEAM_EVENT_BRIDGES", dict(bridges.TEAM_EVENT_BRIDGES))
+    monkeypatch.setenv("WOW_V17_NBA_TEAM_EVENT_BRIDGE", "1")
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.delenv("WOW_NBA_PERSONNEL_CAPTURE_AUTHORIZED", raising=False)
+
+    db = _LiveObservationDb()
+    api = SimpleNamespace()
+    installed = install_mod.install_nba_server_hydration(
+        api, db_client_fn=lambda: db, load_capture=lambda _package: cap,
+    )
+    assert installed["installed"] is True
+    assert bridges._register_nba_bridge_if_available() is True
+
+    req = runtime.TeamEventRequest(
+        requester_host_identity="WOW_BETTING_ENGINE",
+        research_run_id="nba-eligible-pregame-1",
+        requested_slate_date=target_date.isoformat(),
+        requested_timezone="America/New_York",
+        candidate_family="OUTRIGHT_WINNER",
+        decision_intent="BEST_SIDE",
+        event_key="NBA:401999999",
+        sport="NBA",
+        league="NBA",
+        official_event_id="espn-401999999",
+        home_team="espn-1",
+        away_team="espn-2",
+        event_start_time_utc=tip.isoformat(),
+        settlement_basis="FULL_GAME_INCLUDING_OVERTIME",
+        source_snapshot_id="snapshot-eligible-pregame",
+    )
+
+    hydrated = api.hydrate_nba_features(req)
+    assert hydrated is not None
+    package = hydrated["feature_package"]
+    audit = package["feature_audit"]
+    assert audit["source_replay_status"] == "RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS"
+    assert audit["timestamp_attestation"] == "VERIFIED"
+    assert audit["as_of"] < tip.isoformat()
+    assert package["source_snapshot_id"] == "sha256:" + cap["sha256"]
+    assert hydrated["lineup_evidence"]["injury_report"]["status"] == "UNAVAILABLE"
+    assert hydrated["lineup_evidence"]["expected_starters_rotation"] == "UNAVAILABLE"
+    assert package["can_execute"] is False
+
+    event_api = SimpleNamespace(hydrate_nba_features=api.hydrate_nba_features, client=db)
+    with pytest.raises(HTTPException) as caught:
+        bridges.score_registered_team_event_request(req, event_api=event_api)
+
+    assert caught.value.status_code == 422
+    detail = caught.value.detail
+    assert detail["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert detail["blockers"] == ["NBA_INJURY_REPORT_NOT_CURRENT"]
+    assert detail["model_invoked"] is False
+    assert detail["can_execute"] is False
+    assert detail["probability_publishable"] is False
+    # One row from the direct producer check and one from the scored request.
+    assert len(db.observations) == 2
+    assert all(row["source_raw_sha256"] == cap["sha256"] for row in db.observations)
+    assert all(row["attestation_policy"] == NBA_OBSERVATION_POLICY for row in db.observations)
+
+
+def test_recorded_install_failure_keeps_nba_health_blocked(monkeypatch):
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    status = install_mod.record_nba_hydration_install_failure(RuntimeError("boom"))
+    assert status["available"] is False
+    assert status["reason"] == "NBA_HYDRATION_INSTALL_FAILED"
+    assert status["last_error_type"] == "RuntimeError"
+    assert status["can_execute"] is False

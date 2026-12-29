@@ -370,12 +370,48 @@ def materialize_complete_training_features(db: Any) -> dict[str, Any]:
                     "blockers": list(exc.blockers)[:20],
                 })
             continue
-        db.table("wow_ncaaf_training_features").insert(feature).execute()
+        inserted = db.table("wow_ncaaf_training_features").insert(feature).execute()
+        written = list(getattr(inserted, "data", None) or [])
+        if written == [] and getattr(inserted, "data", None) is not None:
+            # PostgREST may return an empty representation on success when
+            # return=minimal. Confirm the row landed before counting it.
+            confirm = (
+                db.table("wow_ncaaf_training_features")
+                .select("training_game_id,feature_schema_version,feature_as_of")
+                .eq("training_game_id", game_id)
+                .eq("feature_schema_version", FEATURE_SCHEMA_VERSION)
+                .limit(1)
+                .execute()
+            )
+            written = list(getattr(confirm, "data", None) or [])
+            if not written:
+                blocked += 1
+                blocker_counts["NCAAF_FEATURE_PERSIST_UNCONFIRMED"] = (
+                    blocker_counts.get("NCAAF_FEATURE_PERSIST_UNCONFIRMED", 0) + 1
+                )
+                if len(blocker_samples) < 20:
+                    blocker_samples.append({
+                        "official_event_id": game.get("official_event_id"),
+                        "code": "NCAAF_FEATURE_PERSIST_UNCONFIRMED",
+                        "blockers": ["INSERT_READBACK_EMPTY"],
+                    })
+                continue
         persisted += 1
 
     complete_rows = len(existing_ids) + persisted
+    # Empty dedicated pregame evidence cannot be filled from settled scores,
+    # result-form priors, or market fields. Keep V1 persistence fail-closed
+    # and name the missing contract so an empty feature table is diagnosable.
+    empty_evidence = bool(games) and not evidence
+    if empty_evidence:
+        blocker_counts["NCAAF_PREGAME_EVIDENCE_EMPTY"] = blocker_counts.get(
+            "NCAAF_PREGAME_EVIDENCE_EMPTY", 0
+        ) + len(games)
+    status = "COMPLETE" if blocked == 0 and not empty_evidence else (
+        "PARTIAL" if complete_rows else "BLOCKED"
+    )
     return {
-        "status": "COMPLETE" if blocked == 0 else ("PARTIAL" if complete_rows else "BLOCKED"),
+        "status": status,
         "games_seen": len(games),
         "evidence_rows_seen": len(evidence),
         "features_persisted": persisted,
@@ -386,6 +422,7 @@ def materialize_complete_training_features(db: Any) -> dict[str, Any]:
         "blocker_samples": blocker_samples,
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "compiler_version": COMPILER_VERSION,
+        "empty_evidence_blocker": "NCAAF_PREGAME_EVIDENCE_EMPTY" if empty_evidence else None,
         "market_features_used": False,
         "probability_publishable": False,
         "can_execute": False,

@@ -52,10 +52,10 @@ def _cache_get(namespace: str, key: Hashable) -> Any | None:
         return deepcopy(value)
 
 
-def _cache_put(namespace: str, key: Hashable, value: Any) -> None:
+def _cache_put(namespace: str, key: Hashable, value: Any, *, ttl_seconds: float | None = None) -> None:
     cache_key = (namespace, key)
     with _CACHE_LOCK:
-        _CACHE[cache_key] = (monotonic() + _ttl_seconds(), deepcopy(value))
+        _CACHE[cache_key] = (monotonic() + (_ttl_seconds() if ttl_seconds is None else ttl_seconds), deepcopy(value))
 
 
 def _key_lock(namespace: str, key: Hashable) -> Lock:

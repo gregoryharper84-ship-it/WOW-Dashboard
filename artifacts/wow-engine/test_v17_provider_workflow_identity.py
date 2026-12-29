@@ -40,7 +40,11 @@ class ProviderWorkflowIdentityTests(unittest.TestCase):
             gh.chmod(0o755)
             python = bin_dir / "python"
             classification = json.dumps({"code":code, "failover_eligible":eligible})
-            python.write_text("#!/bin/sh\nprintf '%s\\n' '" + classification + "'\n")
+            python.write_text(
+                "#!/bin/sh\n"
+                "case \"$*\" in *engineering_provider_routing.py*) exec /usr/bin/python3 \"$@\" ;; esac\n"
+                "printf '%s\\n' '" + classification + "'\n"
+            )
             python.chmod(0o755)
             output = root / "outputs"
             output.touch()
@@ -491,8 +495,22 @@ class ProviderControlPlaneHandoffTests(unittest.TestCase):
             "parent_run_id": "901",
             "target_incident": "2034",
             "lease_group": "P0_LLP_RESTORE",
+            "repair_pr": "",
+            "repair_head_sha": "",
             "cursor_status": "CURSOR_NOT_CONFIGURED",
             "independent_fallback_allowed": True,
+            "secondary_decision": "HELD:PROVIDER_FAILURE_POLICY",
+            "secondary_evidence": {
+                "run_id": 50420568744,
+                "run_attempt": 1,
+                "head_sha": "a" * 40,
+                "auth_step": "success",
+                "lead_step": "success",
+                "code": "ANTHROPIC_API_RATE_LIMITED",
+                "provider_signal": "ANTHROPIC_API_RATE_LIMITED",
+                "disposition": None,
+                "evidence": "PROVIDER_FAILURE_POLICY=CIRCUIT_BREAKER",
+            },
             "can_execute": False,
             "terminal_authority": "V17_TERMINAL_REDUCER",
         }
@@ -527,6 +545,8 @@ class ProviderControlPlaneHandoffTests(unittest.TestCase):
             "PARENT_RUN_ID": "901",
             "TARGET_INCIDENT": "2034",
             "LEASE_GROUP": "P0_LLP_RESTORE",
+            "REPAIR_PR": "",
+            "REPAIR_HEAD_SHA": "",
             "ROUTE_OUTCOME": "success",
             "REMOTE_FENCE_OUTCOME": "success",
             "SURVIVAL_OUTCOME": "success",
@@ -599,6 +619,55 @@ class ProviderControlPlaneHandoffTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             route = self.route_receipt()
             route["reason"] = "OTHER"
+            result = self.validate(directory, route=route)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PROVIDER_ROUTE_RECEIPT_INVALID", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            route = self.route_receipt()
+            route["repair_pr"] = "3300"
+            route["repair_head_sha"] = "a" * 40
+            result = self.validate(
+                directory, route=route, REPAIR_PR="3300", REPAIR_HEAD_SHA="a" * 40,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PROVIDER_ROUTE_RECEIPT_INVALID", result.stdout)
+
+        # A repair target is valid only for a DISPATCH to a worker that enforces
+        # the exact-head failed-check evidence gate.
+        with tempfile.TemporaryDirectory() as directory:
+            reason = "MANUAL_ENGINEERING_DISPATCH"
+            route = self.route_receipt()
+            route.update(
+                action="DISPATCH", provider="openai", reason=reason,
+                repair_pr="3300", repair_head_sha="a" * 40,
+            )
+            result = self.validate(
+                directory, route=route, ACTION="DISPATCH", PROVIDER="openai",
+                REASON=reason, REPAIR_PR="3300", REPAIR_HEAD_SHA="a" * 40,
+                OPENAI_DISPATCH_OUTCOME="success", missing_survival=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        for provider in ("gemini", "cursor"):
+            with tempfile.TemporaryDirectory() as directory:
+                reason = "GEMINI_OPERATOR_CANARY" if provider == "gemini" else "OWNER_CURSOR_PR_HANDOFF"
+                route = self.route_receipt()
+                route.update(
+                    action="DISPATCH", provider=provider, reason=reason,
+                    repair_pr="3300", repair_head_sha="a" * 40,
+                )
+                result = self.validate(
+                    directory, route=route, ACTION="DISPATCH", PROVIDER=provider,
+                    REASON=reason, REPAIR_PR="3300", REPAIR_HEAD_SHA="a" * 40,
+                    GEMINI_DISPATCH_OUTCOME="success", missing_survival=True,
+                )
+                self.assertNotEqual(result.returncode, 0, provider)
+                self.assertIn("PROVIDER_ROUTE_RECEIPT_INVALID", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            route = self.route_receipt()
+            route["repair_pr"] = "3300"
             result = self.validate(directory, route=route)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("PROVIDER_ROUTE_RECEIPT_INVALID", result.stdout)

@@ -85,6 +85,34 @@ def _summary(history: list[dict[str, Any]], event_start: datetime):
     }, [str(row["event_id"]) for row in prior])
 
 
+def assert_prior_event_membership(
+    *,
+    event_id: str,
+    event_start: datetime,
+    prior_event_ids: list[str],
+    history: list[dict[str, Any]],
+) -> None:
+    """Fail closed unless every listed prior event is a strictly earlier settled game."""
+    if event_id in prior_event_ids:
+        raise NCAAFResultFormUnavailable(
+            "NCAAF_RESULT_FORM_PRIOR_EVENT_MEMBERSHIP_INVALID",
+            f"{event_id}:TARGET_IN_PRIOR_LIST",
+        )
+    by_id = {str(row.get("event_id") or ""): row for row in history}
+    for prior_id in prior_event_ids:
+        prior = by_id.get(str(prior_id))
+        if prior is None:
+            raise NCAAFResultFormUnavailable(
+                "NCAAF_RESULT_FORM_PRIOR_EVENT_MEMBERSHIP_INVALID",
+                f"{event_id}:PRIOR_EVENT_MISSING:{prior_id}",
+            )
+        if prior["event_start"] >= event_start:
+            raise NCAAFResultFormUnavailable(
+                "NCAAF_RESULT_FORM_PRIOR_EVENT_MEMBERSHIP_INVALID",
+                f"{event_id}:PRIOR_EVENT_NOT_CHRONOLOGICAL:{prior_id}",
+            )
+
+
 def build_training_rows(games: list[dict[str, Any]]) -> tuple[list[BinaryTrainingRow], list[dict[str, Any]]]:
     # The binary lifecycle imports scikit-learn. Defer it until this maintenance
     # function is actually invoked so production route construction stays light.
@@ -104,6 +132,12 @@ def build_training_rows(games: list[dict[str, Any]]) -> tuple[list[BinaryTrainin
         if hs and aws:
             h, home_ids = hs
             a, away_ids = aws
+            assert_prior_event_membership(
+                event_id=event_id, event_start=start, prior_event_ids=home_ids, history=history[home],
+            )
+            assert_prior_event_membership(
+                event_id=event_id, event_start=start, prior_event_ids=away_ids, history=history[away],
+            )
             features = {
                 "home_win_rate_prior": h["win_rate"], "away_win_rate_prior": a["win_rate"],
                 "home_point_diff_prior": h["point_diff"], "away_point_diff_prior": a["point_diff"],
@@ -196,4 +230,5 @@ def train_and_persist(client: Any, *, training_code_sha: str) -> dict[str, Any]:
 
 
 __all__ = ["CAN_EXECUTE", "FEATURE_NAMES", "FEATURE_SCHEMA_VERSION", "MODEL_FAMILY",
-           "NCAAFResultFormUnavailable", "SOURCE_POLICY_ID", "build_training_rows", "train_and_persist"]
+           "NCAAFResultFormUnavailable", "SOURCE_POLICY_ID", "assert_prior_event_membership",
+           "build_training_rows", "train_and_persist"]

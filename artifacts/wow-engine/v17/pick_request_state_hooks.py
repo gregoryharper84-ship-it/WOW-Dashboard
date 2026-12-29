@@ -9,16 +9,39 @@ They never alter probabilities, calibration, terminal reduction, or execution.
 """
 from __future__ import annotations
 
-from typing import Any
+import threading
+from typing import Any, Callable
 
 import pick_request_runtime_core as pick_runtime
 from v17.pick_request_state_runtime import (
+    current_context,
     record_inputs_ready,
     record_model_outcome,
     record_terminal_outcome,
 )
 
 _INSTALLED = False
+_LOCK_GUARD = threading.Lock()
+
+
+def _get_persist_lock(ctx: Any) -> Any:
+    lock = getattr(ctx, "persist_lock", None)
+    if lock is None:
+        with _LOCK_GUARD:
+            lock = getattr(ctx, "persist_lock", None)
+            if lock is None:
+                lock = threading.RLock()
+                ctx.persist_lock = lock
+    return lock
+
+
+def _persist(operation: Callable[..., Any], *args: Any) -> Any:
+    """Serialize persistence for one run context without blocking other runs."""
+    ctx = current_context()
+    if ctx is None:
+        return operation(*args)
+    with _get_persist_lock(ctx):
+        return operation(*args)
 
 
 def install_pick_request_state_hooks() -> None:
@@ -32,17 +55,17 @@ def install_pick_request_state_hooks() -> None:
 
     def validate_with_state(row: Any, canonical_stat: str) -> dict[str, Any]:
         normalized = original_validate(row, canonical_stat)
-        record_inputs_ready(row, normalized)
+        _persist(record_inputs_ready, row, normalized)
         return normalized
 
     def terminal_with_state(*args: Any, **kwargs: Any) -> dict[str, Any]:
         outcome = original_terminal(*args, **kwargs)
-        record_terminal_outcome(outcome)
+        _persist(record_terminal_outcome, outcome)
         return outcome
 
     def completed_with_state(*args: Any, **kwargs: Any) -> dict[str, Any]:
         outcome = original_completed(*args, **kwargs)
-        record_model_outcome(outcome)
+        _persist(record_model_outcome, outcome)
         return outcome
 
     validate_with_state._v17_pick_state_hook = True  # type: ignore[attr-defined]

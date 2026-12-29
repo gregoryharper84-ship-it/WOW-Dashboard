@@ -462,9 +462,9 @@ components:
         official_result: {type: [string, 'null']}
         settlement_source: {type: string}
         settlement_evidence_ref: {type: [string, 'null']}
-        position_reference: {type: [string, 'null']}
-        position_structure: {type: [string, 'null']}
-        underlying_market_count: {type: [integer, 'null'], minimum: 1}
+        position_reference: {type: string}
+        position_structure: {type: string}
+        underlying_market_count: {type: integer, minimum: 1}
         entry_cost: {type: [number, 'null'], minimum: 0}
         payout: {type: [number, 'null'], minimum: 0}
         profit_loss: {type: [number, 'null']}

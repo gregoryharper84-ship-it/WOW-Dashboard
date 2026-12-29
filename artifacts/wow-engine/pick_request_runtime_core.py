@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import uuid
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -42,10 +43,9 @@ from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
 from prop_auto_hydration import PITCHER_STRIKEOUT_MIN_REQUIRED_STARTS, PropAutoHydrationError
 from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provisional_participation
 from v17.nba_prop_auto_hydration import (
-    NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
     NBAPropHydrationError,
     NBAPregameSourceTrace,
-    require_nba_pregame_snapshot_rights,
+    validate_nba_pregame_snapshot_trace,
 )
 from qualification_policy_v2 import classify_prop_probability
 from prop_terminal_reducer_v2 import EVENT_BLOCKERS, TRUE_MODEL_REJECTION_LABELS, reduce_prop_terminal
@@ -66,6 +66,7 @@ from v17.provisional_availability_recheck import (
     resolve_provisional_recheck,
 )
 from v17.portfolio_exposure_gate import evaluate_portfolio_qualification
+from v17.reused_snapshot_binding import original_fingerprint_for_reuse, stored_snapshot_for_reuse
 from v17.slip_portfolio_optimizer import optimize_portfolio, thesis_identity
 
 # Exact-route registry codes that mean the lookup itself failed (infrastructure),
@@ -186,6 +187,25 @@ class RawPropEvidence(BaseModel):
     opponent_context: Optional[dict[str, Any]] = None
 
 
+class KalshiContractIdentity(BaseModel):
+    """Immutable source observation for one exact Kalshi player-stat contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ticker: str
+    series_ticker: str
+    event_ticker: str
+    source_captured_at: str
+    rules_primary: Optional[str] = None
+    rules_secondary: Optional[str] = None
+    market_type: Optional[str] = None
+    yes_sub_title: Optional[str] = None
+    no_sub_title: Optional[str] = None
+    combo_market: bool = False
+    underlying_count: Optional[int] = None
+    can_execute: bool = False
+
+
 class PickRequestRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -207,6 +227,7 @@ class PickRequestRow(BaseModel):
     money_lane_status: str = "PAYOUT_UNRESOLVED"
     market_side_a: Optional[dict[str, Any]] = None
     market_side_b: Optional[dict[str, Any]] = None
+    kalshi_contract_identity: Optional[KalshiContractIdentity] = None
 
 
 class PickRequestBatch(BaseModel):
@@ -215,6 +236,93 @@ class PickRequestBatch(BaseModel):
     request_id: Optional[str] = None
     response_mode: Literal["FULL", "COMPACT"] = "FULL"
     rows: list[PickRequestRow] = Field(min_length=1, max_length=50)
+
+
+def _kalshi_contract_snapshot(row: PickRequestRow) -> Optional[dict[str, Any]]:
+    """Validate and fingerprint the exact contract observation before scoring."""
+    provider = " ".join(
+        str(row.platform or "").strip().upper().replace("-", " ").split()
+    )
+    identity = row.kalshi_contract_identity
+    if provider != "KALSHI":
+        if identity is not None:
+            raise ValueError("KALSHI_CONTRACT_PROVIDER_MISMATCH")
+        return None
+    if identity is None:
+        raise ValueError("KALSHI_CONTRACT_IDENTITY_REQUIRED")
+
+    ticker = str(identity.ticker or "").strip().upper()
+    series = str(identity.series_ticker or "").strip().upper()
+    event = str(identity.event_ticker or "").strip().upper()
+    ticker_pattern = re.compile(r"^[A-Z0-9]+(?:-[A-Z0-9]+)*$")
+    if not all(ticker_pattern.fullmatch(value) for value in (ticker, series, event)):
+        raise ValueError("KALSHI_CONTRACT_TICKER_INVALID")
+    if not event.startswith(series + "-") or not ticker.startswith(event + "-"):
+        raise ValueError("KALSHI_CONTRACT_IDENTITY_MISMATCH")
+    if identity.combo_market or (
+        identity.underlying_count is not None and identity.underlying_count > 1
+    ):
+        raise ValueError("KALSHI_COMBO_CONTRACT_NOT_SUPPORTED")
+    if identity.underlying_count is not None and identity.underlying_count < 1:
+        raise ValueError("KALSHI_UNDERLYING_COUNT_INVALID")
+
+    rules_primary = str(identity.rules_primary or "").strip()
+    rules_secondary = str(identity.rules_secondary or "").strip()
+    if not rules_primary and not rules_secondary:
+        raise ValueError("KALSHI_CONTRACT_RULES_MISSING")
+
+    captured = _parse_aware(identity.source_captured_at, "kalshi_source_captured_at")
+    if captured > datetime.now(timezone.utc):
+        raise ValueError("KALSHI_CONTRACT_CAPTURE_IN_FUTURE")
+    event_start = _parse_aware(row.event_start_time, "event_start_time")
+    if captured >= event_start:
+        raise ValueError("KALSHI_CONTRACT_CAPTURE_NOT_PREGAME")
+
+    observed = {
+        "ticker": ticker,
+        "series_ticker": series,
+        "event_ticker": event,
+        "source_captured_at": captured.isoformat(),
+        "rules_primary": rules_primary or None,
+        "rules_secondary": rules_secondary or None,
+        "market_type": str(identity.market_type or "").strip() or None,
+        "yes_sub_title": str(identity.yes_sub_title or "").strip() or None,
+        "no_sub_title": str(identity.no_sub_title or "").strip() or None,
+        "combo_market": False,
+        "underlying_count": identity.underlying_count,
+        "can_execute": False,
+    }
+    canonical = json.dumps(
+        observed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    observed["source_hash"] = sha256(canonical.encode("utf-8")).hexdigest()
+    return observed
+
+
+def _market_quotes_for_scoring(row: PickRequestRow) -> dict[str, Any]:
+    """Keep Kalshi contract prices out of the independent fitted probability path.
+
+    Kalshi YES/NO bids and asks are binary-contract economics, not matching
+    sportsbook MORE/LESS market priors. They must be joined only after a
+    governed WOW V17 probability receipt exists.
+    """
+    provider_candidates = [row.platform]
+    for quote in (row.market_side_a, row.market_side_b):
+        if isinstance(quote, dict):
+            provider_candidates.append(quote.get("provider"))
+    normalized_providers = {
+        " ".join(str(value or "").strip().upper().replace("-", " ").split())
+        for value in provider_candidates
+    }
+    if "KALSHI" in normalized_providers:
+        return {}
+
+    quotes: dict[str, Any] = {}
+    if row.market_side_a is not None:
+        quotes["market_side_a"] = row.market_side_a
+    if row.market_side_b is not None:
+        quotes["market_side_b"] = row.market_side_b
+    return quotes
 
 
 def _parse_aware(value: str, field: str) -> datetime:
@@ -417,6 +525,7 @@ def _snapshot_payload(
         raise ValueError("EVIDENCE_MISSING_AFTER_ACQUISITION")
 
     snapshot_blockers = list(dict.fromkeys([*(blockers or []), *_premodel_availability_blockers(normalized)]))
+    kalshi_contract_snapshot = _kalshi_contract_snapshot(row)
 
     fingerprint_input = {
         "event_id": normalized["event_id"],
@@ -445,6 +554,8 @@ def _snapshot_payload(
     # before this field existed.
     if row.evidence.opponent_context is not None:
         fingerprint_input["opponent_context"] = row.evidence.opponent_context
+    if kalshi_contract_snapshot is not None:
+        fingerprint_input["kalshi_contract_identity"] = kalshi_contract_snapshot
     canonical = json.dumps(
         fingerprint_input,
         sort_keys=True,
@@ -477,6 +588,8 @@ def _snapshot_payload(
     # Same opt-in guard as fingerprint_input above -- see comment there.
     if row.evidence.opponent_context is not None:
         persisted["opponent_context"] = row.evidence.opponent_context
+    if kalshi_contract_snapshot is not None:
+        persisted["kalshi_contract_identity"] = kalshi_contract_snapshot
     return snapshot_id, fingerprint, persisted
 
 
@@ -531,12 +644,17 @@ def _terminal(
 
 
 def _auto_hydration_hold(code: str) -> bool:
-    return code in {
-        "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
-        "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
-        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
-        "MLB_STARTER_STATUS_UNRESOLVED",
-    }
+    # Sport-scoped NBA source/identity/phase failures are data holds, not model
+    # rejections. This includes provider 403/transport failures after the
+    # non-required permit-registry gate has been removed.
+    return (
+        code in {
+            "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
+            "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
+            "MLB_STARTER_STATUS_UNRESOLVED",
+        }
+        or code.startswith("NBA_")
+    )
 
 
 def _completed_scored_outcome(
@@ -544,7 +662,7 @@ def _completed_scored_outcome(
     row_key: str,
     scored: dict[str, Any],
     snapshot_id: str,
-    fingerprint: str,
+    fingerprint: Optional[str],
     acquisition: dict[str, Any],
     premodel_blockers: Iterable[str] = (),
 ) -> dict[str, Any]:
@@ -1419,7 +1537,7 @@ def install_pick_request_routes(
             )
             if nba_sources is not None:
                 try:
-                    require_nba_pregame_snapshot_rights(nba_sources)
+                    validate_nba_pregame_snapshot_trace(nba_sources)
                 except NBAPropHydrationError as exc:
                     acquisition["status"] = "FAILED_SOURCE_RIGHTS"
                     outcomes.append(
@@ -1431,10 +1549,30 @@ def install_pick_request_routes(
                     )
                     continue
             try:
-                market_api.prod.get_client().table("wow_prop_evidence_snapshots").upsert(
-                    snapshot,
-                    on_conflict="source_snapshot_id",
-                ).execute()
+                snapshot_db = market_api.prod.get_client()
+                stored = stored_snapshot_for_reuse(
+                    snapshot_db,
+                    rate_provenance=row.evidence.rate_provenance,
+                    snapshot=snapshot,
+                )
+                if stored is not None:
+                    # Already frozen: a second ID at the same capture instant
+                    # would make the latest snapshot ambiguous.
+                    snapshot_id = str(stored["source_snapshot_id"])
+                    snapshot["source_snapshot_id"] = snapshot_id
+                    acquisition["snapshot_reuse"] = "STORED_SNAPSHOT"
+                    # The newly computed marker hash names a different ID.
+                    # Only a durable, UUID-bound original can describe reuse.
+                    fingerprint = original_fingerprint_for_reuse(snapshot_db, snapshot_id=snapshot_id)
+                    acquisition["snapshot_fingerprint_status"] = (
+                        "ORIGINAL_FINGERPRINT_VERIFIED" if fingerprint is not None
+                        else "ORIGINAL_FINGERPRINT_UNVERIFIED"
+                    )
+                else:
+                    snapshot_db.table("wow_prop_evidence_snapshots").upsert(
+                        snapshot,
+                        on_conflict="source_snapshot_id",
+                    ).execute()
             except Exception as exc:
                 acquisition["status"] = "FAILED_PERSISTENCE"
                 outcomes.append(
@@ -1516,10 +1654,7 @@ def install_pick_request_routes(
                 # Platform identifies which reviewed server rule to hydrate;
                 # it never supplies settlement semantics itself.
                 request_payload["settlement_provider"] = row.platform
-            if row.market_side_a is not None:
-                request_payload["market_side_a"] = row.market_side_a
-            if row.market_side_b is not None:
-                request_payload["market_side_b"] = row.market_side_b
+            request_payload.update(_market_quotes_for_scoring(row))
 
             try:
                 score_req = market_api.ScorePropRequest(**request_payload)

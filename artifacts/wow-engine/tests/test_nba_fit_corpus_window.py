@@ -21,6 +21,7 @@ import basketball_specialist_pipeline as pipeline
 from basketball_specialist_pipeline import load_games
 from basketball_team_event_specialist import TrainingGame
 from nba_fit_corpus_window import (
+    NBA_SEASON_RESET_LAST3_SEASONS,
     NBA_STD_LAST3_SEASONS,
     NbaFitCorpusError,
     apply_fit_corpus_regime,
@@ -249,7 +250,7 @@ def test_load_games_wnba_default_is_unchanged_and_rejects_nba_regime():
 
 # ---- fit_and_persist wiring ---------------------------------------------------
 
-def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
+def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False, regime=None):
     writes, upserts, load_calls = {}, [], []
     decision_kwargs = []
 
@@ -348,14 +349,16 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
 
     if clear_fit_regimes:
         monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {})
+    if regime is not None:
+        monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {"NBA": regime})
 
     monkeypatch.setattr(pipeline, "load_games", fake_load)
-    monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_a: [object()])
+    monkeypatch.setattr(pipeline, "build_fit_features", lambda *_a: [object()])
     monkeypatch.setattr(pipeline, "train_specialist", fake_train)
     monkeypatch.setattr(
         pipeline,
         "_training_dataset_identity",
-        lambda sport_name, games, features, *, provenance_complete: {
+        lambda sport_name, games, features, *, provenance_complete, fit_regime: {
             "training_dataset_hash": "7" * 64 if provenance_complete else None,
             "training_dataset_hash_scope": pipeline.TRAINING_DATASET_HASH_SCOPE,
             "training_event_ids_sha256": "6" * 64,
@@ -367,7 +370,7 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     monkeypatch.setattr(
         pipeline,
         "_training_code_identity",
-        lambda: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
+        lambda _regime: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
     )
     monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout", lambda *_a: ([object()], [object()]))
     monkeypatch.setattr(pipeline, "_walk_forward_raw",
@@ -383,19 +386,24 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     return result, writes, upserts, load_calls, trained_versions, decision_kwargs
 
 
-def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch):
-    result, writes, upserts, load_calls, trained, decision_kwargs = _run_fit(monkeypatch, "NBA")
+@pytest.mark.parametrize("override, regime_used, design", [
+    (None, NBA_SEASON_RESET_LAST3_SEASONS, {"feature_design": "SEASON_RESET_FORM"}),  # the daily default
+    (NBA_STD_LAST3_SEASONS, NBA_STD_LAST3_SEASONS, {}),
+])
+def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch, override, regime_used, design):
+    tag = regime_used.tag
+    result, writes, upserts, load_calls, trained, decision_kwargs = _run_fit(monkeypatch, "NBA", regime=override)
     assert len(load_calls) == 1
-    assert load_calls[0][1:] == ("NBA", NBA_STD_LAST3_SEASONS)
+    assert load_calls[0][1:] == ("NBA", regime_used)
     model = writes["wow_basketball_team_event_model_artifacts"]
     calibrator = writes["wow_basketball_team_event_calibrators"]
-    assert re.fullmatch(r"NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_\d{8}T\d{6}Z", model["model_artifact_version"])
+    assert re.fullmatch(rf"NBA_TEAM_EVENT_LOGISTIC_V1_{tag}_\d{{8}}T\d{{6}}Z", model["model_artifact_version"])
     assert trained == [model["model_artifact_version"]]
-    assert re.fullmatch(r"NBA_TEAM_EVENT_PLATT_V1_W3STD_2024_2026_\d{8}T\d{6}Z", calibrator["calibrator_version"])
+    assert re.fullmatch(rf"NBA_TEAM_EVENT_PLATT_V1_{tag}_\d{{8}}T\d{{6}}Z", calibrator["calibrator_version"])
     assert calibrator["model_artifact_version"] == model["model_artifact_version"]
     regime = result["fit_corpus_regime"]
     assert regime == {
-        "tag": "W3STD_2024_2026", "seasons": [2024, 2025, 2026], "max_games_per_season": 1230,
+        "tag": tag, **design, "seasons": [2024, 2025, 2026], "max_games_per_season": 1230,
         "nonstandings_manifest": "data/nba_nonstandings_event_ids_2024_2026.json",
         "nonstandings_manifest_sha256": NBA_STD_LAST3_SEASONS.manifest_sha256,
         "forward_features_regime_matched": False,
@@ -411,6 +419,44 @@ def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch):
     assert model["active"] is False and model["promoted"] is False
     assert calibrator["active"] is False and calibrator["promoted"] is False
     assert result["promotion_attempted"] is False and result["can_execute"] is False
+
+    payload = model["artifact_payload"]
+    notes = payload["certification_notes"]
+    assert notes["model_artifact_version"] == model["model_artifact_version"]
+    assert notes["calibration_training_cutoff"] == "2026-01-01"
+    assert notes["calibration_training_rows"] == 1
+    assert notes["calibration_holdout_overlap_rows"] == 0
+    assert notes["fit_corpus_regime"] == regime
+    assert notes["promotion_attempted"] is False and notes["can_execute"] is False
+    assert notes["untouched_holdout_evidence"] == {
+        "holdout_rows": 80,
+        "model_artifact_version": model["model_artifact_version"],
+    }
+
+
+def test_nba_fixed_regime_artifact_payload_evidence_is_replay_resolvable(monkeypatch):
+    from v17.nba_team_event_certification_replay import _resolve_candidate_replay_evidence
+
+    _result, writes, *_ = _run_fit(monkeypatch, "NBA")
+    model = writes["wow_basketball_team_event_model_artifacts"]
+    payload = model["artifact_payload"]
+    notes, bound = _resolve_candidate_replay_evidence(
+        candidate_scoped=True,
+        binding={},
+        certification_row=None,
+        artifact_row={
+            "artifact_payload": payload,
+            "model_artifact_version": model["model_artifact_version"],
+        },
+    )
+    assert bound is True
+    assert notes["model_artifact_version"] == model["model_artifact_version"]
+    assert notes["calibration_training_cutoff"] == "2026-01-01"
+    assert notes["calibration_training_rows"] == 1
+    assert notes["calibration_holdout_overlap_rows"] == 0
+    assert notes["untouched_holdout_evidence"]["holdout_rows"] == 80
+    assert notes["untouched_holdout_evidence"]["model_artifact_version"] == model["model_artifact_version"]
+
 
 
 def test_nba_fixed_regime_fit_returns_known_frozen_pointer_only(monkeypatch):
@@ -449,6 +495,9 @@ def test_nba_no_regime_path_still_upserts_shared_certification_pointer(monkeypat
     assert decision_kwargs[0]["provenance_complete"] is True
     assert result["provenance_complete"] is True
     assert result["can_execute"] is False
+    payload = writes["wow_basketball_team_event_model_artifacts"]["artifact_payload"]
+    assert "certification_notes" not in payload
+    assert "untouched_holdout_evidence" not in payload
 
 
 def test_wnba_fit_path_is_unchanged(monkeypatch):
@@ -463,6 +512,9 @@ def test_wnba_fit_path_is_unchanged(monkeypatch):
     assert decision_kwargs[0]["provenance_complete"] is True
     assert result["provenance_complete"] is True
     assert result["can_execute"] is False
+    payload = writes["wow_basketball_team_event_model_artifacts"]["artifact_payload"]
+    assert "certification_notes" not in payload
+    assert "untouched_holdout_evidence" not in payload
 
 
 def test_forward_feature_and_replay_callers_keep_the_default_loader():

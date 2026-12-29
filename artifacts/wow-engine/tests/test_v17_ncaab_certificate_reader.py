@@ -11,6 +11,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 import test_v17_forward_capture_serving as base
 from v17 import daily_snapshot_runtime as daily
@@ -257,8 +258,11 @@ def test_the_governed_scoring_contract_must_pass_too(monkeypatch):
 
 def test_ncaaf_does_not_read_this_certificate():
     db = _DB(base._tables("NCAAF"), _certificate())
-    row = bridges.score_ncaaf_team_event_request(base._req("NCAAF"), event_api=base._api(db))
-    assert row["code"] == "MODEL_RESEARCH_ONLY_HOLD" and "certificate_status" not in row
+    with pytest.raises(HTTPException) as caught:
+        bridges.score_ncaaf_team_event_request(base._req("NCAAF"), event_api=base._api(db))
+    assert caught.value.detail["code"] == "MODEL_UNAVAILABLE"
+    assert "NCAAF_PROVIDER_IDENTITY_MISMATCH" in caught.value.detail["blockers"]
+    assert "certificate_status" not in caught.value.detail
     assert "wow_v17_active_team_event_certification" not in [name for name, _ in db.calls]
 
 

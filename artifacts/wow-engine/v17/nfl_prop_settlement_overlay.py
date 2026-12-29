@@ -579,7 +579,7 @@ def run_exact_route_settlement(
                 and key in nba_supported
                 and not nba_overlay.nba_final_boxscore_outcome_allowed(snapshot, outcome)
             ):
-                result = nba_overlay.nba_final_boxscore_rights_hold()
+                result = nba_overlay.nba_final_boxscore_source_hold()
             else:
                 settlement._persist_outcome(db, outcome)
         results.append({

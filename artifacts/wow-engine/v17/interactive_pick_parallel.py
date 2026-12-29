@@ -9,11 +9,15 @@ layer before compacting the response.
 
 The wrapper never retries a completed row, never changes a sporting probability,
 and never authorizes execution. FULL/debug requests keep the historical serial
-path. ``can_execute=false`` is asserted at every merge boundary.
+path. Each row task receives a copy of the caller context so the outer durable
+state wrapper still records explicit readiness/outcome evidence, and state
+persistence failures propagate as typed failures instead of HELD rows.
+``can_execute=false`` is asserted at every merge boundary.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from copy import deepcopy
 import inspect
 import logging
@@ -26,6 +30,7 @@ import pick_request_runtime_core as pick_runtime
 from pick_request_runtime_core import PickRequestBatch
 from v17.interactive_pick_hydration import prehydrate_batch
 from v17.interactive_latency_telemetry import annotate_request, stage_timer
+from v17.pick_request_state_runtime import PickRequestStatePersistenceError
 from v17.top10_model_reconciliation import enforce_top10_completion
 
 _LOG = logging.getLogger("wow.v17.interactive.parallel")
@@ -232,6 +237,7 @@ def install_interactive_pick_parallel_wrapper(app: Any, *, market_api: Any) -> b
             with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="wow-v17-prop-score") as pool:
                 pending = {
                     pool.submit(
+                        copy_context().run,
                         _invoke_captured_endpoint,
                         captured_endpoint,
                         _single_row_batch(prepared, row),
@@ -244,6 +250,8 @@ def install_interactive_pick_parallel_wrapper(app: Any, *, market_api: Any) -> b
                     try:
                         results[index] = _extract_single_outcome(row, index, future.result())
                     except Exception as exc:
+                        if isinstance(exc, PickRequestStatePersistenceError):
+                            raise
                         results[index] = _unexpected_row_failure(row, index, exc)
 
         outcomes = [

@@ -244,6 +244,96 @@ def test_publishable_row_under_blocked_terminal_is_rejected():
     assert db.tables["wow_recommendation_records"].rows == []
 
 
+def test_extra_top_level_and_row_fields_are_rejected():
+    client, db = app_client()
+    payload = recommendation_payload()
+    payload["can_execute"] = True
+    response = client.post("/record-recommendations", json=payload)
+    assert response.status_code == 422
+    payload = recommendation_payload()
+    payload["rows"][0]["can_execute"] = True
+    response = client.post("/record-recommendations", json=payload)
+    assert response.status_code == 422
+    payload = recommendation_payload()
+    payload["records"] = payload.pop("rows")
+    response = client.post("/record-recommendations", json=payload)
+    assert response.status_code == 422
+    assert db.tables["wow_recommendation_records"].rows == []
+
+
+def test_settlement_rejects_recommendation_envelope_as_wrong_contract():
+    client, _ = app_client()
+    recorded = client.post(
+        "/record-recommendations", json=recommendation_payload()
+    ).json()
+    recommendation_id = recorded["recommendation_record_ids"][0]
+    response = client.post(
+        "/settle-recommendations",
+        json={
+            **recommendation_payload(),
+            "rows": [
+                {
+                    "row_key": "fsu",
+                    "sport": "NCAAF",
+                    "event_id": "NCAAF:NMSU:FSU",
+                    "event_start_time": recommendation_payload()["rows"][0]["event_start_time"],
+                    "participant": "Florida State",
+                    "selection": "Florida State to win",
+                    "terminal_label": "MODEL_QUALIFIED_HOLD",
+                }
+            ],
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_settlement_rejects_extra_field_and_unknown_outcome():
+    client, _ = app_client()
+    recorded = client.post(
+        "/record-recommendations", json=recommendation_payload()
+    ).json()
+    recommendation_id = recorded["recommendation_record_ids"][0]
+    base_row = {
+        "recommendation_record_id": recommendation_id,
+        "settled_at": datetime.now(timezone.utc).isoformat(),
+        "settled_result": "WIN",
+        "settlement_source": "KALSHI_SCREENSHOT",
+        "position_reference": "POSITION-1",
+        "position_structure": "SINGLE",
+        "underlying_market_count": 1,
+    }
+    response = client.post(
+        "/settle-recommendations",
+        json={"rows": [{**base_row, "can_execute": True}]},
+    )
+    assert response.status_code == 422
+    response = client.post(
+        "/settle-recommendations",
+        json={"rows": [{**base_row, "settled_result": "CANCELLED"}]},
+    )
+    assert response.status_code == 422
+
+
+def test_duplicate_recommendation_write_is_idempotent_by_record_id():
+    client, db = app_client()
+    first = client.post("/record-recommendations", json=recommendation_payload())
+    assert first.status_code == 200
+    # The in-memory fake must reject a duplicate insert like the immutable ledger.
+    original_insert = db.tables["wow_recommendation_records"].insert
+
+    def reject_duplicate(rows):
+        existing = {row["recommendation_record_id"] for row in db.tables["wow_recommendation_records"].rows}
+        if any(row["recommendation_record_id"] in existing for row in rows):
+            raise RuntimeError("duplicate key")
+        return original_insert(rows)
+
+    db.tables["wow_recommendation_records"].insert = reject_duplicate
+    second = client.post("/record-recommendations", json=recommendation_payload())
+    assert second.status_code == 200
+    assert second.json()["recommendation_record_ids"] == first.json()["recommendation_record_ids"]
+    assert len(db.tables["wow_recommendation_records"].rows) == 1
+
+
 def test_settlement_rejects_mixed_or_mismatched_position_economics():
     client, _ = app_client()
     recorded = client.post(

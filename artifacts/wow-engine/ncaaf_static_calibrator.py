@@ -64,6 +64,8 @@ def resolve_active_calibrator(client: Any, *, model_artifact_version: str) -> Ma
         raise NCAAFStaticCalibrationUnavailable("NCAAF_CALIBRATION_HEALTH_NOT_PASS", "static calibration health has not passed")
     if int(payload.get("training_n") or 0) < 50:
         raise NCAAFStaticCalibrationUnavailable("NCAAF_CALIBRATION_SAMPLE_INSUFFICIENT", "active calibrator requires >=50 rows")
+    if not str(payload.get("calibrator_version") or "").strip():
+        raise NCAAFStaticCalibrationUnavailable("NCAAF_CALIBRATOR_VERSION_MISSING", "active calibrator requires a version")
     return payload
 
 

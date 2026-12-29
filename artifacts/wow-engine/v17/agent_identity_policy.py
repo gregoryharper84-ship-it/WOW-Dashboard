@@ -166,6 +166,8 @@ GOVERNANCE_WORKFLOWS_EXTRA = (
     ".github/workflows/wow-v17-release-authority-check.yml",
     ".github/workflows/wow-v17-governance-dispatcher.yml",
     ".github/workflows/wow-v17-engineering-auto-repair.yml",
+    ".github/workflows/wow-v17-engineering-delivery-ledger.yml",
+    ".github/workflows/wow-v17-engineering-incident-verification.yml",
 )
 TRUST_ROOT_PREFIXES = (".github/", ".agents/", ".claude/")
 # Files agents load as instructions, at any depth (#1779). They tell an agent what

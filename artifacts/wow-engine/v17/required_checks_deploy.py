@@ -1,7 +1,8 @@
 """Deploy recovery keyed only to the three ruleset-required checks.
 
-Render's native ``checksPass`` trigger remains the primary deploy path and is
-unchanged. Render skips any commit that carries a single failing check run,
+The worker's native ``checksPass`` trigger remains its CI-gated path. The
+web service native trigger is OFF and uses this protected release controller.
+Render skips a worker commit that carries a single failing check run,
 and optional main-scoped workflows (independent QA, Release Authority,
 canaries, maintenance) attach failing check runs to almost every protected
 ``main`` commit. Example: 27 ``qa`` + 3 ``admit-release`` failures on
@@ -13,7 +14,7 @@ current main SHA to recover a failed auto-deploy"):
 * the target is the exact current ``main`` SHA, never an older or foreign one;
 * all three required checks (GitHub Actions app 15368) concluded ``success``
   at that SHA;
-* both services are still the canonical CI-gated web/worker pair;
+* both services are canonical; web trigger is ``off``, worker trigger is ``checksPass``;
 * Render has not already started, or completed, a deploy of that SHA;
 * exactly one deploy per missing service is POSTed, and both services must
   then be LIVE on the SHA with public health OK.

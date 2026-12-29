@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wow.pm.candidate-package.v1",
+  "title": "WOW model candidate package for PropsMadness verification",
+  "type": "object",
+  "required": [
+    "schema",
+    "governance",
+    "slips",
+    "candidates"
+  ],
+  "properties": {
+    "schema": {
+      "const": "wow.pm.candidate-package.v1"
+    },
+    "governance": {
+      "type": "object",
+      "required": [
+        "can_execute"
+      ],
+      "properties": {
+        "can_execute": {
+          "const": false
+        }
+      },
+      "additionalProperties": true
+    },
+    "can_execute": {
+      "const": false
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "candidate_id",
+          "player",
+          "league",
+          "market",
+          "exact_line",
+          "direction",
+          "model_id",
+          "probability",
+          "rank_eligible",
+          "display_authorized"
+        ],
+        "properties": {
+          "player": {
+            "type": "string",
+            "minLength": 1
+          },
+          "league": {
+            "enum": [
+              "NBA",
+              "NFL"
+            ]
+          },
+          "market": {
+            "type": "string",
+            "minLength": 1
+          },
+          "exact_line": {
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "direction": {
+            "enum": [
+              "MORE",
+              "LESS"
+            ]
+          },
+          "prediction_id": {
+            "type": "string"
+          },
+          "score_receipt_id": {
+            "type": "string"
+          },
+          "receipt_id": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "specialist_id": {
+            "type": "string"
+          },
+          "probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "model_probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "rank_eligible": {
+            "const": true
+          },
+          "display_authorized": {
+            "const": true
+          },
+          "calibrated_lower_bound": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "calibration_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_key": {
+            "type": "string"
+          },
+          "game": {
+            "type": "string"
+          },
+          "matchup": {
+            "type": "string"
+          },
+          "model_timestamp": {
+            "type": "string"
+          },
+          "scored_at": {
+            "type": "string"
+          },
+          "propsmadness_url": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "profile_path": {
+            "type": "string"
+          },
+          "candidate_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "slips": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "slip_id",
+          "rank",
+          "candidate_ids",
+          "rank_eligible",
+          "display_authorized"
+        ],
+        "properties": {
+          "slip_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "candidate_ids": {
+            "type": "array",
+            "minItems": 2,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "score_receipt_id": {
+            "type": "string"
+          },
+          "joint_probability": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "calibrated_lower_bound": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "correlation_status": {
+            "type": "string"
+          },
+          "rank_eligible": {
+            "const": true
+          },
+          "display_authorized": {
+            "const": true
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

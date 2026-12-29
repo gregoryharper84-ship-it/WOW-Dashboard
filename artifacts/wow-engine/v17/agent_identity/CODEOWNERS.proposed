@@ -16,12 +16,17 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/github_read_backoff.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_24x7_selector.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_delivery_pipeline.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_resume_evidence.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_autonomous_dispatch.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_manifest.json @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_queue.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_incident_identity.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_effectiveness.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_failover.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_provider_routing.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_worker_admission.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_inference_independence.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_gemini_headless.py @gregoryharper84-ship-it
@@ -45,7 +50,11 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_protected_worker_adoption.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_receipt_bridge.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_specialist_agents.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_delivery_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_receipts.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_incident_verification.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_cycle_evidence.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/lean_production_readback.py @gregoryharper84-ship-it
 # Protected list mirrored from .github/workflows/wow-v17-existing-pr-governance-review.yml:
 /.github/workflows/wow-verify.yml @gregoryharper84-ship-it
 /.github/workflows/wow-engine-verify.yml @gregoryharper84-ship-it
@@ -73,3 +82,4 @@ GEMINI.md @gregoryharper84-ship-it
 # Referenced by the AMRT resolver/bind steps in both protected engineering workers.
 /artifacts/wow-engine/v17/amrt_operating_loop.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_repair_binding.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_triage_packet.py @gregoryharper84-ship-it
