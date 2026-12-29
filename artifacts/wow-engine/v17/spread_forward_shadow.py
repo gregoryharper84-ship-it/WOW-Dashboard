@@ -71,6 +71,24 @@ class _ForwardContext:
     source_fingerprint: tuple[str | None, str | None, str | None, str | None]
 
 
+@dataclass(frozen=True)
+class _VerifiedFeatureLedger:
+    """One verified feature row per event, and how far the ledger was read.
+
+    ``wow_d1_training_rows`` rejects UPDATE and DELETE, and each daily refresh
+    stores every event again. Holding the verified rows lets a rebuild read only
+    what was added, instead of all ~93k copies for ~3.8k events (#3402).
+    """
+
+    rows: tuple[dict[str, Any], ...]
+    read_through: datetime
+
+
+# Re-read this much before the newest stored row, so a row committed late or
+# during a long first read is still seen. Repeats are compared, never skipped.
+FEATURE_LEDGER_OVERLAP = timedelta(hours=1)
+
+_VERIFIED_FEATURE_LEDGER: _VerifiedFeatureLedger | None = None
 _FORWARD_CONTEXT_LOCK = threading.Lock()
 _FORWARD_CONTEXT_CACHE: _ForwardContext | None = None
 
@@ -87,9 +105,10 @@ def _forward_context_cache_key() -> tuple[int, int, int, float]:
 
 def _clear_forward_context_cache() -> None:
     """Test/operational helper; process restart also clears the research cache."""
-    global _FORWARD_CONTEXT_CACHE
+    global _FORWARD_CONTEXT_CACHE, _VERIFIED_FEATURE_LEDGER
     with _FORWARD_CONTEXT_LOCK:
         _FORWARD_CONTEXT_CACHE = None
+        _VERIFIED_FEATURE_LEDGER = None
 
 
 def _ncaaf_loaded_source_fingerprint(
@@ -172,11 +191,34 @@ def load_ncaaf_settled_events(client: Any) -> list[dict[str, Any]]:
     return events
 
 
+def _verified_feature_ledger(rows: Sequence[Mapping[str, Any]]) -> _VerifiedFeatureLedger | None:
+    """Keep the first copy of each event, as the adapter does. None forces a full read."""
+    if not rows or any(row.get("created_at") is None for row in rows):
+        return None
+    first: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        first.setdefault(_ncaaf_raw_event_id(row.get("official_event_id")), dict(row))
+    return _VerifiedFeatureLedger(tuple(first.values()), max(_dt(row["created_at"]) for row in rows))
+
+
 def load_ncaaf_forward_context(client: Any) -> tuple[list[MarginTrainingRow], list[dict[str, Any]]]:
-    """Load immutable training rows and settled matchup history exactly once."""
-    feature_rows = _load_ncaaf_persisted_feature_rows(client)
+    """Load immutable training rows and settled matchup history exactly once.
+
+    After the first full read, only newly stored feature rows are fetched. They go
+    through the same adapter together with the verified rows, so a stored row that
+    conflicts with an earlier copy of its event still blocks.
+    """
+    global _VERIFIED_FEATURE_LEDGER
+    known = _VERIFIED_FEATURE_LEDGER
+    if known is None:
+        feature_rows = _load_ncaaf_persisted_feature_rows(client)
+    else:
+        feature_rows = [*known.rows, *_load_ncaaf_persisted_feature_rows(
+            client, created_since=known.read_through - FEATURE_LEDGER_OVERLAP
+        )]
     game_rows = _load_ncaaf_persisted_game_rows(client)
     replay_rows = adapt_ncaaf_persisted_rows(feature_rows, game_rows)
+    _VERIFIED_FEATURE_LEDGER = _verified_feature_ledger(feature_rows)
     settled_events = _ncaaf_events_from_games(game_rows)
     if not replay_rows:
         raise SpreadChallengerUnavailable(
