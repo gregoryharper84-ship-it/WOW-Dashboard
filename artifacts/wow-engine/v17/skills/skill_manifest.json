@@ -131,6 +131,10 @@
     "slip_construction_uses_verified_pool_only": true,
     "js_style_signal_not_governed_probability": true,
     "js_style_cannot_narrow_full_model_universe": true,
-    "js_style_postgame_values_cannot_backfill_pregame_features": true
+    "js_style_postgame_values_cannot_backfill_pregame_features": true,
+    "all_sports_requests_require_reconciled_slate_manifest": true,
+    "props_and_moneylines_dispatch_independently": true,
+    "partial_or_unavailable_coverage_must_be_explicit": true,
+    "no_certified_pick_without_governed_receipt_and_terminal": true
   }
 }
