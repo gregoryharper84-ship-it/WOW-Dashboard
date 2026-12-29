@@ -156,7 +156,7 @@ PropsMadness remains a manually viewed discovery/context source. Its hit-rate ba
 - NFL rushing: snaps, carry share, expected carries, line/box counts, blocking and game-script sensitivity.
 - NFL receiving: routes/route participation, target share, target depth, catch probability, yards after catch and teammate target competition.
 - NFL passing: dropbacks/attempts, pressure, protection, QB availability, pace and score-state sensitivity.
-- NFL touchdowns: red-zone/goal-line opportunity and role, not recent touchdown frequency alone.
+- NFL touchdowns: red-zone opportunity and goal-line role, not recent touchdown frequency alone.
 - For other sports/markets, identify the market-specific opportunity denominator and separate opportunity from conversion before ranking.
 
 ### Lineups & Impact, role changes, and teammate competition
