@@ -1,0 +1,60 @@
+{
+ "can_execute": false,
+ "games_csv_sha256": "154073328b2b53b48d6a4e9c25e288cea585670ea8245896b702d0833ab7a135",
+ "previous_design": {
+  "can_execute": false,
+  "corpus_rows": 3690,
+  "feature_rows": 3609,
+  "link_status": "BINDING_PERSISTED",
+  "numerical_replay_status": "PASS",
+  "own_holdout": {
+   "calibrated_brier": 0.22670000408496727,
+   "holdout_end_date": "2026-04-12",
+   "holdout_rows": 729,
+   "holdout_start_date": "2026-01-02"
+  },
+  "persisted_status": "SHADOW",
+  "probability_publishable": false,
+  "replay_blockers": [],
+  "tag": "W3STD_2024_2026",
+  "training_rows": 2880
+ },
+ "season_2026_27_not_untouched": {
+  "brier_diff": -0.01911,
+  "ci95": [
+   -0.02899,
+   -0.00884
+  ],
+  "days": 58,
+  "games": 424,
+  "previous_design": {
+   "accuracy": 0.5825,
+   "bias_home": 0.0223,
+   "brier": 0.23738
+  },
+  "season_reset_design": {
+   "accuracy": 0.6533,
+   "bias_home": 0.0308,
+   "brier": 0.21828
+  },
+  "through": "2026-12-20"
+ },
+ "season_reset_design": {
+  "can_execute": false,
+  "corpus_rows": 3690,
+  "feature_rows": 2460,
+  "link_status": "BINDING_PERSISTED",
+  "numerical_replay_status": "PASS",
+  "own_holdout": {
+   "calibrated_brier": 0.18817511755118202,
+   "holdout_end_date": "2026-04-12",
+   "holdout_rows": 501,
+   "holdout_start_date": "2026-02-01"
+  },
+  "persisted_status": "SHADOW",
+  "probability_publishable": false,
+  "replay_blockers": [],
+  "tag": "W3RESET_2024_2026",
+  "training_rows": 1959
+ }
+}

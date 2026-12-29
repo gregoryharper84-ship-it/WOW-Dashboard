@@ -230,7 +230,10 @@ def _date_safe_split(rows: Sequence[FeatureRow], desired_index: int) -> int:
     return index
 
 
-def train_specialist(rows: Sequence[FeatureRow], sport: str, *, model_artifact_version: str) -> LogisticArtifact:
+def train_specialist(
+    rows: Sequence[FeatureRow], sport: str, *, model_artifact_version: str,
+    feature_schema_version: str = FEATURE_SCHEMA_VERSION,
+) -> LogisticArtifact:
     s = _sport(sport)
     league_rows = sorted((r for r in rows if _sport(r.sport) == s), key=lambda r: (r.game_date, r.game_id))
     if len(league_rows) < MIN_TRAIN_ROWS + MIN_HOLDOUT_ROWS:
@@ -264,7 +267,7 @@ def train_specialist(rows: Sequence[FeatureRow], sport: str, *, model_artifact_v
     payload = {
         "sport": s, "model_family": MODEL_FAMILY,
         "model_artifact_version": model_artifact_version,
-        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_schema_version": feature_schema_version,
         "feature_names": FEATURE_NAMES, "intercept": float(intercept),
         "coefficients": [float(v) for v in beta],
         "means": [float(v) for v in means], "scales": [float(v) for v in scales],
@@ -272,7 +275,7 @@ def train_specialist(rows: Sequence[FeatureRow], sport: str, *, model_artifact_v
     checksum = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return LogisticArtifact(
         sport=s, model_family=MODEL_FAMILY, model_artifact_version=model_artifact_version,
-        feature_schema_version=FEATURE_SCHEMA_VERSION, feature_names=FEATURE_NAMES,
+        feature_schema_version=feature_schema_version, feature_names=FEATURE_NAMES,
         intercept=float(intercept), coefficients=tuple(float(v) for v in beta),
         means=tuple(float(v) for v in means), scales=tuple(float(v) for v in scales),
         training_row_count=len(train), holdout_row_count=len(holdout),

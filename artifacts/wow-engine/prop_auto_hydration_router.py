@@ -44,7 +44,6 @@ from v17.nba_prop_auto_hydration import (
     NBAPropHydrationError as _NBAPropHydrationError,
     NBAPregameSourceTrace,
     PROVIDER_ID as NBA_PROVIDER,
-    require_nba_prop_pregame_source_rights as _require_nba_prop_source_rights,
     hydrate_nba_prop_evidence as _hydrate_nba,
     is_supported_nba_prop_stat as _is_supported_nba_prop_stat,
 )
@@ -582,7 +581,6 @@ def auto_hydrate_prop_evidence(
                 },
             )
         try:
-            _require_nba_prop_source_rights()
             result = _hydrate_nba(
                 player=player,
                 stat_type=stat_type,

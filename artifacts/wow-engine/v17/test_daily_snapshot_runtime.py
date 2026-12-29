@@ -18,6 +18,8 @@ class Query:
     def __init__(self, data): self.data = data
     def select(self, *_): return self
     def eq(self, *_): return self
+    def gte(self, *_args, **_kwargs): return self
+    def lt(self, *_args, **_kwargs): return self
     def order(self, *_, **__): return self
     def limit(self, *_): return self
     def upsert(self, payload, *_args, **_kwargs):
@@ -591,6 +593,8 @@ def test_prop_manifest_pages_through_1000_rows_without_truncation():
         def __init__(self, data): self.data=data; self.start=0; self.end=len(data)-1
         def select(self,*_): return self
         def eq(self,*_): return self
+        def gte(self, *_args, **_kwargs): return self
+        def lt(self, *_args, **_kwargs): return self
         def order(self,*_,**__): return self
         def range(self,start,end): self.start=start; self.end=end; return self
         def execute(self): return Result(self.data[self.start:self.end+1])
@@ -621,6 +625,8 @@ class _FilteringPropQuery:
         self._filters.append((name, value))
         return self
 
+    def gte(self, *_args, **_kwargs): return self
+    def lt(self, *_args, **_kwargs): return self
     def order(self, name, *_, **__):
         self.orders.append(name)
         return self

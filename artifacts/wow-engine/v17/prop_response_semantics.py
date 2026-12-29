@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from qualification_policy_v2 import classify_prop_probability
-from prop_terminal_reducer_v2 import reduce_prop_terminal
+from prop_terminal_reducer_v2 import native_market_blocker, reduce_prop_terminal
 
 
 def _finite_probability(value: Any) -> float | None:
@@ -110,15 +110,32 @@ def _qualification_payload(
         input_complete=True,
     )
     downstream_blockers = list(qualification.blockers)
+    stage_blockers: list[str] = []
     market_pass = market_lane.get("status") == "PASS"
     money_pass = money_lane.get("status") == "PASS"
     settlement_pass = settlement_lane.get("status") == "PASS"
     if not market_pass:
-        downstream_blockers.append("MARKET_DATA_UNAVAILABLE")
+        market_blocker, market_stage_blockers = native_market_blocker(market_lane)
+        downstream_blockers.append(market_blocker)
+        stage_blockers.extend(market_stage_blockers)
     if not money_pass:
         downstream_blockers.append("PAYOUT_UNRESOLVED")
+        native_money = (
+            money_lane.get("money_lane_status")
+            or money_lane.get("arithmetic_audit_blocker")
+        )
+        stage_blockers.append(
+            str(native_money or "PAYOUT_UNRESOLVED").strip().upper()
+        )
     if not settlement_pass:
         downstream_blockers.append("SETTLEMENT_RULE_UNRESOLVED")
+        native_settlement = (
+            settlement_lane.get("blocker")
+            or settlement_lane.get("arithmetic_audit_blocker")
+        )
+        stage_blockers.append(
+            str(native_settlement or "SETTLEMENT_RULE_UNRESOLVED").strip().upper()
+        )
     terminal = reduce_prop_terminal(
         proposed_label=qualification.terminal_label,
         blockers=downstream_blockers,
@@ -158,6 +175,7 @@ def _qualification_payload(
         "downstream_money_evaluation_allowed": qualification.downstream_money_evaluation_allowed,
         "final_approved_allowed": False,
         "blockers": list(terminal.blockers),
+        "stage_blockers": list(dict.fromkeys(stage_blockers)),
         "can_execute": False,
     }
 

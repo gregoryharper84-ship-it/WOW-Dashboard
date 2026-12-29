@@ -78,12 +78,12 @@ class TestRunnerIntegration(TestCase):
                  NBA_SUPPORTED=sut.NBA_SUPPORTED,settlement=sut,scope_guard=SimpleNamespace(_eligible_forward_predictions=eligible),
                  nba_final_boxscore_ready=lambda:False, _GAME_ID_RE=__import__("re").compile(r"[0-9]{10}"),
                  BOX_BASE="blocked://",_final_boxscore_url_allowed=lambda url:False,
-                 NBA_SOURCE_RIGHTS_BLOCKER="BLOCKED",OFFICIAL_SOURCE="DIRECT",
+                 NBA_SOURCE_UNAVAILABLE_BLOCKER="BLOCKED",OFFICIAL_SOURCE="DIRECT",
                  route_key=lambda sport,stat:(sport,stat),route_token=lambda *key:":".join(key))
         load_functions("nba_prop_settlement_overlay.py",
             ["nba_settlement_route_ready","propline_batch","hydrate_propline_snapshots",
              "settle_propline_pra","nba_final_boxscore_outcome_allowed",
-             "nba_final_boxscore_rights_hold","_route_status","run_exact_route_settlement"],env)
+             "nba_final_boxscore_source_hold","_route_status","run_exact_route_settlement"],env)
         sut._route_status=env["_route_status"]
         env["settle_nba_scalar"]=unexpected
         fn=env["run_exact_route_settlement"]

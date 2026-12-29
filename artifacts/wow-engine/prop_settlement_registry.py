@@ -30,7 +30,8 @@ _PROVIDER_ALIASES = {
 
 # Reviewed code-certified rules. Source documents are official provider pages;
 # these rows are effective-dated and versioned. They are deliberately narrow:
-# only PrizePicks MLB/WNBA full-game player picks are certified here.
+# only PrizePicks MLB/WNBA full-game player picks and the Kalshi NFL player
+# contracts below are certified here.
 # Provider-specific reboot eligibility is retained as notes/provenance; the
 # generic settlement mapper only consumes the shared tie/DNP/line semantics.
 _BUILTIN_REVIEWED_RULES: tuple[dict[str, Any], ...] = (
@@ -138,6 +139,49 @@ _BUILTIN_REVIEWED_RULES: tuple[dict[str, Any], ...] = (
         "can_execute": False,
         "notes": "WNBA LESS remains live under the provider reboot framework; DNP/tie removal reprices the lineup.",
     },
+)
+
+# Kalshi NFL single-game player-stat contracts. All four series share the
+# FOOTBALLENTITYSTAT terms. A contract is ">= N" on whole-number stats, so a stat
+# equal to a whole-number model line always resolves against the pick: MORE 250
+# maps to the 251+ contract, LESS 250 to NO on the 250+ contract.
+#
+# A player who appears in no live play (and a game cancelled, or not started or
+# resumed within 48 hours) settles at the exchange's last fair price, not at the
+# entry price. The model probability is conditional on the player taking part.
+# effective_from is the first game date carrying the current "live play" wording.
+_KALSHI_NFL_STATS = ("ANYTIME_TD", "PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS")
+_BUILTIN_REVIEWED_RULES += tuple(
+    {
+        "rule_id": f"code:kalshi:nfl:{stat.lower()}:full_game:{direction.lower()}:2026-12-06",
+        "provider": "KALSHI",
+        "sport": "NFL",
+        "stat_type": stat,
+        "period": "FULL_GAME",
+        "direction": direction,
+        "settlement_basis": "KALSHI_FOOTBALLENTITYSTAT_FULL_GAME_INCL_OVERTIME",
+        "boundary_operator": boundary,
+        "equality_treatment": "LOSS",
+        "void_treatment": "SETTLE_AT_FAIR_PRICE",
+        "money_semantics": "CONTRACT_PRICE_CONTEXT_REQUIRED",
+        "rule_version": "KALSHI_FOOTBALLENTITYSTAT_2026_12_06",
+        "source_ref": "https://assets.kalshi.com/contract_terms/FOOTBALLENTITYSTAT.pdf",
+        "source_refs": (
+            "https://assets.kalshi.com/contract_terms/FOOTBALLENTITYSTAT.pdf",
+            "https://www.cftc.gov/filings/orgrules/rules10262636310.pdf",
+        ),
+        "source_observed_at": "2026-12-23T17:30:00+00:00",
+        "effective_from": "2026-12-06T00:00:00+00:00",
+        "effective_to": None,
+        "lifecycle_state": "REVIEWED_CERTIFIED",
+        "can_execute": False,
+        "notes": (
+            "Overtime counts. League corrections after the game do not change the result. "
+            "Passing touchdowns do not count for the passer in ANYTIME_TD."
+        ),
+    }
+    for stat in _KALSHI_NFL_STATS
+    for direction, boundary in (("MORE", "GT"), ("LESS", "LT"))
 )
 
 

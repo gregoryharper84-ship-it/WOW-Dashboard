@@ -1,4 +1,4 @@
-"""Negative tests: the live-SHA ancestry check never deadlocks or self-certifies."""
+"""Negative tests: service-specific Render triggers never self-certify live SHA ancestry."""
 import sys
 from pathlib import Path
 
@@ -11,7 +11,9 @@ SHA = "a" * 40
 LIVE = "b" * 40
 
 
-def service(role, trigger="checksPass"):
+def service(role, trigger=None):
+    if trigger is None:
+        trigger = m.EXPECTED_AUTO_DEPLOY_TRIGGERS[role]
     return {
         "id": m.SERVICES[role], "branch": "main",
         "repo": "https://github.com/" + m.REPO,
@@ -73,9 +75,10 @@ def test_unreadable_or_contradictory_comparison_is_a_hold(payload):
     ("web", "id", "srv-foreign"),
     ("web", "branch", "staging"),
     ("worker", "repo", "https://github.com/foreign/repo"),
+    ("web", "autoDeployTrigger", "checksPass"),
     ("worker", "autoDeployTrigger", "off"),
 ])
-def test_service_must_remain_the_canonical_ci_gated_pair(role, field, value):
+def test_service_must_match_its_service_specific_deploy_gate(role, field, value):
     item = service(role)
     item[field] = value
     with pytest.raises(m.AncestryHold, match="RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH"):

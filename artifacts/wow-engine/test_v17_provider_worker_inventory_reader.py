@@ -96,3 +96,50 @@ def test_job_and_failure_log_are_not_projected(monkeypatch):
     monkeypatch.setattr(module.subprocess, "run", fake_run)
     assert module._read_github(JOBS) == "{}"
     assert module._read_github(log) == "failure log"
+
+
+def _oversized_failure_log(extra=""):
+    noise = ("WOW V17 Claude fallback engineering team\tCheckout\t"
+             "2026-12-22T13:06:00Z unrelated checkout output " + "x" * 900 + "\n") * 1200
+    payload = noise + extra
+    assert len(payload.encode("utf-8")) > 1048576
+    return payload
+
+
+FAILED_LOG = ["gh", "run", "view", "51064893344", "--repo", module.REPO,
+              "--attempt", "1", "--log-failed", "--job", "157670483987"]
+
+
+def _reads(monkeypatch, command, payload):
+    def fake_run(argv, **kwargs):
+        assert argv == command
+        return subprocess.CompletedProcess(argv, 0, payload, "")
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+
+def test_failure_log_over_one_mib_is_returned_whole(monkeypatch):
+    payload = _oversized_failure_log("##[error]ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED: incident=2401;\n")
+    _reads(monkeypatch, FAILED_LOG, payload)
+    assert module._read_github(FAILED_LOG) == payload
+
+
+def test_failure_log_limit_is_exact_and_diagnostic_names_the_job(monkeypatch, capsys):
+    limit = module._FAILURE_LOG_MAX_BYTES
+    _reads(monkeypatch, FAILED_LOG, "x" * limit)
+    assert len(module._read_github(FAILED_LOG)) == limit
+    # Evidence inside an over-limit log is still not proof: hold, never trim.
+    evidence = "##[error]ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED: incident=2401;\n"
+    _reads(monkeypatch, FAILED_LOG, evidence + "x" * limit)
+    with pytest.raises(ValueError, match="PROVIDER_WORKER_API_UNVERIFIED"):
+        module._read_github(FAILED_LOG)
+    diagnostic = json.loads(capsys.readouterr().err)
+    assert (diagnostic["provider_worker_read_failure"], diagnostic["kind"],
+            diagnostic["can_execute"]) == ("OUTPUT_TOO_LARGE", "FAILURE_LOG", False)
+    assert (diagnostic["run_id"], diagnostic["attempt"], diagnostic["job_id"]) == (
+        51064893344, 1, 157670483987)
+
+
+def test_job_evidence_keeps_the_one_mib_limit(monkeypatch):
+    _reads(monkeypatch, JOBS, json.dumps("x" * module._READ_MAX_BYTES))
+    with pytest.raises(ValueError, match="PROVIDER_WORKER_API_UNVERIFIED"):
+        module._read_github(JOBS)

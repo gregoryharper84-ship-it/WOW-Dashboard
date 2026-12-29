@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 from urllib.error import URLError
+from urllib.request import Request
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -431,7 +432,7 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
         head_ref="copilot/fix",
         token="read-only",
         now=NOW,
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive.getvalue() if artifact_id == 77 else b"",
     )
     assert resolved["artifact_id"] == 77
@@ -450,7 +451,7 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
             head_ref="copilot/fix",
             token="read-only",
             now=NOW,
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive.getvalue(),
         )
 
@@ -465,7 +466,7 @@ def test_resolve_current_source_review_zero_matches_is_typed_missing():
             head_ref="copilot/fix",
             token="read-only",
             now=NOW,
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda _artifact_id: b"",
         )
 
@@ -497,7 +498,7 @@ def test_resolve_current_source_review_download_failure_holds_after_unique_match
             head_ref="copilot/fix",
             token="read-only",
             now=NOW,
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=boom,
         )
     assert receipt["review"]["decision"] in {"PASS", "REJECT"}
@@ -548,7 +549,7 @@ def test_review_resolution_ignores_prior_distinct_run_artifacts():
         head_ref="copilot/fix",
         token="read-only",
         now=NOW,
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive.getvalue() if artifact_id == 78 else b"",
     )
 
@@ -737,7 +738,7 @@ def test_qa_policy_artifact_authenticates_exact_run_mode_target_and_freshness():
         token="read-only",
         expected_pr_number=1822,
         now=datetime.now(timezone.utc),
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive if artifact_id == 778 else b"",
     )
     assert resolved["artifact_id"] == 778
@@ -762,7 +763,7 @@ def test_release_only_superseded_qa_is_neutral_after_authentic_policy(state, hea
     kwargs = dict(
         repository=review.CANONICAL_REPOSITORY,
         run_id=PRODUCER_RUN["id"], run_attempt=1, token="read-only",
-        now=datetime.now(timezone.utc), get_json=routes.__getitem__,
+        now=datetime.now(timezone.utc), get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive,
     )
     # The strict verifier remains fail-closed for every stale source.
@@ -796,7 +797,7 @@ def test_release_superseded_qa_never_neutralizes_foreign_or_invalid_target(chang
         review.resolve_qa_review_policy(
             repository=review.CANONICAL_REPOSITORY,
             run_id=PRODUCER_RUN["id"], run_attempt=1, token="read-only",
-            now=datetime.now(timezone.utc), get_json=routes.__getitem__,
+            now=datetime.now(timezone.utc), get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive,
             allow_superseded_target=True,
         )
@@ -807,7 +808,7 @@ def test_release_superseded_mode_does_not_neutralize_current_exact_head():
     current = review.resolve_qa_review_policy(
         repository=review.CANONICAL_REPOSITORY,
         run_id=PRODUCER_RUN["id"], run_attempt=1, token="read-only",
-        now=datetime.now(timezone.utc), get_json=routes.__getitem__,
+        now=datetime.now(timezone.utc), get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive,
         allow_superseded_target=True,
     )
@@ -855,7 +856,7 @@ def test_qa_policy_rejects_foreign_failed_or_replayed_producer_run(field, value,
             run_attempt=1,
             token="read-only",
             now=datetime.now(timezone.utc),
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive,
         )
 
@@ -881,7 +882,7 @@ def test_qa_policy_accepts_dynamic_run_name_for_trusted_workflow(event, display_
         token="read-only",
         expected_pr_number=1822,
         now=datetime.now(timezone.utc),
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive,
     )
     assert resolved["run"]["name"] == display_name
@@ -907,7 +908,7 @@ def test_qa_policy_rejects_fabricated_source_provenance(field, value):
             run_attempt=1,
             token="read-only",
             now=datetime.now(timezone.utc),
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive,
         )
 
@@ -923,7 +924,7 @@ def test_qa_policy_can_be_resolved_from_completed_failed_run_to_report_qa_failur
         token="read-only",
         expected_pr_number=1822,
         now=datetime.now(timezone.utc),
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive if artifact_id == 778 else b"",
     )
 
@@ -952,7 +953,7 @@ def test_qa_policy_rejects_missing_duplicate_or_expired_artifacts(mutation, reas
             run_attempt=1,
             token="read-only",
             now=datetime.now(timezone.utc),
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive,
         )
 
@@ -982,7 +983,7 @@ def test_main_scoped_admission_neutralizes_absent_qa_policy_artifact(conclusion)
         run_attempt=1,
         token="read-only",
         now=datetime.now(timezone.utc),
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive,
     )
     with pytest.raises(
@@ -1042,7 +1043,7 @@ def test_missing_policy_neutral_requires_authenticated_qa_run(field, value):
             run_attempt=1,
             token="read-only",
             now=datetime.now(timezone.utc),
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive,
             allow_superseded_target=True,
         )
@@ -1060,7 +1061,7 @@ def test_qa_policy_rejects_pr_movement_checksum_and_canary_scope_replay():
             run_attempt=1,
             token="read-only",
             now=datetime.now(timezone.utc),
-            get_json=routes.__getitem__,
+            get_json=_index_aware_fetch(routes),
             download_artifact=lambda artifact_id: archive,
         )
 
@@ -1434,7 +1435,7 @@ def _release_kwargs(routes, archive):
     return dict(
         repository=review.CANONICAL_REPOSITORY,
         run_id=PRODUCER_RUN["id"], run_attempt=1, token="read-only",
-        now=datetime.now(timezone.utc), get_json=routes.__getitem__,
+        now=datetime.now(timezone.utc), get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive,
     )
 
@@ -1671,6 +1672,16 @@ def _runs_response(rows):
     return {"workflow_runs": list(rows), "total_count": len(rows)}
 
 
+def _index_aware_fetch(routes):
+    def fetch(path):
+        if path.startswith(
+            f"/actions/artifacts?name={review.SOURCE_REVIEW_INDEX_PREFIX}-"
+        ):
+            return {"artifacts": [], "total_count": 0}
+        return routes[path]
+    return fetch
+
+
 def _prior_runs_path(page: int = 1) -> str:
     """Route key for QA producers, which run on protected main (not the PR head)."""
     created = quote(
@@ -1786,7 +1797,7 @@ def test_same_evidence_reuse_historical_producer_shape_and_duplicate_callback():
         token="read-only",
         current_run_id=duplicate_run_id,
         now=NOW,
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=archives.__getitem__,
     )
     assert discovered["disposition"] == "reuse"
@@ -1858,7 +1869,7 @@ def test_same_evidence_reject_is_reused_and_legacy_base_ref_not_reused():
         pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
         base_sha=MAIN, diff_sha256=digest, policy_mode="provider_advisory",
         token="read-only", current_run_id=9999, now=NOW,
-        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+        get_json=_index_aware_fetch(routes), download_artifact=archives.__getitem__,
     )
     assert discovered["disposition"] == "reuse"
     assert discovered["decision"] == "REJECT"
@@ -1873,7 +1884,7 @@ def test_same_evidence_reject_is_reused_and_legacy_base_ref_not_reused():
         pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
         base_sha=MAIN, diff_sha256=digest, policy_mode="provider_advisory",
         token="read-only", current_run_id=9999, now=NOW,
-        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+        get_json=_index_aware_fetch(routes), download_artifact=archives.__getitem__,
     )
     assert skipped["disposition"] == "absent"
 
@@ -2003,7 +2014,7 @@ def test_same_evidence_reuse_decision_contract_permutations(mutation, reason):
         pr_number=1822, head_sha=head_query, head_ref="copilot/fix",
         base_sha=base_sha, diff_sha256=diff_sha, policy_mode=policy_mode,
         token="read-only", current_run_id=9999, now=NOW,
-        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+        get_json=_index_aware_fetch(routes), download_artifact=archives.__getitem__,
     )
     if reason == "absent":
         assert discovered["disposition"] == "absent"
@@ -2040,7 +2051,7 @@ def test_prior_run_discovery_queries_main_not_pr_head_and_skips_unrelated_runs()
 
     def get_json(path):
         requested.append(path)
-        return routes[path]
+        return _index_aware_fetch(routes)(path)
 
     discovered = review.discover_same_evidence_source_review(
         repository=review.CANONICAL_REPOSITORY,
@@ -2116,7 +2127,7 @@ def _discover(routes, archives, digest):
         repository=review.CANONICAL_REPOSITORY, pr_number=1822, head_sha=HEAD,
         head_ref="copilot/fix", base_sha=MAIN, diff_sha256=digest,
         policy_mode="provider_advisory", token="read-only", current_run_id=9999, now=NOW,
-        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+        get_json=_index_aware_fetch(routes), download_artifact=archives.__getitem__,
     )
 
 
@@ -2264,7 +2275,7 @@ def test_older_created_run_with_fresh_review_is_inside_the_lookback_window():
             # The listing window must reach back past the original run creation,
             # not merely the review receipt lifetime.
             assert window_start <= created_at
-        return routes[requested]
+        return _index_aware_fetch(routes)(requested)
 
     discovered = review.discover_same_evidence_source_review(
         repository=review.CANONICAL_REPOSITORY, pr_number=1822, head_sha=HEAD,
@@ -2328,3 +2339,41 @@ def test_malformed_exact_name_artifact_inventory_holds(listing):
     discovered = _discover(routes, archives, digest)
     assert discovered["disposition"] == "hold"
     assert discovered["reason"] == "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID"
+
+
+def test_artifact_redirect_allows_trusted_https_host_without_forwarding_credentials():
+    handler = review._TrustedArtifactRedirect()
+    request = Request(
+        "https://api.github.com/repos/example/repo/actions/artifacts/1/zip",
+        headers={
+            "Authorization": "token secret",
+            "Cookie": "session=secret",
+            "User-Agent": "test-agent",
+        },
+    )
+    redirected = handler.redirect_request(
+        request, None, 302, "Found", {},
+        "https://storage.blob.core.windows.net/container/artifact?sig=opaque",
+    )
+    assert redirected is not None
+    assert redirected.full_url.startswith("https://storage.blob.core.windows.net/")
+    assert redirected.get_header("Authorization") is None
+    assert redirected.get_header("Cookie") is None
+    assert redirected.get_header("User-agent") == "wow-v17-source-review"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://storage.blob.core.windows.net/container/artifact",
+        "https://evil.example/container/artifact",
+        "https://user:password@storage.blob.core.windows.net/container/artifact",
+        "https://storage.blob.core.windows.net:8443/container/artifact",
+        "https://storage.blob.core.windows.net:not-a-port/container/artifact",
+    ],
+)
+def test_artifact_redirect_rejects_untrusted_url_shapes(location):
+    handler = review._TrustedArtifactRedirect()
+    request = Request("https://api.github.com/repos/example/repo/actions/artifacts/1/zip")
+    with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED"):
+        handler.redirect_request(request, None, 302, "Found", {}, location)

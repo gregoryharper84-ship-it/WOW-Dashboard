@@ -1,4 +1,5 @@
 """Offline exact admission state-machine / reader integration tests."""
+import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ spec.loader.exec_module(module)
 REAL_RUN = subprocess.run
 
 
-def _run(monkeypatch, capsys, rows, *, total=None, job=None):
+def _run(monkeypatch, capsys, rows, *, total=None, job=None, failed_log=None):
     monkeypatch.setenv('GITHUB_REPOSITORY', module.REPO)
     monkeypatch.setenv('GITHUB_REF', 'refs/heads/main')
     monkeypatch.setenv('GITHUB_RUN_ID', '100')
@@ -38,6 +39,9 @@ def _run(monkeypatch, capsys, rows, *, total=None, job=None):
                 'conclusion': 'success', 'steps': [{'name': module.AGENT_STEP, 'conclusion': 'success'}],
             }]}
             return subprocess.CompletedProcess(argv, 0, json.dumps(evidence), '')
+        if argv[:3] == ['gh', 'run', 'view']:
+            assert failed_log is not None and '--log-failed' in argv
+            return subprocess.CompletedProcess(argv, 0, failed_log, '')
         raise AssertionError('unexpected call')
 
     monkeypatch.setattr(module.subprocess, 'run', fake_run)
@@ -85,3 +89,72 @@ def test_unknown_sibling_status_remains_fail_closed(monkeypatch, capsys):
     assert (rc, result['status'], result['code'], result['can_execute']) == (
         1, 'HELD', 'PROVIDER_WORKER_OTHER_INFLIGHT', False
     )
+
+
+def _oversized_log(extra=""):
+    noise = ("WOW V17 ChatGPT engineering team\tCheckout\t"
+             "2026-12-22T13:06:00Z unrelated checkout output " + "x" * 900 + "\n") * 1200
+    payload = noise + extra
+    assert len(payload.encode("utf-8")) > 1048576
+    return payload
+
+
+def _now_stamp():
+    return dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _failed_run_rows():
+    return [
+        _row(100, 'in_progress'),
+        _row(99, 'completed', conclusion='failure', head_branch='main',
+             event='workflow_dispatch',
+             path='.github/workflows/wow-v17-chatgpt-engineering-worker.yml'),
+    ]
+
+
+def _failed_job(steps, *, completed_at):
+    return {'total_count': 1, 'jobs': [{
+        'id': 555, 'run_id': 99, 'name': module.WORKFLOWS['openai'][1],
+        'status': 'completed', 'conclusion': 'failure', 'completed_at': completed_at,
+        'steps': steps,
+    }]}
+
+
+TASK = ('success', 'success', 'failure')
+LEAD_FAILED = ('success', 'failure', None)
+IMPLEMENTATION = '##[error]ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED: incident=2401;\n'
+
+
+def _steps(auth, lead, delivery):
+    rows = [(module.AUTH_STEPS['openai'], auth), (module.AGENT_STEP, lead)]
+    if delivery:
+        rows.append(('Enforce actionable repair delivery', delivery))
+    return [{'name': name, 'status': 'completed', 'conclusion': conclusion}
+            for name, conclusion in rows]
+
+
+@pytest.mark.parametrize('outcomes,evidence,status,code', [
+    (TASK, IMPLEMENTATION, 'ADMITTED',
+     'PROVIDER_TASK_FAILURE_NON_PROVIDER:ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED'),
+    # A raw workflow command before the emitted error is a classifier signal
+    # too; losing it would turn this hold into an admission.
+    (TASK, '::error::ACTIONABLE_REPAIR_POLICY_BOUNDARY: incident=2401;\n' + IMPLEMENTATION,
+     'HELD', None),
+    (TASK, IMPLEMENTATION + '##[error]ACTIONABLE_REPAIR_POLICY_BOUNDARY: incident=2401;\n',
+     'HELD', None),
+    (TASK, IMPLEMENTATION + 'insufficient_quota\n', 'HELD', None),
+    (TASK, 'permission denied\n', 'HELD', None),
+    (TASK, '', 'HELD', None),
+    (LEAD_FAILED, '##[error]You exceeded your current quota: insufficient_quota\n', 'HELD',
+     'PROVIDER_WORKER_CIRCUIT_BREAKER:OPENAI_API_QUOTA_EXCEEDED'),
+])
+def test_log_size_never_changes_the_admission_decision(
+        monkeypatch, capsys, outcomes, evidence, status, code):
+    job = _failed_job(_steps(*outcomes), completed_at=_now_stamp())
+    small = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=evidence)
+    large = _run(monkeypatch, capsys, _failed_run_rows(), job=job,
+                 failed_log=_oversized_log(evidence))
+    assert small == large
+    assert (large[1]['status'], large[1]['can_execute']) == (status, False)
+    if code:
+        assert large[1]['code'] == code

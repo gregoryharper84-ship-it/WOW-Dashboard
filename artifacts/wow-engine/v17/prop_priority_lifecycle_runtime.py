@@ -1,4 +1,4 @@
-"""Bounded priority lifecycle endpoints for NFL/MLB/WNBA prop closure.
+"""Bounded priority lifecycle endpoints for NFL/MLB/WNBA/NBA prop closure.
 
 The scheduled priority workflow already owns sport-specific hydration/evidence
 acquisition. Re-running the universal network-backed forward collector inside the
@@ -28,6 +28,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from github_actions_oidc import scout_route_auth_dependency
+# Research-only NBA/WNBA candidate routes join the generic forward collector
+# through this overlay. Import it before binding collector helpers below so
+# direct callers of this module dispatch all seven NBA scalar routes.
+import v17.basketball_candidate_forward_overlay  # noqa: F401
 import v17.prop_exact_route_settlement as settlement_runtime
 import v17.prop_lifecycle_autopilot as lifecycle_base
 from v17.prop_calibrator_candidate_runtime import (
@@ -374,7 +378,9 @@ def run_pregame_forward_scoring(
                 held_codes[str(detail.get("code") or row.get("status"))] += 1
         routes.append({
             "route": token,
+            "collector": out.get("collector"),
             "status": out.get("status"),
+            "blockers": list(out.get("blockers") or []),
             "skipped_captured_for_active_artifact": len(skip),
             "snapshots_considered": out.get("snapshots_considered"),
             "captured_forward_predictions": out.get("captured_forward_predictions"),

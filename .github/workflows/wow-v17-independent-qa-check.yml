@@ -58,7 +58,9 @@ jobs:
     if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main' && vars.WOW_QA_APP_ID != '' && (github.event_name != 'workflow_run' || github.event.workflow_run.pull_requests[0]) && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'wow-v17-trusted-governance-gate' || (vars.WOW_QA_INDEPENDENT_REVIEW_ACTIVE != 'true' && vars.WOW_QA_ZERO_CREDIT_MODE != 'true'))
     environment: wow-qa
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 minutes of QA work plus at most one hourly allowance reset (see the
+    # rate-budget wait below).
+    timeout-minutes: 80
     steps:
       - name: Checkout protected main
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -92,6 +94,26 @@ jobs:
             echo "::error::QA_APP_CREDENTIAL_MISSING: WOW_QA_APP_ID / WOW_QA_APP_PRIVATE_KEY not configured; no check published."
             exit 1
           fi
+
+      - name: Mint rate-budget probe token
+        # Separate from read_app: an installation token lives one hour, so the
+        # tokens QA works with must be minted after any wait.
+        id: budget_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-contents: read
+
+      - name: Wait for the QA App hourly allowance when it is nearly spent
+        # Reads and the publish share one installation allowance. Without it no
+        # check is published and nothing re-evaluates the head (#3265,
+        # 2026-12-22). Waiting keeps this run open, so its completion still
+        # starts Release Authority. Never fails and never decides QA.
+        env:
+          GH_TOKEN: ${{ steps.budget_app.outputs.token }}
+        run: python .github/scripts/wow_qa_rate_budget_wait.py
 
       - name: Mint least-privilege QA read token
         id: read_app
@@ -394,13 +416,46 @@ jobs:
             echo "::error::SOURCE_REVIEW_HEAD_REF_MISMATCH"; exit 1;
           }
           mkdir -p "$RUNNER_TEMP/reuse"
+          reuse_status=0
           summary=$(python .github/scripts/independent_source_review_receipt.py \
             --discover-reuse --repository "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" --head-ref "$head_ref" --base-sha "$base_sha" \
             --diff-sha256 "$diff_sha" --policy-mode "$POLICY_MODE" \
-            --current-run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/reuse")
-          disposition=$(jq -er '.disposition' <<<"$summary")
-          reason=$(jq -er '.reason' <<<"$summary")
+            --current-run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/reuse") || reuse_status=$?
+          # A HOLD exits non-zero after writing its typed summary. Capture that
+          # status instead of letting set -e discard the reason. Prefer the
+          # written summary when stdout is not a JSON object with a disposition,
+          # and normalize the CLI's exception HOLD shape ({status, reason}) to
+          # disposition=hold while preserving its typed reason.
+          if [ -s "$RUNNER_TEMP/reuse/reuse-summary.json" ] && \
+             ! jq -e 'type == "object" and (.disposition | type == "string")' \
+                 >/dev/null 2>&1 <<<"$summary"; then
+            summary=$(cat "$RUNNER_TEMP/reuse/reuse-summary.json")
+          fi
+          if ! disposition=$(jq -er '
+              if type == "object" then
+                if (.disposition | type) == "string" then .disposition
+                elif .status == "HOLD" then "hold"
+                else empty end
+              else empty end
+            ' <<<"$summary" 2>/dev/null); then
+            echo "disposition=hold" >> "$GITHUB_OUTPUT"
+            echo "reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED" >> "$GITHUB_OUTPUT"
+            echo "::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:SOURCE_REVIEW_REUSE_DISCOVERY_FAILED"
+            exit 1
+          fi
+          reason=$(jq -er '.reason // empty' <<<"$summary" 2>/dev/null || true)
+          reason=${reason:-SOURCE_REVIEW_REUSE_REASON_MISSING}
+          index_discovery_used=$(jq -r '.index_discovery_used // false' <<<"$summary" 2>/dev/null || echo false)
+          source_indexed=$(jq -r '.source_indexed // false' <<<"$summary" 2>/dev/null || echo false)
+          [ "$index_discovery_used" = "true" ] || index_discovery_used=false
+          [ "$source_indexed" = "true" ] || source_indexed=false
+          echo "index_discovery_used=$index_discovery_used" >> "$GITHUB_OUTPUT"
+          echo "source_indexed=$source_indexed" >> "$GITHUB_OUTPUT"
+          if [ "$reuse_status" -ne 0 ] && [ "$disposition" != "hold" ]; then
+            disposition=hold
+            reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED
+          fi
           echo "disposition=$disposition" >> "$GITHUB_OUTPUT"
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
           echo "diff_sha=$diff_sha" >> "$GITHUB_OUTPUT"
@@ -408,7 +463,7 @@ jobs:
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           case "$disposition" in
             reuse)
-              artifact_id=$(jq -er '.artifact_id' <<<"$summary")
+              artifact_id=$(jq -er '.artifact_id' "$RUNNER_TEMP/reuse/reuse-summary.json")
               [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
                 echo "::error::SOURCE_REVIEW_ARTIFACT_ID_INVALID"; exit 1;
               }
@@ -421,7 +476,7 @@ jobs:
               cp "$RUNNER_TEMP/reuse/source-review-run.json" \
                 "$RUNNER_TEMP/source-review-run.json"
               echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
-              echo "::notice::SOURCE_REVIEW_RECEIPT_REUSED:$reason artifact_id=$artifact_id"
+              echo "::notice::SOURCE_REVIEW_RECEIPT_REUSED:$reason"
               ;;
             absent)
               echo "artifact_id=" >> "$GITHUB_OUTPUT"
@@ -655,6 +710,91 @@ jobs:
             ${{ runner.temp }}/wow-v17-independent-source-review.json
             ${{ runner.temp }}/wow-v17-independent-source-review.json.sha256
 
+      - name: Build exact-head source-review discovery index
+        id: source_review_index
+        if: >-
+          always() &&
+          steps.target.outputs.pr_number != '' &&
+          steps.target.outputs.head_sha != '' &&
+          (steps.source_review_artifact.outputs.artifact-id != '' ||
+           (steps.reuse.outputs.artifact_id != '' && steps.reuse.outputs.source_indexed != 'true') ||
+           steps.reuse.outputs.index_discovery_used != 'true')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        shell: bash
+        env:
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+          HEAD_REF: ${{ steps.capture.outputs.head_ref }}
+          BASE_SHA: ${{ steps.reuse.outputs.base_sha }}
+          DIFF_SHA: ${{ steps.reuse.outputs.diff_sha }}
+          POLICY_MODE: ${{ steps.policy.outputs.mode }}
+          SOURCE_ARTIFACT_ID: ${{ steps.source_review_artifact.outputs.artifact-id || steps.reuse.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          source_run_id=""
+          source_run_attempt=""
+          if [ -n "${SOURCE_ARTIFACT_ID:-}" ]; then
+            test -s "$RUNNER_TEMP/source-review-run.json" || {
+              echo "::error::SOURCE_REVIEW_INDEX_SOURCE_RUN_MISSING"; exit 1;
+            }
+            source_run_id=$(jq -er '.id' "$RUNNER_TEMP/source-review-run.json")
+            source_run_attempt=$(jq -er '.run_attempt' "$RUNNER_TEMP/source-review-run.json")
+            [[ "$SOURCE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || {
+              echo "::error::SOURCE_REVIEW_INDEX_SOURCE_ARTIFACT_ID_INVALID"; exit 1;
+            }
+            [[ "$source_run_id" =~ ^[1-9][0-9]*$ && "$source_run_attempt" =~ ^[1-9][0-9]*$ ]] || {
+              echo "::error::SOURCE_REVIEW_INDEX_SOURCE_RUN_INVALID"; exit 1;
+            }
+          fi
+          identity=null
+          if [[ "${BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]] && \
+             [[ "${DIFF_SHA:-}" =~ ^[a-f0-9]{64}$ ]] && \
+             [ -n "${HEAD_REF:-}" ] && [ -n "${POLICY_MODE:-}" ]; then
+            identity=$(jq -nce \
+              --arg repository "$GITHUB_REPOSITORY" \
+              --argjson pr_number "$PR_NUMBER" \
+              --arg head_sha "$HEAD_SHA" \
+              --arg head_ref "$HEAD_REF" \
+              --arg base_sha "$BASE_SHA" \
+              --arg diff_sha256 "$DIFF_SHA" \
+              --arg policy_mode "$POLICY_MODE" \
+              '{repository:$repository,pr_number:$pr_number,head_sha:$head_sha,head_ref:$head_ref,
+                base_sha:$base_sha,diff_sha256:$diff_sha256,policy_mode:$policy_mode,
+                reviewer_identity:"gemini-generative-api",trust_root_version:1}')
+          fi
+          jq -nce \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --argjson pr_number "$PR_NUMBER" \
+            --arg head_sha "$HEAD_SHA" \
+            --argjson evidence_identity "$identity" \
+            --argjson index_run_id "$GITHUB_RUN_ID" \
+            --argjson index_run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg source_artifact_id "${SOURCE_ARTIFACT_ID:-}" \
+            --arg source_run_id "$source_run_id" \
+            --arg source_run_attempt "$source_run_attempt" \
+            '{schema_version:1,repository:$repository,pr_number:$pr_number,head_sha:$head_sha,
+              evidence_identity:$evidence_identity,index_run_id:$index_run_id,
+              index_run_attempt:$index_run_attempt,
+              source_review_artifact_id:(if $source_artifact_id == "" then null else ($source_artifact_id|tonumber) end),
+              source_review_run_id:(if $source_run_id == "" then null else ($source_run_id|tonumber) end),
+              source_review_run_attempt:(if $source_run_attempt == "" then null else ($source_run_attempt|tonumber) end)}' \
+            > "$RUNNER_TEMP/wow-v17-independent-source-review-index.json"
+          sha256sum "$RUNNER_TEMP/wow-v17-independent-source-review-index.json" | \
+            cut -d' ' -f1 > "$RUNNER_TEMP/wow-v17-independent-source-review-index.json.sha256"
+
+      - name: Upload exact-head source-review discovery index
+        id: source_review_index_artifact
+        if: always() && steps.source_review_index.outcome == 'success'
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wow-v17-independent-source-review-index-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/wow-v17-independent-source-review-index.json
+            ${{ runner.temp }}/wow-v17-independent-source-review-index.json.sha256
+
       - name: Mint dedicated semantic reviewer App token
         id: reviewer_app
         continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
@@ -715,6 +855,8 @@ jobs:
           steps.policy.outcome != 'failure' &&
           steps.policy_receipt.outcome != 'failure' &&
           steps.policy_artifact.outcome != 'failure' &&
+          steps.source_review_index.outcome != 'failure' &&
+          steps.source_review_index_artifact.outcome != 'failure' &&
           steps.readiness.outcome != 'failure' &&
           steps.lifecycle.outcome != 'failure' &&
           (steps.policy.outputs.mode == 'provider_advisory' ||
@@ -844,6 +986,8 @@ jobs:
           RECHECK_OUTCOME: ${{ steps.recheck.outcome }}
           SOURCE_REVIEW_OUTCOME: ${{ steps.source_review.outcome }}
           SOURCE_REVIEW_ARTIFACT_OUTCOME: ${{ steps.source_review_artifact.outcome }}
+          SOURCE_REVIEW_INDEX_OUTCOME: ${{ steps.source_review_index.outcome }}
+          SOURCE_REVIEW_INDEX_ARTIFACT_OUTCOME: ${{ steps.source_review_index_artifact.outcome }}
           REVIEWER_APP_OUTCOME: ${{ steps.reviewer_app.outcome }}
           REVIEWER_ATTEST_OUTCOME: ${{ steps.reviewer_attest.outcome }}
           REVIEWER_VERIFY_OUTCOME: ${{ steps.reviewer_verify.outcome }}
@@ -865,7 +1009,7 @@ jobs:
               echo "::error::QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING"
               failed_step=decide
             else
-              for step in lifecycle readiness reuse review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
+              for step in lifecycle readiness reuse review_credential policy preflight capture review recheck source_review source_review_index source_review_index_artifact reviewer_app reviewer_attest reviewer_verify decide; do
                 case "$step" in
                   lifecycle) outcome="${LIFECYCLE_OUTCOME:-skipped}" ;;
                   readiness) outcome="${READINESS_OUTCOME:-skipped}" ;;
@@ -880,6 +1024,8 @@ jobs:
                   review) outcome="${REVIEW_OUTCOME:-skipped}" ;;
                   recheck) outcome="${RECHECK_OUTCOME:-skipped}" ;;
                   source_review) outcome="${SOURCE_REVIEW_OUTCOME:-skipped}" ;;
+                  source_review_index) outcome="${SOURCE_REVIEW_INDEX_OUTCOME:-skipped}" ;;
+                  source_review_index_artifact) outcome="${SOURCE_REVIEW_INDEX_ARTIFACT_OUTCOME:-skipped}" ;;
                   decide) outcome="${DECIDE_OUTCOME:-skipped}" ;;
                 esac
                 if [ "$outcome" = "failure" ]; then failed_step=$step; break; fi

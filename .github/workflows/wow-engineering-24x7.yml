@@ -1,7 +1,7 @@
 name: wow-engineering-24x7
 
 # One GitHub-native controller. Five-minute scheduled intake plus issues,
-# protected PR closure and explicit manual target are retained.
+# protected-main merges and explicit manual target are retained.
 # Do not trigger on every completed workflow: 2026-11-17 main receipts prove
 # workflow_run fan-out caused repeated overlapping intakes with issues-page-1
 # API failures. A regular five-minute scan already reconciles check completions.
@@ -11,9 +11,8 @@ on:
     - cron: "*/5 * * * *"
   issues:
     types: [opened, reopened, labeled, unlabeled, closed]
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
   workflow_dispatch:
     inputs:
       target_incident:
@@ -29,6 +28,8 @@ on:
       - ".github/workflows/wow-engineering-24x7.yml"
       - "artifacts/wow-engine/v17/engineering_24x7_selector.py"
       - "artifacts/wow-engine/test_engineering_24x7_selector.py"
+      - "artifacts/wow-engine/v17/engineering_resume_evidence.py"
+      - "artifacts/wow-engine/test_engineering_resume_evidence.py"
       - "artifacts/wow-engine/v17/engineering_delivery_pipeline.py"
       - "artifacts/wow-engine/test_engineering_delivery_pipeline.py"
       - "artifacts/wow-engine/v17/engineering_intake_api.py"
@@ -40,6 +41,7 @@ permissions:
   contents: read
   issues: read
   pull-requests: read
+  checks: read
 
 concurrency:
   # PR test jobs must not displace queued protected-main controller events.
@@ -55,6 +57,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
+      pull-requests: read
+      checks: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,6 +68,7 @@ jobs:
         run: |
           python artifacts/wow-engine/test_engineering_24x7_selector.py -v
           python artifacts/wow-engine/test_engineering_delivery_pipeline.py -v
+          python artifacts/wow-engine/test_engineering_resume_evidence.py -v
           python artifacts/wow-engine/test_engineering_intake_api.py -q
           python artifacts/wow-engine/test_engineering_intake_workflow.py -q
       - name: Exercise real GitHub intake in READ-ONLY shadow mode
@@ -76,9 +82,11 @@ jobs:
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json"
           python artifacts/wow-engine/v17/engineering_24x7_selector.py \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/engineering-issues.json" \
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json" \
+            --resume-evidence-main-sha "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" \
             --output "$RUNNER_TEMP/engineering-plan.json"
           {
             echo "### Read-only live intake proof (NO DISPATCH)"
@@ -103,6 +111,7 @@ jobs:
             python artifacts/wow-engine/v17/engineering_delivery_pipeline.py \
               --pr "$RUNNER_TEMP/shadow-pr.json" \
               --checks "$RUNNER_TEMP/shadow-checks.json" \
+              --semantic-required "$(python artifacts/wow-engine/v17/engineering_resume_evidence.py --pr "$shadow_pr")" \
               --head-sha "$shadow_sha" --output "$RUNNER_TEMP/shadow-decision.json"
             {
               echo "### Real PR resume evidence (SHADOW ONLY)"
@@ -145,6 +154,7 @@ jobs:
         id: plan
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_INCIDENT: ${{ inputs.target_incident }}
           RETRY_AFTER_RUN_ID: ${{ inputs.retry_after_run_id }}
         run: |
@@ -161,9 +171,11 @@ jobs:
             args+=(--retry-after-run-id "$RETRY_AFTER_RUN_ID")
           fi
           python artifacts/wow-engine/v17/engineering_24x7_selector.py \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/engineering-issues.json" \
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json" \
+            --resume-evidence-main-sha "$GITHUB_SHA" \
             --output "$RUNNER_TEMP/engineering-plan.json" "${args[@]}"
           action=$(jq -r '.action' "$RUNNER_TEMP/engineering-plan.json")
           incident=$(jq -r '.incident // ""' "$RUNNER_TEMP/engineering-plan.json")
@@ -178,6 +190,7 @@ jobs:
             echo "- Action: $action"
             echo "- Canonical issue: ${incident:-none}"
             echo "- Existing PR: ${pr:-none}"
+            jq -r '"- Reason: \(.reason)", (.resume_held[]? | "- Held PR #\(.pr) (#\(.incident)): \(.decision); re-entry \(.reentry_trigger)")' "$RUNNER_TEMP/engineering-plan.json"
             echo "- Protected main: $GITHUB_SHA"
             echo "- Cutover enabled: ${{ vars.WOW_24X7_ACTIVE == 'true' }}"
             echo "- Old writers retired: ${{ vars.WOW_24X7_LEGACY_ROUTES_OFF == 'true' }}"
@@ -185,7 +198,13 @@ jobs:
             echo "- Cursor: permanently excluded"
             echo "- Betting: can_execute=false; V17_TERMINAL_REDUCER"
           } >> "$GITHUB_STEP_SUMMARY"
-
+      - name: Retain the selection receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engineering-selection-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/engineering-plan.json
+          if-no-files-found: error
+          retention-days: 14
 
   resume:
     # Complete the previously missing RESUME_PR stage without invoking a
@@ -240,8 +259,10 @@ jobs:
           gh api --paginate "/repos/$GITHUB_REPOSITORY/commits/$TARGET_SHA/check-runs?per_page=100&filter=all&check_name=WOW%20Independent%20Security%20Review" \
             --jq '.check_runs[]' | jq -s '.' > "$RUNNER_TEMP/qa-history.json"
           jq -s '.[0] + .[1]' "$RUNNER_TEMP/latest-checks.json" "$RUNNER_TEMP/qa-history.json" > "$RUNNER_TEMP/checks.json"
+          semantic_required=$(python artifacts/wow-engine/v17/engineering_resume_evidence.py --pr "$TARGET_PR")
           python artifacts/wow-engine/v17/engineering_delivery_pipeline.py \
             --pr "$RUNNER_TEMP/pr.json" --checks "$RUNNER_TEMP/checks.json" \
+            --semantic-required "$semantic_required" \
             --head-sha "$TARGET_SHA" --output "$RUNNER_TEMP/delivery-decision.json"
           decision=$(jq -r '.decision' "$RUNNER_TEMP/delivery-decision.json")
           action=$(jq -r '.next_action' "$RUNNER_TEMP/delivery-decision.json")
@@ -281,6 +302,7 @@ jobs:
       actions: write
       contents: read
       issues: read
+      pull-requests: read
     concurrency:
       group: wow-v17-engineering-implementation-single-writer
       cancel-in-progress: false
@@ -328,6 +350,7 @@ jobs:
             retry_args+=(--retry-after-run-id "$RETRY_AFTER_RUN_ID")
           fi
           python artifacts/wow-engine/v17/engineering_24x7_selector.py \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/issues.json" --prs "$RUNNER_TEMP/prs.json" \
             --runs "$RUNNER_TEMP/runs.json" --target "$INCIDENT" \
             --output "$RUNNER_TEMP/current-plan.json" "${retry_args[@]}"

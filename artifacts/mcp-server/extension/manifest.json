@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "WOW V17 \u00d7 PropsMadness \u2014 One-Click Research",
+  "version": "3.3.0",
+  "description": "Simplified one-click WOW-first multi-sport research interface. Requires authenticated WOW candidate handoff; PM coverage: NFL, NBA, WNBA, MLB.",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "scripting",
+    "storage",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://propsmadness.com/*",
+    "https://www.propsmadness.com/*",
+    "https://site.api.espn.com/*",
+    "https://wow-v17-mcp-candidate-0979556.onrender.com/*"
+  ],
+  "action": {
+    "default_title": "Open WOW V17 PropsMadness Research Intelligence"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

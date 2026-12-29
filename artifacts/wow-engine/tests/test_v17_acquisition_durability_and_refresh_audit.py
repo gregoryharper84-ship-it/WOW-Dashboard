@@ -39,6 +39,12 @@ class _Query:
             self.run_id = value
         return self
 
+    def gte(self, *_args, **_kwargs):
+        return self
+
+    def lt(self, *_args, **_kwargs):
+        return self
+
     def order(self, *_args, **_kwargs):
         return self
 

@@ -1,4 +1,4 @@
-"""GET-only two-service production observation for native CI-gated Render deploys.
+"""GET-only production observation for the governed web release and CI-gated worker.
 
 Never deploys, approves, merges, or self-certifies the V17 model.
 A current GitHub main SHA + successful CI is necessary but not a SIRT
@@ -27,9 +27,10 @@ SERVICES = {
     "web": "srv-da7sa9gu01pc73brt80g",
     "worker": "srv-dapkbc0473hc73c1978g",
 }
+EXPECTED_AUTO_DEPLOY_TRIGGERS = {"web": "off", "worker": "checksPass"}
 SHA = re.compile(r"^[0-9a-f]{40}$")
-# A freshly merged main SHA cannot be live until the deploy completes (Render's
-# native checksPass trigger, which used to run that build, was retired
+# A freshly merged main SHA cannot be live until the deploy completes (the web
+# service native checksPass trigger was retired; the worker remains CI-gated).
 # 2026-11-25). Inside this bounded window ONLY, a Render live-SHA mismatch is a
 # typed PENDING observation instead of a failing check on the very commit being
 # deployed (which would deny the deploy it is waiting for).
@@ -103,7 +104,7 @@ def classify_readback(*, target_sha: str, main_sha: str,
         if (service.get("id") != service_id
                 or service.get("branch") != "main"
                 or service.get("repo") != "https://github.com/" + REPO
-                or service.get("autoDeployTrigger") != "checksPass"):
+                or service.get("autoDeployTrigger") != EXPECTED_AUTO_DEPLOY_TRIGGERS[role]):
             raise ReadbackHold("RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:" + role)
         actual_sha, deploy_id = _live_deploy(deploys.get(role), role)
         if actual_sha != target_sha or not deploy_id:

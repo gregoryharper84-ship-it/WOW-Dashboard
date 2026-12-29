@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WOW V17 Daily Candidate Handoff",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated_at_utc",
+    "governance",
+    "sports_scanned",
+    "candidates",
+    "slips"
+  ],
+  "properties": {
+    "schema": {
+      "const": "wow.v17.daily-candidate-handoff.v1"
+    },
+    "generated_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "governance": {
+      "type": "object",
+      "required": [
+        "can_execute",
+        "authority"
+      ],
+      "properties": {
+        "can_execute": {
+          "const": false
+        },
+        "authority": {
+          "const": "V17_TERMINAL_REDUCER"
+        }
+      }
+    },
+    "sports_scanned": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "candidate_id",
+          "league",
+          "player",
+          "market",
+          "line",
+          "direction",
+          "model_id",
+          "score_receipt_id",
+          "probability",
+          "terminal_status",
+          "rank_eligible",
+          "display_authorized"
+        ],
+        "properties": {
+          "candidate_id": {
+            "type": "string"
+          },
+          "league": {
+            "type": "string"
+          },
+          "player": {
+            "type": "string"
+          },
+          "market": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "direction": {
+            "enum": [
+              "MORE",
+              "LESS"
+            ]
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "score_receipt_id": {
+            "type": "string"
+          },
+          "probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "terminal_status": {
+            "type": "string"
+          },
+          "rank_eligible": {
+            "const": true
+          },
+          "display_authorized": {
+            "const": true
+          }
+        }
+      }
+    },
+    "slips": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "slip_id",
+          "candidate_ids",
+          "rank_eligible",
+          "display_authorized"
+        ],
+        "properties": {
+          "slip_id": {
+            "type": "string"
+          },
+          "candidate_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2
+          },
+          "rank_eligible": {
+            "const": true
+          },
+          "display_authorized": {
+            "const": true
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

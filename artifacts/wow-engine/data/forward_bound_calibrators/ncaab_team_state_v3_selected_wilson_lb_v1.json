@@ -1,0 +1,147 @@
+{
+  "binding": {
+    "artifact_checksum": "a56d3a074165b86fbfa8965921695d718d71f3bb95bbce9d24feba18297beecf",
+    "candidate_calibrator_method": "IDENTITY_RAW_PROBABILITY_V1",
+    "candidate_id": "6f0b2b57-3c0e-4c55-9d0a-5b3e7a1c2d31",
+    "cohort_role": "CHALLENGER",
+    "league": "NCAAB",
+    "market_family": "OUTRIGHT_WINNER",
+    "model_artifact_version": "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V3_85f58f6daa9f7eed_bc8c33ca6b2c",
+    "registration_id": "b1d4e8a2-7f36-4a9c-8e15-2c6d9f0a4b73",
+    "sport": "NCAAB"
+  },
+  "bins": [
+    {
+      "bin_index": 0,
+      "n": 563,
+      "raw_max": 0.5397617941847191,
+      "raw_mean": 0.519846147295949,
+      "raw_min": 0.5000005986864781,
+      "wilson_lower": 0.46325088627981276,
+      "wilson_upper": 0.5455699222940741,
+      "wins": 284
+    },
+    {
+      "bin_index": 1,
+      "n": 563,
+      "raw_max": 0.5786728991402166,
+      "raw_mean": 0.5586515762804599,
+      "raw_min": 0.5400182609502555,
+      "wilson_lower": 0.5200106359360063,
+      "wilson_upper": 0.6017165223836297,
+      "wins": 316
+    },
+    {
+      "bin_index": 2,
+      "n": 563,
+      "raw_max": 0.6192779167825635,
+      "raw_mean": 0.5993552458351715,
+      "raw_min": 0.5786996742538255,
+      "wilson_lower": 0.5575522377933881,
+      "wilson_upper": 0.6382697125468957,
+      "wins": 337
+    },
+    {
+      "bin_index": 3,
+      "n": 563,
+      "raw_max": 0.6586256705056737,
+      "raw_mean": 0.6390286189259063,
+      "raw_min": 0.6193154107121004,
+      "wilson_lower": 0.5989470997980114,
+      "wilson_upper": 0.6780262894220296,
+      "wins": 360
+    },
+    {
+      "bin_index": 4,
+      "n": 563,
+      "raw_max": 0.6999366565405725,
+      "raw_mean": 0.6789028023757263,
+      "raw_min": 0.6586898125130999,
+      "wilson_lower": 0.6588856185576477,
+      "wilson_upper": 0.7345224438376974,
+      "wins": 393
+    },
+    {
+      "bin_index": 5,
+      "n": 563,
+      "raw_max": 0.7448131286066622,
+      "raw_mean": 0.722231532856341,
+      "raw_min": 0.7000157519362468,
+      "wilson_lower": 0.6680278565787865,
+      "wilson_upper": 0.7430218229643317,
+      "wins": 398
+    },
+    {
+      "bin_index": 6,
+      "n": 563,
+      "raw_max": 0.791521779293179,
+      "raw_mean": 0.7676470212675988,
+      "raw_min": 0.744912791312353,
+      "wilson_lower": 0.7381051916023929,
+      "wilson_upper": 0.8070207782638026,
+      "wins": 436
+    },
+    {
+      "bin_index": 7,
+      "n": 563,
+      "raw_max": 0.8428420988865273,
+      "raw_mean": 0.8169363232926536,
+      "raw_min": 0.791524465547691,
+      "wilson_lower": 0.762354255540413,
+      "wilson_upper": 0.8286399189099931,
+      "wins": 449
+    },
+    {
+      "bin_index": 8,
+      "n": 562,
+      "raw_max": 0.9063307568545405,
+      "raw_mean": 0.8720892995992752,
+      "raw_min": 0.8431951895225208,
+      "wilson_lower": 0.8591391681206266,
+      "wilson_upper": 0.9113946858474002,
+      "wins": 499
+    },
+    {
+      "bin_index": 9,
+      "n": 562,
+      "raw_max": 0.9995877830375456,
+      "raw_mean": 0.9539048771269403,
+      "raw_min": 0.9065877064354777,
+      "wilson_lower": 0.9564329589864532,
+      "wilson_upper": 0.983759725213066,
+      "wins": 547
+    }
+  ],
+  "bins_sha256": "7fb0892b4b8b1fec171e850595ed9d8ae0d18699278e2ebf72f855d1f5a17156",
+  "bound_calibrator_id": "NCAAB_TEAM_STATE_V3_SELECTED_WILSON_LB_V1",
+  "can_execute": false,
+  "fit": {
+    "block": "CANDIDATE_CHRONOLOGICAL_CALIBRATION_BLOCK",
+    "first_event_start": "2024-11-19T00:30:00+00:00",
+    "fit_dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323",
+    "forward_rows_used": false,
+    "index_end_exclusive": 22513,
+    "index_start": 16885,
+    "last_event_start": "2025-11-10T17:00:00+00:00",
+    "n": 5628,
+    "registered_training_dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323",
+    "rows_total": 28142,
+    "test_block_used": false
+  },
+  "mapping": "NEAREST_RAW_MEAN_V1",
+  "max_bins": 10,
+  "method": "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1",
+  "probability_publishable": false,
+  "replay_untouched_test_block": {
+    "first_event_start": "2025-11-10T23:30:00+00:00",
+    "last_event_start": "2026-04-07T00:50:00+00:00",
+    "lower_bound_reliability_gap": 0.024303875053657054,
+    "mean_lower_bound": 0.6818606301870607,
+    "n": 5629,
+    "raw_brier": 0.18797662784489758,
+    "registered_raw_brier": 0.18797662784489758,
+    "selected_hit_rate": 0.7061645052407177
+  },
+  "selected_side_rule": "HIGHER_PROBABILITY_TEAM_TIES_HOME_V1",
+  "wilson_z": 1.959963984540054
+}

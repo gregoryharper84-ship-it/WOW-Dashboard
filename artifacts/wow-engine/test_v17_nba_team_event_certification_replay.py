@@ -1249,3 +1249,76 @@ def test_nba_replay_keeps_source_flags_false_when_archive_table_absent():
         "SOURCE_PAYLOAD_ARCHIVE_TABLE_ABSENT",
         "SOURCE_PAYLOAD_ARCHIVES_EMPTY",
     }
+
+
+def _bound_fixture():
+    """Fixture whose model is linked to the exact stored games, with tip times."""
+    tables = _fixture()
+    for row in tables["wow_nba_training_games"]:
+        row["scheduled_start_utc"] = f"{str(row['game_date'])[:10]}T20:00:00+00:00"
+    artifact = tables["wow_basketball_team_event_model_artifacts"][0]
+    artifact["training_dataset_hash"] = "a" * 64
+    artifact["training_code_sha"] = "b" * 40
+    artifact["ordered_corpus_manifest_sha256"] = nba_replay_module.ordered_corpus_manifest_sha256(
+        tables["wow_nba_training_games"], tables["wow_nba_pregame_feature_rows"]
+    )
+    return tables
+
+
+def test_corpus_is_ready_when_data_is_present_without_source_proof():
+    """Owner decision 2026-12-20: present, consistent data is enough (#1950)."""
+    report = run_nba_team_event_certification_replay(_DB(_bound_fixture()))
+    corpus = report["pregame_corpus"]
+
+    assert report["pregame_corpus_ready"] is True
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" not in report["blockers"]
+    # The receipt still says plainly that no source proof exists.
+    assert corpus["source_proof_required"] is False
+    assert corpus["source_proof_policy"] == "OWNER_DATA_PRESENT_V1"
+    assert corpus["source_payload_raw_bytes_persisted"] is False
+    assert corpus["source_payload_hash_independently_recomputable"] is False
+    assert corpus["event_start_independently_attested"] is False
+    assert corpus["official_settlement_attestation_persisted"] is False
+    # Dropping the proof never certifies, promotes, publishes or executes.
+    assert report["automatic_certification"] is False
+    assert report["automatic_promotion"] is False
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_corpus_is_held_when_any_tip_time_is_missing():
+    tables = _bound_fixture()
+    tables["wow_nba_training_games"][0]["scheduled_start_utc"] = None
+    report = run_nba_team_event_certification_replay(_DB(tables))
+
+    assert report["pregame_corpus_ready"] is False
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in report["blockers"]
+
+
+def test_corpus_is_held_when_any_score_is_missing():
+    tables = _bound_fixture()
+    tables["wow_nba_training_games"][0]["home_score"] = None
+    report = run_nba_team_event_certification_replay(_DB(tables))
+
+    assert report.get("pregame_corpus_ready") is not True
+    assert report.get("exact_bundle_match") is not True
+
+
+def test_corpus_is_held_when_the_model_is_not_linked_to_the_stored_games():
+    tables = _bound_fixture()
+    tables["wow_basketball_team_event_model_artifacts"][0][
+        "ordered_corpus_manifest_sha256"
+    ] = "c" * 64
+    report = run_nba_team_event_certification_replay(_DB(tables))
+
+    assert report["pregame_corpus_ready"] is False
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in report["blockers"]
+
+
+def test_corpus_is_held_when_a_stored_feature_does_not_match_its_game():
+    tables = _bound_fixture()
+    tables["wow_nba_pregame_feature_rows"][0]["feature_payload_sha256"] = "f" * 64
+    report = run_nba_team_event_certification_replay(_DB(tables))
+
+    assert report["pregame_corpus_ready"] is False
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in report["blockers"]
