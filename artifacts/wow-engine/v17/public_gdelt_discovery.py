@@ -165,11 +165,18 @@ def discover(at: datetime | None = None, *, sport: str | None = None,
         else:
             fallback_status = fallback.code or "SOURCE_FALLBACK_FAILED"
     articles = result.data.get("articles", []) if isinstance(result.data, dict) else []
+    source_code = result.code
+    source_ok = bool(result.ok and articles)
+    if result.ok and not articles:
+        # A 200 with zero usable articles is never healthy source status.
+        source_code = "SOURCE_NO_VALID_NEWS"
+        if acquisition_path != "GDELT_DOC":
+            fallback_status = "SOURCE_NO_VALID_NEWS"
     active_keys = list(active_sport_keys(at))
     return {
         "schema_version": "wow.v17.public_news_receipt.v1",
-        "source_status": "OK" if result.ok else "BLOCKED",
-        "source_code": result.code,
+        "source_status": "OK" if source_ok else "BLOCKED",
+        "source_code": source_code,
         "sport_key": sport_key,
         "source_observed_at": result.observed_at,
         "articles": articles,
