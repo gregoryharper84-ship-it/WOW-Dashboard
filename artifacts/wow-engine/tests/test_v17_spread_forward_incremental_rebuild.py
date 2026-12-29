@@ -150,3 +150,11 @@ def test_rows_without_a_stored_time_force_full_reads():
         ledger.feature_rows_read = 0
         shadow.load_ncaaf_forward_context(ledger)
         assert ledger.feature_rows_read == 14
+
+
+def test_read_position_never_moves_back_when_nothing_new_is_returned():
+    games = _games(12)
+    shadow.load_ncaaf_forward_context(_Ledger(_history(10, games), games))
+    before = shadow._VERIFIED_FEATURE_LEDGER.read_through
+    shadow.load_ncaaf_forward_context(_Ledger([], games))
+    assert shadow._VERIFIED_FEATURE_LEDGER.read_through == before == DAY0 + timedelta(days=9)

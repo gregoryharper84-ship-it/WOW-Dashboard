@@ -191,14 +191,18 @@ def load_ncaaf_settled_events(client: Any) -> list[dict[str, Any]]:
     return events
 
 
-def _verified_feature_ledger(rows: Sequence[Mapping[str, Any]]) -> _VerifiedFeatureLedger | None:
+def _verified_feature_ledger(
+    rows: Sequence[Mapping[str, Any]], known: _VerifiedFeatureLedger | None
+) -> _VerifiedFeatureLedger | None:
     """Keep the first copy of each event, as the adapter does. None forces a full read."""
     if not rows or any(row.get("created_at") is None for row in rows):
         return None
     first: dict[str, dict[str, Any]] = {}
     for row in rows:
         first.setdefault(_ncaaf_raw_event_id(row.get("official_event_id")), dict(row))
-    return _VerifiedFeatureLedger(tuple(first.values()), max(_dt(row["created_at"]) for row in rows))
+    # The kept copies are the oldest ones, so never move back to their times.
+    times = [_dt(row["created_at"]) for row in rows] + ([known.read_through] if known else [])
+    return _VerifiedFeatureLedger(tuple(first.values()), max(times))
 
 
 def load_ncaaf_forward_context(client: Any) -> tuple[list[MarginTrainingRow], list[dict[str, Any]]]:
@@ -218,7 +222,7 @@ def load_ncaaf_forward_context(client: Any) -> tuple[list[MarginTrainingRow], li
         )]
     game_rows = _load_ncaaf_persisted_game_rows(client)
     replay_rows = adapt_ncaaf_persisted_rows(feature_rows, game_rows)
-    _VERIFIED_FEATURE_LEDGER = _verified_feature_ledger(feature_rows)
+    _VERIFIED_FEATURE_LEDGER = _verified_feature_ledger(feature_rows, known)
     settled_events = _ncaaf_events_from_games(game_rows)
     if not replay_rows:
         raise SpreadChallengerUnavailable(
