@@ -73,6 +73,20 @@ _SETTLED_STATUSES = frozenset({
     "SETTLED_VOID_DNP",
     "SETTLED_VOID_NOT_STARTER",
 })
+_RECEIPT_FIELDS = (
+    "prediction_id",
+    "is_immutable_pregame",
+    "event_id",
+    "player",
+    "stat_type",
+    "period",
+    "line",
+    "direction",
+    "source_snapshot_id",
+    "model_timestamp",
+    "locked_at",
+    "event_start_time",
+)
 _HOLD_SETTLEMENT_STATUSES = frozenset({
     "IDENTITY_UNRESOLVED",
     "OFFICIAL_PLAYER_STAT_ROW_MISSING",
@@ -135,20 +149,6 @@ def _unique_match_count(value: Any) -> int | None:
     return None
 
 
-def _receipt_is_immutable_pregame(lookup: Mapping[str, Any]) -> bool:
-    if lookup.get("is_immutable_pregame") is True:
-        return True
-    matches = lookup.get("matches")
-    if (
-        isinstance(matches, list)
-        and len(matches) == 1
-        and isinstance(matches[0], Mapping)
-        and matches[0].get("is_immutable_pregame") is True
-    ):
-        return True
-    return False
-
-
 def _aware(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         stamp = value
@@ -163,6 +163,84 @@ def _aware(value: Any) -> datetime | None:
     if stamp.tzinfo is None or stamp.utcoffset() is None:
         return None
     return stamp.astimezone(timezone.utc)
+
+
+def _receipt_field_key(field: str, value: Any, sport: str) -> Any:
+    if field == "is_immutable_pregame":
+        return value is True
+    if field == "line":
+        return _line_key(value)
+    if field in {"model_timestamp", "locked_at", "event_start_time"}:
+        return _aware(value)
+    if field == "stat_type":
+        return normalize_prop_stat(sport, str(value))
+    if field == "player":
+        return _player_key(value)
+    if field in {"period", "direction"}:
+        return _text(value).upper()
+    return _text(value)
+
+
+def _receipt_view(lookup: Mapping[str, Any], sport: str) -> tuple[dict[str, Any], bool]:
+    """Flatten one lookup outcome and report whether its levels disagree.
+
+    The lookup runtime nests the persisted row under ``matches[0].prediction``.
+    Every level that states a field must state the same value, so a top-level
+    claim cannot hide a contradictory nested receipt.
+    """
+    layers = [dict(lookup)]
+    contradictory = False
+    matches = lookup.get("matches")
+    if matches is not None:
+        if isinstance(matches, list) and len(matches) == 1 and isinstance(matches[0], Mapping):
+            layers += [dict(matches[0]), _mapping(matches[0].get("prediction"))]
+        else:
+            contradictory = True
+
+    view: dict[str, Any] = {}
+    for field in _RECEIPT_FIELDS:
+        names = ("prediction_id", "governed_prediction_id") if field == "prediction_id" else (field,)
+        stated = [
+            layer[name]
+            for layer in layers
+            for name in names
+            if layer.get(name) is not None and layer.get(name) != ""
+        ]
+        if not stated:
+            continue
+        view[field] = stated[0]
+        if len({_receipt_field_key(field, value, sport) for value in stated}) > 1:
+            contradictory = True
+            if field == "is_immutable_pregame":
+                view[field] = False
+    return view, contradictory
+
+
+def _receipt_chronology_blockers(
+    receipt: Mapping[str, Any],
+    *,
+    captured: datetime | None,
+    start: datetime | None,
+    now: datetime | None,
+) -> list[str]:
+    """Require capture <= score <= lock <= kickoff from persisted times.
+
+    ``is_immutable_pregame`` alone is not enough: the lookup runtime compares
+    each time with kickoff but never compares the score time with the lock.
+    """
+    scored = _aware(receipt.get("model_timestamp"))
+    locked = _aware(receipt.get("locked_at"))
+    if scored is None or locked is None or captured is None or start is None or now is None:
+        return ["RECEIPT_CHRONOLOGY_UNPROVEN"]
+    kickoff = start
+    if receipt.get("event_start_time") is not None:
+        receipt_start = _aware(receipt.get("event_start_time"))
+        if receipt_start is None:
+            return ["RECEIPT_CHRONOLOGY_UNPROVEN"]
+        kickoff = min(start, receipt_start)
+    if not (captured <= scored <= locked <= kickoff and scored < kickoff and locked <= now):
+        return ["RECEIPT_CHRONOLOGY_INVALID"]
+    return []
 
 
 def _probability(value: Any) -> float | None:
@@ -477,6 +555,10 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
     now = _aware(packet.get("now"))
     prediction_id = _text(packet.get("prediction_id"))
     settlement = classify_settlement_result(packet.get("settlement"))
+    lookup = _mapping(packet.get("receipt_lookup"))
+    receipt, receipt_contradictory = _receipt_view(lookup, identity["sport"])
+    model_scored_at = _aware(receipt.get("model_timestamp"))
+    captured = start = None
     settlement_bound = bool(
         settlement["reconciled"]
         and prediction_id
@@ -520,22 +602,15 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
                 blockers.append("SNAPSHOT_NOT_PREGAME")
             if captured > now:
                 blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
-            scored_at = _aware(packet.get("scored_at"))
-            if now < start or not settlement_bound:
-                freshness_anchor = now
-            elif scored_at is None:
-                # Postgame acceptance keeps the pregame capture rule. Game
-                # duration alone does not make a snapshot that was fresh at
-                # scoring time stale.
-                freshness_anchor = None
-            elif scored_at < start and captured <= scored_at:
-                freshness_anchor = scored_at
-            else:
+            # Before settlement, age runs to now. Afterwards only the persisted
+            # score time counts, because game duration does not make a snapshot
+            # that was fresh when scored stale.
+            anchors = [] if settlement_bound and now >= start else [now]
+            if model_scored_at is not None:
+                anchors.append(model_scored_at)
+            if not anchors:
                 blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
-                freshness_anchor = None
-            if freshness_anchor is not None and (
-                freshness_anchor - captured
-            ).total_seconds() > age_limit:
+            if any((anchor - captured).total_seconds() > age_limit for anchor in anchors):
                 blockers.append("SNAPSHOT_STALE")
             if start <= now and not settlement_bound:
                 blockers.append("EVENT_ALREADY_STARTED")
@@ -578,7 +653,6 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
     elif calibrated is not None and lower > calibrated:
         blockers.append("CALIBRATED_LOWER_BOUND_EXCEEDS_PROBABILITY")
 
-    lookup = _mapping(packet.get("receipt_lookup"))
     if not prediction_id:
         blockers.append("IMMUTABLE_RECEIPT_MISSING")
     if packet.get("duplicate_receipt_attempt") is True:
@@ -586,18 +660,24 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
     if not lookup:
         blockers.append("INDEPENDENT_RECEIPT_LOOKUP_MISSING")
     else:
-        lookup_prediction_id = _text(
-            lookup.get("prediction_id") or lookup.get("governed_prediction_id")
-        )
-        if lookup_prediction_id != prediction_id:
+        if receipt_contradictory:
+            blockers.append("RECEIPT_LOOKUP_CONTRADICTORY")
+        if _text(receipt.get("prediction_id")) != prediction_id:
             blockers.append("RECEIPT_LOOKUP_PREDICTION_MISMATCH")
         if _unique_match_count(lookup.get("match_count")) != 1:
             blockers.append("RECEIPT_LOOKUP_NOT_UNIQUE")
-        if not _receipt_is_immutable_pregame(lookup):
+        if receipt.get("is_immutable_pregame") is not True:
             blockers.append("RECEIPT_NOT_PROVEN_IMMUTABLE_PREGAME")
-        blockers.extend(_identity_blockers(identity, lookup, "RECEIPT"))
-        if _text(lookup.get("source_snapshot_id")) != scored_id:
+        blockers.extend(_identity_blockers(identity, receipt, "RECEIPT"))
+        if _text(receipt.get("source_snapshot_id")) != scored_id:
             blockers.append("RECEIPT_LOOKUP_SNAPSHOT_MISMATCH")
+        blockers.extend(
+            _receipt_chronology_blockers(receipt, captured=captured, start=start, now=now)
+        )
+        if packet.get("scored_at") is not None and (
+            model_scored_at is None or _aware(packet.get("scored_at")) != model_scored_at
+        ):
+            blockers.append("SCORED_AT_RECEIPT_MISMATCH")
 
     if not settlement["reconciled"]:
         blockers.append(settlement["classification"])

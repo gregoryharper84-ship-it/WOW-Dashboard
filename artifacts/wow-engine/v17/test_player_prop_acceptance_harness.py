@@ -13,6 +13,7 @@ from v17.player_prop_acceptance_harness import (
     nfl_post_deploy_acceptance_procedure,
     readiness_matrix,
 )
+from v17.prediction_receipt_lookup_runtime import _matched, _receipt as _runtime_receipt
 from v17.prop_capability_manifest import DECLARED_PROP_LANES
 
 
@@ -20,6 +21,8 @@ NOW = datetime(2026, 12, 15, 10, 46, tzinfo=timezone.utc)
 START = datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc)
 CAPTURED = datetime(2026, 12, 15, 10, 15, tzinfo=timezone.utc)
 OLDER = datetime(2026, 12, 15, 6, 15, tzinfo=timezone.utc)
+SCORED = datetime(2026, 12, 15, 10, 20, tzinfo=timezone.utc)
+LOCKED = datetime(2026, 12, 15, 10, 21, tzinfo=timezone.utc)
 
 
 def _snapshot(**overrides):
@@ -71,6 +74,8 @@ def _packet(**overrides):
             "line": "17.5",
             "direction": "LESS",
             "source_snapshot_id": "snap-latest",
+            "model_timestamp": SCORED.isoformat(),
+            "locked_at": LOCKED.isoformat(),
         },
         "settlement": {
             "status": "SETTLED",
@@ -82,6 +87,29 @@ def _packet(**overrides):
     }
     packet.update(overrides)
     return packet
+
+
+def _receipt(**overrides):
+    return {**_packet()["receipt_lookup"], **overrides}
+
+
+def _native_lookup(**row_overrides):
+    """The outcome shape returned by prediction_receipt_lookup_runtime."""
+    row = {
+        "prediction_id": "pred-1",
+        "event_id": "2026_15_SF_LAC",
+        "event_start_time": START.isoformat(),
+        "player": "KhaDarel Hodge",
+        "stat_type": "RECEIVING_YARDS",
+        "line": 17.5,
+        "direction": "LESS",
+        "source_snapshot_id": "snap-latest",
+        "created_at": LOCKED.isoformat(),
+        "model_timestamp": SCORED.isoformat(),
+        "locked_at": LOCKED.isoformat(),
+        **row_overrides,
+    }
+    return {**_matched("row-1", _runtime_receipt(row)), "period": "FULL_GAME"}
 
 
 def test_complete_nfl_packet_passes_scoring_gates_without_production_claim():
@@ -167,6 +195,8 @@ def test_wnba_complete_evidence_stays_hold_only():
             "line": "18.5",
             "direction": "MORE",
             "source_snapshot_id": "snap-latest",
+            "model_timestamp": SCORED.isoformat(),
+            "locked_at": LOCKED.isoformat(),
         },
     )
     receipt = evaluate_acceptance(packet)
@@ -398,10 +428,14 @@ def test_started_event_holds_until_bound_settlement_is_reconciled():
     assert "EVENT_ALREADY_STARTED" not in settled["blockers"]
     assert "SNAPSHOT_STALE" not in settled["blockers"]
 
+    scored_late = CAPTURED + timedelta(hours=7)
     stale_at_score = evaluate_acceptance(
         _packet(
             now=after_start.isoformat(),
-            scored_at=(CAPTURED + timedelta(hours=7)).isoformat(),
+            receipt_lookup=_receipt(
+                model_timestamp=scored_late.isoformat(),
+                locked_at=(scored_late + timedelta(minutes=1)).isoformat(),
+            ),
         )
     )
     assert "SNAPSHOT_STALE" in stale_at_score["blockers"]
@@ -430,6 +464,8 @@ def test_receipt_lookup_requires_immutable_pregame_and_safe_match_count():
                 "line": "17.5",
                 "direction": "LESS",
                 "source_snapshot_id": "snap-latest",
+                "model_timestamp": SCORED.isoformat(),
+                "locked_at": LOCKED.isoformat(),
                 "matches": [{"is_immutable_pregame": True}],
             }
         )
@@ -539,6 +575,8 @@ def test_mlb_nonstarter_voids_are_recognized_terminal_results():
                 "line": "5.5",
                 "direction": "MORE",
                 "source_snapshot_id": "snap-latest",
+                "model_timestamp": SCORED.isoformat(),
+                "locked_at": LOCKED.isoformat(),
             },
             settlement={
                 "status": "SETTLED_VOID_NOT_STARTER",
@@ -553,3 +591,82 @@ def test_mlb_nonstarter_voids_are_recognized_terminal_results():
     assert pitcher["acceptance_status"] == "PASSED"
     assert pitcher["production_operational_claim"] is False
     assert pitcher["settlement"]["official_result"] == "VOID_NOT_STARTING_PITCHER"
+
+
+def test_settled_packet_without_persisted_score_time_fails_closed():
+    after_start = (START + timedelta(hours=4)).isoformat()
+    for missing in ("model_timestamp", "locked_at"):
+        for value in (None, "", "2026-12-15T10:20:00", "not-a-time"):
+            held = evaluate_acceptance(
+                _packet(now=after_start, receipt_lookup=_receipt(**{missing: value}))
+            )
+            assert held["acceptance_status"] == "HOLD"
+            assert "RECEIPT_CHRONOLOGY_UNPROVEN" in held["blockers"]
+
+    # A caller-supplied time cannot stand in for the persisted one.
+    asserted = evaluate_acceptance(
+        _packet(
+            now=after_start,
+            scored_at=SCORED.isoformat(),
+            receipt_lookup=_receipt(model_timestamp=None),
+        )
+    )
+    assert "SNAPSHOT_FRESHNESS_UNPROVEN" in asserted["blockers"]
+
+
+def test_receipt_chronology_must_run_capture_score_lock_kickoff():
+    after_start = (START + timedelta(hours=4)).isoformat()
+    invalid = (
+        {"model_timestamp": (LOCKED + timedelta(seconds=1)).isoformat()},
+        {"model_timestamp": (CAPTURED - timedelta(seconds=1)).isoformat()},
+        {"locked_at": (START + timedelta(seconds=1)).isoformat()},
+        {"event_start_time": SCORED.isoformat()},
+    )
+    for overrides in invalid:
+        held = evaluate_acceptance(
+            _packet(now=after_start, receipt_lookup=_receipt(**overrides))
+        )
+        assert held["acceptance_status"] == "HOLD", overrides
+        assert "RECEIPT_CHRONOLOGY_INVALID" in held["blockers"], overrides
+
+    future_lock = evaluate_acceptance(
+        _packet(receipt_lookup=_receipt(locked_at=(NOW + timedelta(minutes=1)).isoformat()))
+    )
+    assert "RECEIPT_CHRONOLOGY_INVALID" in future_lock["blockers"]
+
+    disagreeing = evaluate_acceptance(_packet(scored_at=LOCKED.isoformat()))
+    assert "SCORED_AT_RECEIPT_MISMATCH" in disagreeing["blockers"]
+
+
+def test_native_lookup_shape_is_read_and_score_after_lock_is_held():
+    after_start = (START + timedelta(hours=4)).isoformat()
+    valid = evaluate_acceptance(_packet(now=after_start, receipt_lookup=_native_lookup()))
+    assert valid["acceptance_status"] == "PASSED"
+
+    lookup = _native_lookup(model_timestamp=(LOCKED + timedelta(minutes=5)).isoformat())
+    assert lookup["matches"][0]["is_immutable_pregame"] is True
+    held = evaluate_acceptance(_packet(now=after_start, receipt_lookup=lookup))
+    assert held["acceptance_status"] == "HOLD"
+    assert "RECEIPT_CHRONOLOGY_INVALID" in held["blockers"]
+
+
+def test_contradictory_nested_receipt_fails_closed():
+    nested_false = evaluate_acceptance(
+        _packet(receipt_lookup=_receipt(matches=[{"is_immutable_pregame": False}]))
+    )
+    assert "RECEIPT_NOT_PROVEN_IMMUTABLE_PREGAME" in nested_false["blockers"]
+    assert "RECEIPT_LOOKUP_CONTRADICTORY" in nested_false["blockers"]
+
+    contradictions = (
+        [{"governed_prediction_id": "pred-other"}],
+        [{"prediction": {"source_snapshot_id": "snap-other"}}],
+        [{"prediction": {"line": 18.5}}],
+        [{"prediction": {"locked_at": SCORED.isoformat()}}],
+        [],
+        [{"is_immutable_pregame": True}, {"is_immutable_pregame": True}],
+        "not-a-list",
+    )
+    for matches in contradictions:
+        held = evaluate_acceptance(_packet(receipt_lookup=_receipt(matches=matches)))
+        assert held["acceptance_status"] == "HOLD", matches
+        assert "RECEIPT_LOOKUP_CONTRADICTORY" in held["blockers"], matches
