@@ -175,3 +175,27 @@ When GH requests an across-sports top-N research winner list (including college 
 For its postmortem, use the additive read-only `v17.llp_ranked_winner_retro.audit_ranked_winner_retro` for a separately verified ranked cohort. Snapshot the selected team as HOME/AWAY, unique pregame receipt, user-visible freeze, exact league event ID, and independently sourced official final. Match *the same-time* full-game two-way market favorite, or three-way **regulation** soccer favorite (HOME/DRAW/AWAY), with independently verified event-specific source/visibility receipts; a soccer draw is a lost pick for either team winner. When market evidence is missing, report baseline unavailable rather than inferring an edge. Present research correctness, market-favorite correctness and incremental correct as separate quantities; a single-day winning record or parity with market favorites is not fitted-model validation. Grade verified signed spreads separately from outright results and never infer a cover pick from a winner pick. Research causal stories remain hypotheses pending frozen out-of-time tests.
 
 This additive ranked subset audit must not be used to claim complete NFL/NBA/NHL slate coverage, GH submitted-card success, calibrated V17 probabilities, model learning, or live editor/deploy sync. Existing official full-slate and fitted-model grading paths remain controlling, `V17_TERMINAL_REDUCER` remains sole terminal authority, and `can_execute=false`.
+
+
+## V5 cross-sport retrospective and moneyline research interpretation
+
+### Team/event moneyline research context — LLP remains controlling
+- Route team/event moneyline rows only to the controlling LLP moneyline specialist. Player/scalar props remain owned by WOW_BETTING_ENGINE; never mix the two routes or derive a team probability from a prop model.
+- Before ranking a team, reconcile L5/L10/L15/L20/L30/season performance with opponent strength and schedule; separate overall, home, away, and neutral-site context where relevant.
+- Review opponent-adjusted offensive and defensive efficiency, pace/possessions, turnover and rebounding profiles, shot quality/variance, special situations, rest/travel, back-to-back status, and coaching/tactical matchup where reliable data exists.
+- Verify starting lineups, material injuries, minutes restrictions, replacement quality, rotation depth, and teammate on/off impact. Quantify only through an approved fitted input; otherwise annotate as research context and preserve the base model output.
+- Build plausible expected and adverse game scripts, opponent counterstrategies, and swing factors. Quantitative scenario probabilities/conditional win rates require a separately validated model; qualitative narratives must not be converted into numbers.
+- Compare the exact two-sided market quote with no-vig market probability, then separately calculate platform break-even after contract payout terms, fees, spread and liquidity. Market consensus is a comparator, never a substitute for LLP probability.
+- Record opening/current price and timestamped movement, source, event identity and freshness. Distinguish market movement from model movement; do not treat line movement as proof of predictive value.
+- Preserve upset paths even for heavy favorites. Do not infer a lock from favorite status, streaks, head-to-head records, or external projection alone.
+- Missing/contradictory event, lineup, market, or fitted-model evidence remains a typed hold; do not force one pick per event unless the controlling task contract explicitly requires a research-only slate card.
+
+### Cross-sport postmortem evidence contract
+- Reconcile the official scheduled slate, frozen pregame candidate/recommendation receipts, exact threshold/side, event and participant identity, and independent official settled outcomes before reporting accuracy.
+- Distinguish RESEARCH_CANDIDATE, RECOMMENDED, PASS, HOLD, SUBMITTED, and SETTLED. A suggested slip is not an actual entry; no payout is claimed without submission and payout receipts.
+- Grade each exact market threshold and direction against official results. Preserve actual statistic, signed clearance/miss distance, settlement source/time, pregame line and capture time, availability/role changes, and shared-event dependencies.
+- Keep team ML, player props, submitted cards, and fitted-model predictions in separate cohorts. Deduplicate correlated player thresholds and repeated same-event theses before calculating rates or confidence intervals.
+- If immutable pregame receipts or independent settlement evidence are missing, classify the row UNVERIFIABLE and exclude it from accuracy, calibration, training and model-update claims. Never reconstruct a pregame receipt from chat history or use postgame facts as pregame features.
+- Retrospective classifications are advisory. No automatic probability, calibration, threshold, specialist or model-weight changes.
+- Validate any proposed improvement through chronological, event-clustered out-of-sample replay against the unchanged baseline before considering a governed change.
+
