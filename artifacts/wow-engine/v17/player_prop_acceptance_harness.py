@@ -223,24 +223,26 @@ def _receipt_chronology_blockers(
     start: datetime | None,
     now: datetime | None,
 ) -> list[str]:
-    """Require capture <= score <= lock <= kickoff from persisted times.
+    """Require capture <= score <= lock < kickoff from persisted times.
 
-    ``is_immutable_pregame`` alone is not enough: the lookup runtime compares
-    each time with kickoff but never compares the score time with the lock.
+    ``is_immutable_pregame`` alone is not enough: the lookup runtime accepts a
+    lock at kickoff and never compares the score time with the lock. Snapshot
+    and receipt must also state the same kickoff instant, because a lock that
+    precedes two different kickoffs does not prove which event was scored.
     """
+    blockers: list[str] = []
+    receipt_start = _aware(receipt.get("event_start_time"))
+    if start is None or receipt_start is None:
+        blockers.append("RECEIPT_EVENT_START_UNPROVEN")
+    elif receipt_start != start:
+        blockers.append("RECEIPT_EVENT_START_MISMATCH")
     scored = _aware(receipt.get("model_timestamp"))
     locked = _aware(receipt.get("locked_at"))
     if scored is None or locked is None or captured is None or start is None or now is None:
-        return ["RECEIPT_CHRONOLOGY_UNPROVEN"]
-    kickoff = start
-    if receipt.get("event_start_time") is not None:
-        receipt_start = _aware(receipt.get("event_start_time"))
-        if receipt_start is None:
-            return ["RECEIPT_CHRONOLOGY_UNPROVEN"]
-        kickoff = min(start, receipt_start)
-    if not (captured <= scored <= locked <= kickoff and scored < kickoff and locked <= now):
-        return ["RECEIPT_CHRONOLOGY_INVALID"]
-    return []
+        blockers.append("RECEIPT_CHRONOLOGY_UNPROVEN")
+    elif not (captured <= scored <= locked < start and locked <= now):
+        blockers.append("RECEIPT_CHRONOLOGY_INVALID")
+    return blockers
 
 
 def _probability(value: Any) -> float | None:
@@ -594,6 +596,10 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
             blockers.append("SNAPSHOT_BLOCKED")
         captured = _aware(snapshot.get("captured_at"))
         start = _aware(snapshot.get("event_start_time") or packet.get("event_start_time"))
+        if packet.get("event_start_time") is not None and (
+            start is None or _aware(packet.get("event_start_time")) != start
+        ):
+            blockers.append("SNAPSHOT_EVENT_START_MISMATCH")
         age_limit = _positive_seconds(packet.get("max_snapshot_age_seconds"))
         if captured is None or start is None or now is None or age_limit is None:
             blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")

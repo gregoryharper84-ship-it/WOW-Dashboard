@@ -76,6 +76,7 @@ def _packet(**overrides):
             "source_snapshot_id": "snap-latest",
             "model_timestamp": SCORED.isoformat(),
             "locked_at": LOCKED.isoformat(),
+            "event_start_time": START.isoformat(),
         },
         "settlement": {
             "status": "SETTLED",
@@ -197,6 +198,7 @@ def test_wnba_complete_evidence_stays_hold_only():
             "source_snapshot_id": "snap-latest",
             "model_timestamp": SCORED.isoformat(),
             "locked_at": LOCKED.isoformat(),
+            "event_start_time": START.isoformat(),
         },
     )
     receipt = evaluate_acceptance(packet)
@@ -466,6 +468,7 @@ def test_receipt_lookup_requires_immutable_pregame_and_safe_match_count():
                 "source_snapshot_id": "snap-latest",
                 "model_timestamp": SCORED.isoformat(),
                 "locked_at": LOCKED.isoformat(),
+                "event_start_time": START.isoformat(),
                 "matches": [{"is_immutable_pregame": True}],
             }
         )
@@ -577,6 +580,7 @@ def test_mlb_nonstarter_voids_are_recognized_terminal_results():
                 "source_snapshot_id": "snap-latest",
                 "model_timestamp": SCORED.isoformat(),
                 "locked_at": LOCKED.isoformat(),
+                "event_start_time": START.isoformat(),
             },
             settlement={
                 "status": "SETTLED_VOID_NOT_STARTER",
@@ -620,7 +624,7 @@ def test_receipt_chronology_must_run_capture_score_lock_kickoff():
         {"model_timestamp": (LOCKED + timedelta(seconds=1)).isoformat()},
         {"model_timestamp": (CAPTURED - timedelta(seconds=1)).isoformat()},
         {"locked_at": (START + timedelta(seconds=1)).isoformat()},
-        {"event_start_time": SCORED.isoformat()},
+        {"locked_at": START.isoformat()},
     )
     for overrides in invalid:
         held = evaluate_acceptance(
@@ -670,3 +674,60 @@ def test_contradictory_nested_receipt_fails_closed():
         held = evaluate_acceptance(_packet(receipt_lookup=_receipt(matches=matches)))
         assert held["acceptance_status"] == "HOLD", matches
         assert "RECEIPT_LOOKUP_CONTRADICTORY" in held["blockers"], matches
+
+
+def test_receipt_event_start_must_equal_the_snapshot_event_start():
+    after_start = (START + timedelta(hours=4)).isoformat()
+    for now in (NOW.isoformat(), after_start):
+        for shift in (timedelta(hours=1), timedelta(hours=-1), timedelta(seconds=1)):
+            held = evaluate_acceptance(
+                _packet(
+                    now=now,
+                    receipt_lookup=_receipt(event_start_time=(START + shift).isoformat()),
+                )
+            )
+            assert held["acceptance_status"] == "HOLD", shift
+            assert held["operational"] is False
+            assert "RECEIPT_EVENT_START_MISMATCH" in held["blockers"], shift
+
+        for unproven in (None, "", "2026-12-15T18:00:00", "not-a-time"):
+            held = evaluate_acceptance(
+                _packet(now=now, receipt_lookup=_receipt(event_start_time=unproven))
+            )
+            assert held["acceptance_status"] == "HOLD", unproven
+            assert "RECEIPT_EVENT_START_UNPROVEN" in held["blockers"], unproven
+
+    native = evaluate_acceptance(
+        _packet(
+            now=after_start,
+            receipt_lookup=_native_lookup(
+                event_start_time=(START + timedelta(hours=1)).isoformat()
+            ),
+        )
+    )
+    assert "RECEIPT_EVENT_START_MISMATCH" in native["blockers"]
+
+
+def test_same_kickoff_instant_in_another_offset_passes():
+    eastern = START.astimezone(timezone(timedelta(hours=-5))).isoformat()
+    accepted = evaluate_acceptance(
+        _packet(receipt_lookup=_receipt(event_start_time=eastern))
+    )
+    assert accepted["acceptance_status"] == "PASSED"
+
+
+def test_lock_at_kickoff_is_not_pregame():
+    after_start = (START + timedelta(hours=4)).isoformat()
+    lookup = _native_lookup(locked_at=START.isoformat())
+    assert lookup["matches"][0]["is_immutable_pregame"] is True
+    held = evaluate_acceptance(_packet(now=after_start, receipt_lookup=lookup))
+    assert held["acceptance_status"] == "HOLD"
+    assert "RECEIPT_CHRONOLOGY_INVALID" in held["blockers"]
+
+
+def test_packet_event_start_must_agree_with_the_snapshot():
+    held = evaluate_acceptance(
+        _packet(event_start_time=(START + timedelta(hours=1)).isoformat())
+    )
+    assert held["acceptance_status"] == "HOLD"
+    assert "SNAPSHOT_EVENT_START_MISMATCH" in held["blockers"]
