@@ -195,4 +195,28 @@ def install_nfl_event_aware_player_identity() -> bool:
     return True
 
 
-__all__ = ["install_nfl_event_aware_player_identity", "select_espn_athlete_for_event"]
+def uninstall_nfl_event_aware_player_identity() -> bool:
+    """Restore the hydration and identity callables replaced at module import."""
+    if not getattr(nfl, _PATCH_FLAG, False):
+        return False
+    if (
+        nfl._resolve_espn_athlete is not _context_resolve
+        or nfl.hydrate_nfl_prop_evidence is not _hydrate_wrapper
+        or boundary.resolve_nfl_event_identity is not _boundary_wrapper
+    ):
+        return False
+    nfl._resolve_espn_athlete = _ORIGINAL_RESOLVE
+    nfl.hydrate_nfl_prop_evidence = _ORIGINAL_HYDRATE
+    boundary.resolve_nfl_event_identity = _ORIGINAL_BOUNDARY_RESOLVE
+    try:
+        delattr(nfl, _PATCH_FLAG)
+    except AttributeError:
+        pass
+    return True
+
+
+__all__ = [
+    "install_nfl_event_aware_player_identity",
+    "uninstall_nfl_event_aware_player_identity",
+    "select_espn_athlete_for_event",
+]

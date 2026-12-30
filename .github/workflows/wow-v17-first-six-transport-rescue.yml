@@ -54,13 +54,13 @@ jobs:
           - SOCCER_LIGUE_1
     steps:
       - id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
 
       - name: Set up Python 3.11
         id: python
         continue-on-error: true
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
@@ -203,7 +203,7 @@ jobs:
       - name: Upload governed scope result
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: first-six-source-heavy-${{ matrix.scope }}
           path: ${{ runner.temp }}/team-state-result.json
@@ -240,7 +240,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Assert runner-side rescue keeps governance closed
         shell: bash
         run: |

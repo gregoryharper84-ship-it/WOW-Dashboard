@@ -45,7 +45,7 @@ jobs:
         # Token plumbing only: a checkout failure must not publish a failing
         # check on protected main. The mint then falls back to github.token.
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false

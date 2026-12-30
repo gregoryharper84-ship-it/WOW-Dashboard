@@ -48,7 +48,7 @@ jobs:
       WOW_DRY_RUN_ONLY: "true"
     steps:
       - name: Checkout protected main (read-only)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -84,7 +84,7 @@ jobs:
 
       - name: Preserve readback receipt (observation, never SIRT approval)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wow-v17-post-deploy-readback-${{ github.run_id }}-${{ github.run_attempt }}
           path: wow-v17-post-deploy-readback.json
@@ -252,7 +252,7 @@ jobs:
       - name: Checkout the previously authenticated SHA for final identity readback
         id: final-checkout
         continue-on-error: true
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.expected_sha || github.event.workflow_run.head_sha }}
           persist-credentials: false
@@ -299,7 +299,7 @@ jobs:
       - name: Preserve final observation receipt (independent acceptance still required)
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wow-v17-post-deploy-final-readback-${{ github.run_id }}-${{ github.run_attempt }}
           path: wow-v17-post-deploy-final-readback.json
@@ -309,7 +309,7 @@ jobs:
       - name: Preserve authentic acceptance outcome for dedupe
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wow-v17-post-deploy-acceptance-outcome-${{ github.run_id }}-${{ github.run_attempt }}
           path: wow-v17-post-deploy-acceptance-outcome.json

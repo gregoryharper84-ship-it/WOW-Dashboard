@@ -15,6 +15,20 @@ Incident: #<issue number>
 - Use `WOW-Change-Class: B` for probability-adjacent infrastructure.
 - Class C, trust-root and owner-approval PRs never use this lane.
 - The `Incident:` line is what the QA check reads.
+- Start from `.github/pull_request_template.md`. The `wow-pr-metadata-preflight` workflow validates one canonical `Incident: #<n>` line and one `WOW-Change-Class: A|B|C` line on every PR edit. If class A/B PRs omit the ordinary opt-in, it prints a notice with the exact line to add; it never enables the lane itself.
+
+## Keep a PR current without auto-merge
+
+The ordinary sweep refreshes any open, non-draft same-repository class A/B PR that is behind `main` and already has all five exact-head checks green. It dispatches `wow-v17-engineering-pr-keep-current.yml` with `pr_number` and `expected_head_sha`; that workflow independently re-verifies the five checks and updates the branch with the engineering App token. It never merges or enables auto-merge. Morning-Green PRs and opted-in ordinary PRs use their existing lanes.
+
+For any other same-repository PR (including a draft), the repository owner can dispatch the sync-only lane from protected `main`:
+
+```
+gh workflow run wow-v17-engineering-pr-keep-current.yml --ref main \
+  -f pr_number=<number> -f expected_head_sha=<current-head-sha>
+```
+
+This path requires owner authorization (or fresh exact-head five-check evidence for the Actions bot), verifies the resulting head ancestry, and never merges. Agents still never push to another PR branch.
 
 ## What must hold at the exact head SHA
 

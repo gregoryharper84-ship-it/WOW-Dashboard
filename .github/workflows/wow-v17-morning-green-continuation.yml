@@ -41,7 +41,7 @@ jobs:
       # protected main before minting. The diff guard below also runs only
       # from this trusted tree, never from the PR head.
       - name: Checkout trusted Morning-Green guard from protected main
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -371,7 +371,7 @@ jobs:
 
       - name: Upload closure state evidence
         if: always() && steps.resolve.outputs.eligible == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wow-v17-closure-state-${{ steps.resolve.outputs.pr_number }}-${{ steps.resolve.outputs.head_sha }}
           path: ${{ runner.temp }}/wow-closure/closure-state.json
@@ -468,7 +468,7 @@ jobs:
       - name: Checkout protected main for the read-only token action
         # Token plumbing only: this sweep must stay non-failing on main.
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -548,3 +548,25 @@ jobs:
             esac
           done
           exit 0
+
+      - name: Refresh behind-main branches with five green exact-head checks (never merges)
+        # Branch sync only; failure never fails protected main.
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_TOKEN: ${{ steps.read_token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          python3 .github/scripts/wow_green_branch_refresh.py || true
+
+      - name: Check scheduled Daily snapshot health (never fails main)
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          python3 .github/scripts/wow_daily_snapshot_health_monitor.py || true

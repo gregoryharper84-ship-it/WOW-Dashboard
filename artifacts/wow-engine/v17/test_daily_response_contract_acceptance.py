@@ -6,6 +6,7 @@ Reproduces and pins the repaired behaviour for:
   SECONDARY ZERO_ROW_REASON_MISCLASSIFIED
             1IP exact-line REJECT_OOD gate must NOT be weakened
 """
+import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -170,6 +171,22 @@ def _run(db, market, **overrides):
     return daily_runtime._run_daily_snapshot_impl(
         request, db=db, market_api=market, event_api=object()
     )
+
+
+def _daily_wrapper_installed() -> bool:
+    return bool(
+        getattr(daily_runtime, "_v17_sep21_current_acquisition_repair_installed", False)
+    )
+
+
+def _normalized_run(response: dict) -> dict:
+    """Normalize only the per-request identifiers generated on every run."""
+    encoded = json.dumps(response, sort_keys=True)
+    for field in ("run_id", "request_trace_id"):
+        value = response.get(field)
+        if isinstance(value, str) and value:
+            encoded = encoded.replace(value, f"<{field}>")
+    return json.loads(encoded)
 
 
 # --- PRIMARY: DAILY_RESPONSE_SERIALIZATION_TOO_LARGE -------------------------
@@ -357,3 +374,71 @@ def test_published_action_contract_declares_the_paged_retrieval_route():
     assert daily_request["properties"]["response_mode"]["enum"] == ["COMPACT", "FULL"]
     # extra="forbid" on the model means an undocumented field would be rejected.
     assert daily_request["additionalProperties"] is False
+
+
+# --- production wrapper and collection-order isolation ----------------------
+
+def test_installed_production_wrapper_keeps_compact_response_with_required_parity():
+    from v17.sep21_orchestration_integrity_repair import (
+        install_daily_current_acquisition_repair,
+        uninstall_daily_current_acquisition_repair,
+    )
+
+    was_installed = _daily_wrapper_installed()
+    if not was_installed:
+        assert install_daily_current_acquisition_repair() is True
+    try:
+        request = DailySnapshotRequest(
+            requested_slate_date=SLATE_DATE,
+            requested_timezone="America/Chicago",
+            lanes=["PROPS"],
+            max_props=12,
+        )
+        response = daily_runtime.run_daily_snapshot(
+            request,
+            db=_DB([_prop_snapshot(i) for i in range(12)]),
+            market_api=_RejectingMarket(),
+            event_api=object(),
+        )
+
+        assert response["response_mode"] == "COMPACT"
+        assert len(response["rows"]) == 12
+        assert response["can_execute"] is False
+        assert response["current_acquisition_required"] is True
+        assert response["prop_acquisition"]["can_execute"] is False
+        assert isinstance(response["prop_sport_parity"], dict)
+        assert response["prop_sport_parity"]["can_execute"] is False
+        size = serialized_byte_size(response)
+        assert size < COMPACT_RESPONSE_BUDGET_BYTES, (
+            f"wrapped 12-row compact response was {size} bytes"
+        )
+    finally:
+        if not was_installed and _daily_wrapper_installed():
+            uninstall_daily_current_acquisition_repair()
+
+    assert _daily_wrapper_installed() is was_installed
+
+
+def test_unwrapped_acceptance_path_is_unchanged_when_wrapper_is_installed():
+    """Collection order must not change what the public acceptance replay sees."""
+    from v17.sep21_orchestration_integrity_repair import (
+        install_daily_current_acquisition_repair,
+        uninstall_daily_current_acquisition_repair,
+    )
+
+    baseline = _run(_DB([_prop_snapshot(i) for i in range(12)]), _RejectingMarket(), max_props=12)
+    was_installed = _daily_wrapper_installed()
+    if not was_installed:
+        assert install_daily_current_acquisition_repair() is True
+    try:
+        observed = _run(
+            _DB([_prop_snapshot(i) for i in range(12)]), _RejectingMarket(), max_props=12
+        )
+    finally:
+        if not was_installed and _daily_wrapper_installed():
+            uninstall_daily_current_acquisition_repair()
+
+    assert _daily_wrapper_installed() is was_installed
+    assert set(observed) == set(baseline)
+    assert "prop_sport_parity" not in observed
+    assert _normalized_run(observed) == _normalized_run(baseline)

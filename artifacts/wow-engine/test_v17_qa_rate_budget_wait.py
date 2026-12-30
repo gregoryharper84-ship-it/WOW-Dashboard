@@ -57,6 +57,7 @@ def test_unreadable_answer_never_waits_or_raises(bad):
 
 def test_main_sleeps_once_only_when_needed_and_never_fails(capsys, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ID", "60")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     slept = []
     reset = int(datetime.now(timezone.utc).timestamp()) + 100
     assert mod.main(read=lambda: payload(0, reset), sleep=slept.append) == 0
@@ -67,6 +68,29 @@ def test_main_sleeps_once_only_when_needed_and_never_fails(capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "::warning::QA_RATE_BUDGET_WAIT" in out
     assert "::warning::QA_RATE_BUDGET_UNREADABLE" in out
+    assert "QA_RATE_BUDGET_DETAIL" in out
+    assert "QA_RATE_BUDGET_WAITING_UNTIL" in out
+    assert "QA_RATE_BUDGET_RESUMED" in out
+
+
+def test_main_writes_reason_remaining_reset_and_wait_to_step_summary(tmp_path, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_RUN_ID", "61")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    slept = []
+    assert mod.main(
+        read=lambda: payload(0, EPOCH + 1800),
+        sleep=slept.append,
+        now=lambda: NOW,
+    ) == 0
+    assert slept == [1800 + mod.RESET_MARGIN_SECONDS + 1]
+    text = summary.read_text(encoding="utf-8")
+    assert "QA_RATE_BUDGET_WAIT" in text
+    assert "- remaining: `0` (minimum `300`)" in text
+    assert "- reset_at: `2026-12-22T15:11:49Z`" in text
+    assert "- wait_seconds: `1806`" in text
+    assert "- resume_at: `2026-12-22T15:11:55Z`" in text
+    assert "- can_execute: `false`" in text
 
 
 def test_workflow_waits_before_minting_any_working_token():

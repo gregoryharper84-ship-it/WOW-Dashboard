@@ -334,7 +334,7 @@ def test_secret_sync_workflow_archives_request_before_the_single_writer_dispatch
     assert artifact_step < dispatch_step
     assert "if: always() && steps.release-request.outputs.release_request == 'true'" in workflow
     assert "if: always() && steps.release-request.outputs.release_request == 'true' && steps.persist-request.outcome == 'success'" in workflow
-    assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in workflow
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
     # The secret-change redeploy goes to the one owner that may write, and it
     # carries the run identity that the receipt check binds to.
     assert "gh workflow run wow-v17-required-checks-deploy.yml" in workflow

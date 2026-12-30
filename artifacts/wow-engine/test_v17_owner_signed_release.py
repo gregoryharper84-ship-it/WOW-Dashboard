@@ -180,8 +180,8 @@ def test_signed_release_external_actions_are_immutable_pins():
     # such as @v4/@v6 is mutable and cannot be trusted on a release-authority
     # workflow that handles owner signatures, model QA and merge credentials.
     expected = {
-        "actions/checkout": "11bd71901bbe5b1630ceea73d27597364c9af683",
-        "actions/upload-artifact": "ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         "actions/download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
     }
     found = set()
