@@ -13,6 +13,8 @@ import pytest
 
 import pick_request_runtime
 from v17 import nba_official_source_rights
+from v17 import nba_prop_auto_hydration
+import prop_auto_hydration_router
 from v17.fantasy_score_forward_cohort_route import install_fantasy_score_candidate_runtime_bridge
 from v17.nba_scalar_candidate_registry import build_candidate_rows as build_nba_rows
 
@@ -476,10 +478,15 @@ def test_score_pick_request_caller_supplied_nba_evidence_reaches_candidate_score
     assert certified_calls == []
 
 
-def test_score_pick_request_nba_auto_hydration_still_fails_closed_without_permits(
+def test_score_pick_request_nba_auto_hydration_reports_provider_failure_without_permit_gate(
     monkeypatch: pytest.MonkeyPatch,
 ):
     assert nba_official_source_rights._REVIEWED_PERMITS == ()
+    def unavailable(**_kwargs):
+        raise nba_prop_auto_hydration.NBAPropHydrationError(
+            "NBA_SCHEDULE_UNAVAILABLE", "provider unavailable fixture",
+        )
+    monkeypatch.setattr(prop_auto_hydration_router, "_hydrate_nba", unavailable)
     monkeypatch.setattr(
         pick_request_runtime._core,
         "_run_mandatory_scout_research",
@@ -497,7 +504,7 @@ def test_score_pick_request_nba_auto_hydration_still_fails_closed_without_permit
         "/score-pick-request",
         headers={"X-WOW-Model-Identity": "gpt-5-research-test"},
         json={
-            "request_id": "nba-auto-hydrate-no-permits",
+            "request_id": "nba-auto-hydrate-provider-unavailable",
             "rows": [
                 {
                     "row_key": "nba-auto-1",
@@ -524,7 +531,7 @@ def test_score_pick_request_nba_auto_hydration_still_fails_closed_without_permit
     assert body["rows_in"] == 1
     assert body["rows_held"] == 1
     outcome = body["rows"][0]
-    assert outcome["code"] == "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+    assert outcome["code"] == "NBA_SCHEDULE_UNAVAILABLE"
     assert outcome["terminal_status"] == "HELD"
     assert outcome["probability_publishable"] is False
     assert outcome["can_execute"] is False

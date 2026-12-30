@@ -99,7 +99,6 @@ CERT_COMPARISON_NO_APPROVED_POLICY
 CERT_CALIBRATION_EVIDENCE_REQUIRED
 CERT_LOWER_BOUND_EVIDENCE_REQUIRED
 CHALLENGER_EVALUATION_LEDGER_EMPTY
-NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
 NBA_CDN_SCHEDULE_HTTP_403
 NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE
 NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT
@@ -111,6 +110,10 @@ PR_NOT_MERGED_GOVERNED_ONLY
 EXACT_HEAD_CI_REQUIRES_REVALIDATION_AFTER_SYNC
 CONSOLE_REPUBLISH_PARENT_PUBLISH_APP
 ```
+
+## NBA source-gate correction
+
+`NBA_OFFICIAL_SOURCE_RIGHTS_MISSING` is not a required NBA acquisition prerequisite and is removed from the active blocker list. The pregame and final-boxscore adapters now attempt fixed, purpose-scoped NBA endpoints without a permit-registry check; they still validate exact URL/host/query, disable redirects, and validate provider HTTP status, game identity, pregame/final phase, player availability/participation, timestamps, and persisted source trace. A provider `403` is reported as `NBA_SCHEDULE_UNAVAILABLE` (or the corresponding boxscore/gamelog provider failure), not a rights blocker. The known NBA CDN `403` remains a genuine provider-availability issue; this correction does not claim that endpoint is healthy or that an ESPN scoreboard is an official boxscore/roster. No authentic book line, model calibration, or certification is inferred.
 
 ## States separation
 

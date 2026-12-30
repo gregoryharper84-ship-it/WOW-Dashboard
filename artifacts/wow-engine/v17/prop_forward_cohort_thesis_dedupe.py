@@ -11,17 +11,15 @@ can_execute=false; no scoring/publication semantics are changed.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import v17.prop_forward_cohort_runtime as runtime
+from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 
 
 def _normalized_line(value: Any) -> str | None:
-    try:
-        return format(Decimal(str(value)).normalize(), "f")
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+    return normalized_finite_line(value)
 
 
 def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
@@ -49,28 +47,13 @@ def _eligible_snapshots(db: Any, limit: int, *, now: Any) -> list[dict[str, Any]
         # not push the future slate out of the scan window.
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
-        .order("captured_at")
+        .order("captured_at", desc=True)
         .limit(limit * 10)
         .execute().data or [],
     )
-    selected: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for raw in rows:
-        row = dict(raw)
-        captured = runtime._aware(row.get("captured_at"))
-        event_start = runtime._aware(row.get("event_start_time"))
-        key = thesis_key(row)
-        if row.get("blockers") or not row.get("source_snapshot_id") or key is None:
-            continue
-        if captured is None or event_start is None or captured >= event_start or event_start <= now:
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(row)
-        if len(selected) >= limit:
-            break
-    return selected
+    return select_latest_pregame_snapshots(
+        rows, limit=limit, now=now, aware=runtime._aware, key_fn=thesis_key,
+    )
 
 
 def _forward_predictions(db: Any) -> list[dict[str, Any]]:
@@ -88,12 +71,9 @@ def _forward_predictions(db: Any) -> list[dict[str, Any]]:
     eligible: list[dict[str, Any]] = []
     for raw in rows:
         row = dict(raw)
-        start = runtime._aware(row.get("event_start_time"))
-        model_ts = runtime._aware(row.get("model_timestamp"))
-        locked = runtime._aware(row.get("locked_at"))
-        if thesis_key(row) is None or start is None or model_ts is None or locked is None:
+        if thesis_key(row) is None or lock_order_blocker(row) is not None:
             continue
-        if model_ts < start and locked < start and str(row.get("direction") or "").upper() in runtime.DIRECTIONS:
+        if str(row.get("direction") or "").upper() in runtime.DIRECTIONS:
             eligible.append(row)
     return eligible
 

@@ -10,18 +10,16 @@ changed. ``can_execute`` remains false.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 import v17.fantasy_score_forward_cohort_runtime as runtime
+from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 
 
 def _normalized_line(value: Any) -> str | None:
-    try:
-        return format(Decimal(str(value)).normalize(), "f")
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+    return normalized_finite_line(value)
 
 
 def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
@@ -59,28 +57,13 @@ def _eligible_snapshots(db: Any, spec: Any, limit: int, *, now: Any) -> list[dic
         .eq("hydration_status", "PASS")
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
-        .order("captured_at")
+        .order("captured_at", desc=True)
         .limit(limit * 10)
         .execute().data or [],
     )
-    selected: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for raw in rows:
-        row = dict(raw)
-        captured = runtime._aware(row.get("captured_at"))
-        event_start = runtime._aware(row.get("event_start_time"))
-        key = thesis_key(row)
-        if row.get("blockers") or not row.get("source_snapshot_id") or key is None:
-            continue
-        if captured is None or event_start is None or captured >= event_start or event_start <= now:
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(row)
-        if len(selected) >= limit:
-            break
-    return selected
+    return select_latest_pregame_snapshots(
+        rows, limit=limit, now=now, aware=runtime._aware, key_fn=thesis_key,
+    )
 
 
 def _existing_keys(_db: Any, _spec: Any) -> set[tuple[str, str]]:
@@ -131,7 +114,7 @@ def _lane_readiness(db: Any, spec: Any) -> dict[str, Any]:
         f"wow_predictions.select_fantasy_independent_evidence_{spec.lane.lower()}",
         lambda: db.table("wow_predictions")
         .select(
-            "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,"
+            "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,locked_at,"
             "player,stat_type,line,direction,model_family,model_artifact_version,"
             "model_artifact_checksum,scoring_profile_id,scoring_profile_sha256,calibration_version"
         )
@@ -139,6 +122,7 @@ def _lane_readiness(db: Any, spec: Any) -> dict[str, Any]:
         .eq("market_family", spec.market_family)
         .eq("evidence_source_kind", runtime.EVIDENCE_SOURCE_KIND),
     )
+    predictions = [row for row in predictions if lock_order_blocker(row) is None]
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     settled = runtime._settled_ids(db, ids) if ids else set()
 

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from v17.fantasy_score_forward_cohort_runtime import (
     EVIDENCE_SOURCE_KIND,
     FantasyScoreForwardCohortRequest,
@@ -12,6 +14,11 @@ from v17.fantasy_score_forward_cohort_runtime import (
 
 
 NOW = datetime(2026, 9, 16, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _save_clock(monkeypatch):
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: NOW)
 MODEL_HASH = "a" * 64
 SCORING_HASH = "b" * 64
 
@@ -89,7 +96,7 @@ def test_valid_candidate_package_becomes_immutable_nonpublishable_prediction():
     assert payload["evidence_source_kind"] == EVIDENCE_SOURCE_KIND
     assert payload["simulation_draws"] == 50_000
     assert payload["probability_publishable"] is False
-    assert payload["locked_at"] == NOW.isoformat()
+    assert "locked_at" not in payload, "the lock is taken when the row is saved"
 
 
 def test_wrong_specialist_is_rejected_before_persistence():
@@ -174,8 +181,8 @@ class _Query:
         allowed = set(values)
         self.rows = [row for row in self.rows if row.get(field) in allowed]
         return self
-    def order(self, field):
-        self.rows.sort(key=lambda row: str(row.get(field) or ""))
+    def order(self, field, desc=False):
+        self.rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
         return self
     def limit(self, value):
         self._limit = value
@@ -232,6 +239,7 @@ def test_forward_run_captures_both_directions_but_readiness_counts_one_source():
     assert result["run_status"] == "COMPLETED"
     assert lane["captured_forward_predictions"] == 2
     assert len(db.tables["wow_predictions"]) == 2
+    assert {row["locked_at"] for row in db.tables["wow_predictions"]} == {NOW.isoformat()}
     assert lane["calibration_readiness"]["forward_prediction_source_n"] == 1
     assert lane["calibration_readiness"]["forward_settled_source_n"] == 0
     assert lane["calibration_readiness"]["remaining_to_phase_b"] == 200
@@ -251,6 +259,7 @@ def test_settled_directional_twins_still_count_as_one_independent_source():
             "event_id": "event-legacy-twins",
             "event_start_time": (NOW - timedelta(hours=2)).isoformat(),
             "model_timestamp": (NOW - timedelta(hours=5)).isoformat(),
+            "locked_at": (NOW - timedelta(hours=5)).isoformat(),
             "player": "Player A",
             "stat_type": "FANTASY_SCORE",
             "line": 25.5,

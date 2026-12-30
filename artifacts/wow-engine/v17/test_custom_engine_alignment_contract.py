@@ -133,8 +133,8 @@ def test_render_deployment_pointer_is_governed_by_typed_exact_receipts():
 def test_single_deploy_writer_is_the_required_checks_deployer():
     backend = _contract()["backend_contract"]
 
-    # Render's native checksPass trigger was retired on 2026-11-25; every
-    # service declares autoDeployTrigger off, so nothing deploys on its own.
+    # The web service native checksPass trigger was retired on 2026-11-25;
+    # the worker retains checksPass under its separate protected CI gate.
     assert backend["auto_deploy"] is False
     assert backend["auto_deploy_trigger"] == "off"
 

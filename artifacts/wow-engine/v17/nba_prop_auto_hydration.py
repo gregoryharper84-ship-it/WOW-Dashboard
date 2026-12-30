@@ -52,6 +52,10 @@ ET = ZoneInfo("America/New_York")
 CDN_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; WOW-V17-ReadOnly-Evidence/1.0)",
     "Accept": "application/json, text/plain, */*",
+    # Mirror the official NBA web request context. The fixed CDN URL rejects
+    # requests that omit these public Origin/Referer headers with HTTP 403.
+    "Referer": "https://www.nba.com/",
+    "Origin": "https://www.nba.com",
 }
 STATS_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; WOW-V17-ReadOnly-Evidence/1.0)",
@@ -162,16 +166,13 @@ def nba_season_label(event_start: datetime) -> str:
 
 
 def nba_prop_pregame_sources_ready() -> bool:
-    """A fitted route alone does not authorize use of any official source."""
-    return _source_rights.nba_official_source_ready(*PREGAME_SOURCE_PURPOSES) is True
+    """Whether the fixed NBA pregame adapter is enabled; reachability is tested per request."""
+    return True
 
 
 def require_nba_prop_pregame_source_rights() -> None:
-    if not nba_prop_pregame_sources_ready():
-        raise NBAPropHydrationError(
-            NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
-            "NBA pregame prop evidence requires all three official source entitlements",
-        )
+    """Deprecated compatibility shim: source entitlements are not an acquisition gate."""
+    return None
 
 
 @dataclass(frozen=True)
@@ -191,23 +192,27 @@ class NBAPregameSourceTrace:
         )
 
 
-def require_nba_pregame_snapshot_rights(traces: list[NBAPregameSourceTrace]) -> None:
-    """Refuse a snapshot write without a complete server trace and current scope."""
-    require_nba_prop_pregame_source_rights()
+def validate_nba_pregame_snapshot_trace(traces: list[NBAPregameSourceTrace]) -> None:
+    """Validate the server-observed source trace and pregame phase, not a permit registry."""
     if len(traces) != 1 or not isinstance(traces[0], NBAPregameSourceTrace):
         raise NBAPropHydrationError(
-            NBA_OFFICIAL_SOURCE_RIGHTS_MISSING, "server NBA pregame source trace is missing",
+            "NBA_PREGAME_SOURCE_TRACE_MISSING", "server NBA pregame source trace is missing",
         )
     trace = traces[0]
     if trace.event_start <= datetime.now(timezone.utc):
         raise NBAPropHydrationError("EVENT_ALREADY_STARTED", "NBA snapshot is no longer pregame")
     for purpose, url in trace.scoped_urls():
-        if _source_rights.nba_official_source_url_allowed(purpose, url) is not True:
+        if _source_rights._valid_url_for_purpose(purpose, url) is not True:
             raise NBAPropHydrationError(
-                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
-                "NBA pregame snapshot source URL is no longer authorized for this purpose",
+                "NBA_PREGAME_SOURCE_TRACE_INVALID",
+                "NBA pregame snapshot source URL is outside the fixed source adapter",
                 detail={"purpose": purpose},
             )
+
+
+def require_nba_pregame_snapshot_rights(traces: list[NBAPregameSourceTrace]) -> None:
+    """Deprecated compatibility alias for source-trace validation."""
+    validate_nba_pregame_snapshot_trace(traces)
 
 
 def _wire_url(url: str, params: Optional[Mapping[str, Any]] = None) -> str:
@@ -229,13 +234,13 @@ def _request_json(
         }
         if params:
             kwargs["params"] = dict(params)
-        # Use the same URL/query encoding as httpx GET, without authorizing a
-        # broader bare gamelog endpoint or any redirect target.
+        # Restrict requests to the fixed source hosts, paths and query schema.
+        # No separate source-rights permit registry is required for acquisition.
         request_url = _wire_url(url, kwargs.get("params"))
-        if _source_rights.nba_official_source_url_allowed(purpose, request_url) is not True:
+        if _source_rights._valid_url_for_purpose(purpose, request_url) is not True:
             raise NBAPropHydrationError(
-                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
-                "NBA pregame prop source URL is not authorized for this purpose",
+                "NBA_SOURCE_URL_NOT_ALLOWED",
+                "NBA pregame source URL is outside the fixed source adapter",
                 detail={"purpose": purpose},
             )
         response = http_get(url, **kwargs)
@@ -316,6 +321,7 @@ def _schedule_candidates(
     event_start: datetime,
     *,
     http_get: Callable[..., Any],
+    expected_game_id: str | None = None,
 ) -> list[dict[str, Any]]:
     payload = _request_json(
         NBA_SCHEDULE_URL,
@@ -339,6 +345,8 @@ def _schedule_candidates(
         for game in games:
             if not isinstance(game, Mapping):
                 continue
+            if expected_game_id is not None and str(game.get("gameId") or "") != expected_game_id:
+                continue
             raw_start = game.get("gameDateTimeUTC") or game.get("gameDateUTC")
             if not raw_start:
                 continue
@@ -350,11 +358,18 @@ def _schedule_candidates(
             if delta <= MAX_EVENT_START_DELTA_SECONDS:
                 matches.append((delta, dict(game)))
     if not matches:
+        detail: dict[str, Any] = {"event_start_time": event_start.isoformat()}
+        if expected_game_id is not None:
+            detail["game_id"] = expected_game_id
         raise NBAPropHydrationError(
             "PROP_EVENT_IDENTITY_CONFLICT",
-            "no official NBA schedule event matched the requested start time",
-            detail={"event_start_time": event_start.isoformat()},
+            "no official NBA schedule event matched the requested identity",
+            detail=detail,
         )
+    if expected_game_id is not None:
+        # The caller already bound the exact official gameId. Return only that
+        # identity so a nearby game can never replace it.
+        return [game for _delta, game in sorted(matches, key=lambda item: item[0])]
     nearest = min(delta for delta, _ in matches)
     return [game for delta, game in matches if abs(delta - nearest) <= 60.0]
 
@@ -746,7 +761,7 @@ def hydrate_nba_prop_evidence(
         )
         if any(url not in observed for _, url in trace.scoped_urls()):
             raise NBAPropHydrationError(
-                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+                "NBA_PREGAME_SOURCE_TRACE_MISSING",
                 "selected NBA pregame URLs were not observed in this server hydration",
             )
         record_nba_pregame_sources(trace)

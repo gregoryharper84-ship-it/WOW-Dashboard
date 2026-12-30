@@ -13,7 +13,7 @@ import yaml
 from v17 import required_checks_deploy as deployer
 from v17.agent_identity_policy import REQUIRED_REGRESSION_CHECKS
 from v17.github_release_journal import inventory_render_writers, load_workflow_texts
-from v17.lean_production_readback import REPO, SERVICES
+from v17.lean_production_readback import REPO, SERVICES, EXPECTED_AUTO_DEPLOY_TRIGGERS
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github" / "workflows" / "wow-v17-required-checks-deploy.yml"
@@ -22,7 +22,9 @@ NEWER = "b" * 40
 OLD = "c" * 40
 
 
-def _service(role: str, trigger: str = "checksPass") -> dict:
+def _service(role: str, trigger: str | None = None) -> dict:
+    if trigger is None:
+        trigger = EXPECTED_AUTO_DEPLOY_TRIGGERS[role]
     return {"id": SERVICES[role], "branch": "main", "repo": "https://github.com/" + REPO,
             "autoDeployTrigger": trigger}
 
@@ -250,8 +252,17 @@ def test_worker_only_service_drift_holds_before_any_write():
     assert fake.posts == []
 
 
+def test_web_native_trigger_drift_holds_before_any_write():
+    fake = Fake(services={"web": _service("web", trigger="checksPass"), "worker": _service("worker")})
+    with pytest.raises(deployer.DeployHold, match="RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:web"):
+        _run(fake)
+    assert fake.posts == []
+
+
 def test_service_identity_drift_holds_before_any_write():
-    fake = Fake(services={"web": _service("web", trigger="off"), "worker": _service("worker")})
+    web = _service("web")
+    web["id"] = "srv-foreign"
+    fake = Fake(services={"web": web, "worker": _service("worker")})
     with pytest.raises(deployer.DeployHold, match="RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:web"):
         _run(fake)
     assert fake.posts == []

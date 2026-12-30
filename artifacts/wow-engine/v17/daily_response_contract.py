@@ -53,6 +53,22 @@ MAX_COMPACT_BLOCKERS = 4
 MAX_COMPACT_BLOCKER_CHARS = 100
 MAX_COMPACT_IDENTITY_ITEMS = 50
 MAX_COMPACT_AUDIT_ITEMS = 4
+MAX_COMPACT_NBA_ROUTES = 7
+MAX_COMPACT_NBA_SLATES = 2
+_COMPACT_NBA_ROUTE_COUNT_FIELDS = ("attempted", "persisted", "readback_verified")
+_COMPACT_NBA_READBACK_FIELDS = (
+    "status",
+    "scope",
+    "expected_rows",
+    "verified_rows",
+    "duplicate_receipt_count",
+    "missing_count",
+    "routes_expected",
+    "routes_persisted",
+    "routes_readback_verified",
+    "all_seven_routes_persisted",
+    "balanced",
+)
 
 DETAIL_PAGE_DEFAULT_LIMIT = 5
 DETAIL_PAGE_MAX_LIMIT = 25
@@ -186,6 +202,8 @@ _COMPACT_ACQUISITION_FIELDS = (
     "explicit_prewrite_exclusions",
     "candidate_source",
     "line_source",
+    "stopped_early",
+    "stop_reason",
 )
 
 _FATAL_MONEYLINE_MODEL_STATUSES = {
@@ -197,6 +215,26 @@ _FATAL_MONEYLINE_MODEL_STATUSES = {
     "RUN_INVALID_ACQUISITION_INCOMPLETE",
 }
 
+_COMPACT_PROP_SPORT_PARITY_FIELDS = (
+    "declared_lane_count",
+    "certified_production_lane_count",
+    "supported_hold_lane_count",
+    "candidate_lane_count",
+    "build_required_lane_count",
+    "automatic_row_hydration_supported",
+    "automatic_row_hydration_provider",
+    "daily_autonomous_discovery_supported",
+    "daily_autonomous_discovery_provider",
+    "can_execute",
+)
+
+_PRESERVED_COMPACT_BLOCKER_PREFIXES = (
+    DETAIL_PERSISTENCE_UNAVAILABLE,
+    "DAILY_ROW_DETAIL_PERSISTED_SET_MISMATCH",
+    ACQUISITION_DETAIL_PERSISTENCE_UNAVAILABLE,
+    ACQUISITION_DETAIL_RETRIEVAL_UNAVAILABLE,
+)
+
 
 def _compact_blocker(value: Any) -> str:
     text = str(value)
@@ -205,11 +243,23 @@ def _compact_blocker(value: Any) -> str:
     return text[:MAX_COMPACT_BLOCKER_CHARS]
 
 
-def _compact_blockers(values: Any) -> tuple[list[str], int]:
+def _compact_blockers(
+    values: Any, *, preserve_prefixes: tuple[str, ...] = (),
+) -> tuple[list[str], int]:
     if not isinstance(values, (list, tuple)):
         return [], 0
     kept = [_compact_blocker(value) for value in values[:MAX_COMPACT_BLOCKERS]]
-    return kept, max(len(values) - MAX_COMPACT_BLOCKERS, 0)
+    if preserve_prefixes and len(values) > MAX_COMPACT_BLOCKERS:
+        replace_index = len(kept) - 1
+        for value in values[MAX_COMPACT_BLOCKERS:]:
+            text = _compact_blocker(value)
+            if replace_index < 0:
+                break
+            if not text.startswith(preserve_prefixes) or text in kept:
+                continue
+            kept[replace_index] = text
+            replace_index -= 1
+    return kept, max(len(values) - len(kept), 0)
 
 
 def _compact_list(values: Any, *, limit: int = MAX_COMPACT_AUDIT_ITEMS) -> tuple[list[Any], int, int]:
@@ -250,9 +300,67 @@ def _moneyline_model_probability_available(result: dict[str, Any]) -> bool:
     return any(_finite_probability(result.get(field)) for field in _MONEYLINE_PROBABILITY_FIELDS)
 
 
+def _compact_nba_readback(readback: dict[str, Any]) -> dict[str, Any]:
+    """Keep bounded canonical readback proof while capping any ID array."""
+    compact = _pick(readback, _COMPACT_NBA_READBACK_FIELDS)
+    missing = readback.get("missing_snapshot_ids")
+    if isinstance(missing, (list, tuple)):
+        kept = [str(item) for item in missing[:MAX_COMPACT_IDENTITY_ITEMS]]
+        compact["missing_snapshot_ids"] = kept
+        compact["missing_snapshot_ids_count"] = len(missing)
+        truncated = max(len(missing) - len(kept), 0)
+        if truncated:
+            compact["missing_snapshot_ids_truncated"] = truncated
+    else:
+        compact["missing_snapshot_ids"] = []
+        compact["missing_snapshot_ids_count"] = 0
+    compact["can_execute"] = False
+    return compact
+
+
+def _compact_nba_count_map(
+    count_map: dict[str, Any], limit: int,
+) -> dict[str, dict[str, int]]:
+    compact: dict[str, dict[str, int]] = {}
+    for key, counts in list(count_map.items())[:limit]:
+        if not isinstance(counts, dict):
+            continue
+        entry: dict[str, int] = {}
+        for field in _COMPACT_NBA_ROUTE_COUNT_FIELDS:
+            value = counts.get(field)
+            if type(value) is int and value >= 0:
+                entry[field] = value
+        if entry:
+            compact[str(key)] = entry
+    return compact
+
+
+def _compact_nba_route_counts(
+    route_counts: dict[str, Any],
+) -> dict[str, dict[str, int]]:
+    """Keep at most seven bounded per-route NBA counts."""
+    return _compact_nba_count_map(route_counts, MAX_COMPACT_NBA_ROUTES)
+
+
 def compact_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
     """Summarize an acquisition packet without inlining per-candidate receipts."""
     compact = _pick(acquisition, _COMPACT_ACQUISITION_FIELDS)
+    readback = acquisition.get("canonical_readback")
+    if isinstance(readback, dict):
+        compact["canonical_readback"] = _compact_nba_readback(readback)
+    route_counts = acquisition.get("route_counts")
+    if isinstance(route_counts, dict):
+        compact["route_counts"] = _compact_nba_route_counts(route_counts)
+    slate_dates = acquisition.get("slate_dates")
+    if isinstance(slate_dates, (list, tuple)):
+        compact["slate_dates"] = [
+            str(slate_date) for slate_date in slate_dates[:MAX_COMPACT_NBA_SLATES]
+        ]
+    slate_counts = acquisition.get("slate_counts")
+    if isinstance(slate_counts, dict):
+        compact["slate_counts"] = _compact_nba_count_map(
+            slate_counts, MAX_COMPACT_NBA_SLATES
+        )
     receipts = acquisition.get("receipts")
     compact["receipts_count"] = len(receipts) if isinstance(receipts, list) else 0
     compact["receipts_inlined"] = False
@@ -278,6 +386,34 @@ def compact_handoff_reconciliation(handoff: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
+def _compact_lane_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
+    """Lane rollup keeps bounded counts; full NBA proof stays at run level."""
+    compact = _pick(acquisition, _COMPACT_ACQUISITION_FIELDS)
+    receipts = acquisition.get("receipts")
+    compact["receipts_count"] = len(receipts) if isinstance(receipts, list) else 0
+    compact["receipts_inlined"] = False
+    blockers, truncated = _compact_blockers(acquisition.get("blockers"))
+    compact["blockers"] = blockers
+    if truncated:
+        compact["blockers_truncated"] = truncated
+    compact["can_execute"] = False
+    return compact
+
+
+def compact_prop_sport_parity(parity: dict[str, Any]) -> dict[str, Any]:
+    """Drop repeated static capability boilerplate from compact transport."""
+    compact = dict(parity)
+    sports = parity.get("sports")
+    if isinstance(sports, dict):
+        compact["sports"] = {
+            str(sport): _pick(row, _COMPACT_PROP_SPORT_PARITY_FIELDS)
+            for sport, row in sports.items()
+            if isinstance(row, dict)
+        }
+    compact["can_execute"] = False
+    return compact
+
+
 def compact_lane_reconciliation(lanes: dict[str, Any]) -> dict[str, Any]:
     """Project lane reconciliation without changing counts or terminal meaning."""
     compacted: dict[str, Any] = {}
@@ -289,7 +425,7 @@ def compact_lane_reconciliation(lanes: dict[str, Any]) -> dict[str, Any]:
         if lane_name == "PROPS":
             acquisition = payload.get("acquisition")
             if isinstance(acquisition, dict):
-                lane["acquisition"] = compact_acquisition(acquisition)
+                lane["acquisition"] = _compact_lane_acquisition(acquisition)
             handoff = payload.get("handoff_reconciliation")
             if isinstance(handoff, dict):
                 lane["handoff_reconciliation"] = compact_handoff_reconciliation(handoff)
@@ -556,12 +692,23 @@ def compact_response(response: dict[str, Any], *, detail_available: bool) -> dic
     if isinstance(acquisition, dict):
         compacted["prop_acquisition"] = compact_acquisition(acquisition)
 
+    nba_acquisition = response.get("nba_forward_acquisition")
+    if isinstance(nba_acquisition, dict):
+        compacted["nba_forward_acquisition"] = compact_acquisition(nba_acquisition)
+
     cross_sport = response.get("cross_sport_discovery_audit")
     if isinstance(cross_sport, dict):
         compacted["cross_sport_discovery_audit"] = compact_cross_sport_discovery_audit(cross_sport)
 
+    parity = response.get("prop_sport_parity")
+    if isinstance(parity, dict):
+        compacted["prop_sport_parity"] = compact_prop_sport_parity(parity)
+
     if "blockers" in compacted:
-        blockers, truncated = _compact_blockers(compacted.get("blockers"))
+        blockers, truncated = _compact_blockers(
+            compacted.get("blockers"),
+            preserve_prefixes=_PRESERVED_COMPACT_BLOCKER_PREFIXES,
+        )
         compacted["blockers"] = blockers
         if truncated:
             compacted["blockers_truncated"] = truncated
@@ -1281,6 +1428,7 @@ __all__ = [
     "compact_handoff_reconciliation",
     "compact_lane_reconciliation",
     "compact_moneyline_result",
+    "compact_prop_sport_parity",
     "compact_response",
     "compact_row",
     "persist_acquisition_detail",

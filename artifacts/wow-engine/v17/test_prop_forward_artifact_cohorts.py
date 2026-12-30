@@ -30,8 +30,8 @@ class _Query:
         allowed = set(values)
         self.rows = [row for row in self.rows if row.get(field) in allowed]
         return self
-    def order(self, field):
-        self.rows.sort(key=lambda row: str(row.get(field) or ""))
+    def order(self, field, desc=False):
+        self.rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
         return self
     def limit(self, value): self._limit = value; return self
     def range(self, start, end): self.rows = self.rows[start:end + 1]; return self
@@ -103,6 +103,7 @@ def _fantasy_prediction(index, artifact):
         "event_id": f"NBA:{artifact}:{index}",
         "event_start_time": (NOW - timedelta(hours=1)).isoformat(),
         "model_timestamp": (NOW - timedelta(hours=4)).isoformat(),
+        "locked_at": (NOW - timedelta(hours=4)).isoformat(),
         "player": f"Player {index}",
         "stat_type": "FANTASY_SCORE",
         "line": 30.5,
@@ -150,12 +151,16 @@ def _generic_prediction(index, artifact):
     return {
         "prediction_id": f"g-{artifact}-{index}",
         "event_id": f"WNBA:{artifact}:{index}",
+        "event_start_time": (NOW - timedelta(hours=1)).isoformat(),
+        "model_timestamp": (NOW - timedelta(hours=4)).isoformat(),
+        "locked_at": (NOW - timedelta(hours=4)).isoformat(),
         "player": f"Player {index}",
         "sport": "WNBA",
         "stat_type": "POINTS",
         "line": 20.5,
         "direction": "MORE",
         "model_provider_identity": universal.PROVIDER,
+        "evidence_source_kind": universal.EVIDENCE_SOURCE_KIND,
         "feature_schema_version": "PROP_FEATURES_V1",
         "model_family": "WNBA_PROP_POISSON_LOGGLM_V1",
         "model_artifact_version": f"WNBA_POINTS_{artifact}",

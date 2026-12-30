@@ -239,6 +239,17 @@ class Test24x7(unittest.TestCase):
         result = mod.plan([issue(1021, "P0")], [pr(2374, 1021, draft=True)])
         self.assertEqual(result["action"], "IDLE")
 
+    def test_draft_pr_does_not_shadow_ready_pr_for_same_incident(self):
+        item = issue(1021, "P0", updated_at="2026-12-23T01:07:10Z")
+        result = mod.plan(
+            [item], [pr(3135, 1021, draft=True), pr(3284, 1021)], target=1021,
+        )
+        self.assertEqual(
+            (result["action"], result["incident"], result["pr"], result["head_sha"]),
+            ("RESUME_PR", 1021, 3284, SHA),
+        )
+        self.assertFalse(result["can_execute"])
+
     def test_bad_timestamp_falls_back_without_crashing(self):
         result = mod.plan([
             issue(2, "P0", updated_at="not-an-ISO-timestamp"),

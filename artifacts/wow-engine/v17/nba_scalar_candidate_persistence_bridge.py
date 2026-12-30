@@ -14,12 +14,19 @@ from v17.nba_scalar_candidate_bridge import (
     is_nba_scalar_candidate_request,
     score_nba_scalar_candidate_research as _score_nba_scalar_candidate_research,
 )
+from v17 import prop_universal_forward_evidence as forward_runtime
 from v17.prop_universal_forward_evidence import (
-    _aware,
+    _lock_blocker,
     _nba_pra_forward_cutoff,
     _persist_prediction,
-    _prediction_payload,
 )
+
+
+def _prediction_payload(**kwargs: Any):
+    # The live-schema installer may replace the builder after this bridge
+    # imports. Resolve it at call time so both collectors use the same
+    # artifact-pinned immutable prediction identity.
+    return forward_runtime._prediction_payload(**kwargs)
 
 
 def _snapshot_for_prediction(db: Any, source_snapshot_id: str) -> dict[str, Any] | None:
@@ -157,22 +164,14 @@ def score_nba_scalar_candidate_research(
             blockers=list(blockers),
         )
 
-    if cutoff is not None:
-        lock_now = datetime.now(timezone.utc)
-        model_at = _aware(payload.get("model_timestamp"))
-        captured_at = _aware(snapshot.get("captured_at"))
-        if (
-            model_at is None
-            or captured_at is None
-            or not captured_at <= model_at <= lock_now < cutoff
-        ):
-            return _hold(
-                scored,
-                traversal_status="HELD_INVALID_FORWARD_PACKAGE",
-                forward_status="HELD_INVALID_FORWARD_PACKAGE",
-                blockers=["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
-            )
-        payload["locked_at"] = lock_now.isoformat()
+    lock_blocker = _lock_blocker(payload, snapshot, cutoff)
+    if lock_blocker is not None:
+        return _hold(
+            scored,
+            traversal_status="HELD_INVALID_FORWARD_PACKAGE",
+            forward_status="HELD_INVALID_FORWARD_PACKAGE",
+            blockers=[lock_blocker],
+        )
 
     # Research-only authority is mandatory for candidate forward rows.
     payload["probability_publishable"] = False
@@ -194,6 +193,18 @@ def score_nba_scalar_candidate_research(
         "status": "CAPTURED_FORWARD",
         "prediction_id": payload["prediction_id"],
         "source_snapshot_id": source_snapshot_id,
+        "direction": payload.get("direction"),
+        "event_id": payload.get("event_id"),
+        "player": payload.get("player"),
+        "stat_type": payload.get("stat_type"),
+        "line": payload.get("line"),
+        "model_timestamp": payload.get("model_timestamp"),
+        "locked_at": payload.get("locked_at"),
+        "feature_schema_version": payload.get("feature_schema_version"),
+        "model_family": payload.get("model_family"),
+        "model_artifact_version": payload.get("model_artifact_version"),
+        "model_artifact_checksum": payload.get("model_artifact_checksum"),
+        "calibration_version": payload.get("calibration_version"),
         "evidence_source_kind": payload.get("evidence_source_kind"),
         "calibration_status": payload.get("calibration_status"),
         "probability_publishable": False,

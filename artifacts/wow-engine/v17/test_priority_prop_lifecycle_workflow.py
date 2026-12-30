@@ -18,6 +18,8 @@ def test_priority_prop_lifecycle_is_bounded_fail_closed_and_sport_scoped():
     assert '/internal/v17/nfl-prop-forward-evidence/acquire' in text
     assert '/internal/v17/mlb-prop-forward-evidence/acquire' in text
     assert '/internal/v17/wnba-prop-forward-evidence/acquire' in text
+    assert '/internal/v17/nba-prop-forward-evidence/acquire' not in text
+    assert 'sport: NBA' in text
     assert text.count('max_candidates: 8') == 3
     assert 'post_oidc_json' in text
     assert 'seed_date "${today}"' in text
@@ -46,6 +48,15 @@ def test_priority_prop_lifecycle_is_bounded_fail_closed_and_sport_scoped():
     assert '"WNBA:REBOUNDS"' in text
     assert '"WNBA:ASSISTS"' in text
     assert '"WNBA:THREE_POINTERS_MADE"' in text
+    assert '"NBA:POINTS"' in text
+    assert '"NBA:REBOUNDS"' in text
+    assert '"NBA:ASSISTS"' in text
+    assert '"NBA:PRA"' in text
+    assert '"NBA:POINTS_REBOUNDS"' in text
+    assert '"NBA:POINTS_ASSISTS"' in text
+    assert '"NBA:REBOUNDS_ASSISTS"' in text
+    assert "no separate NBA producer" in text
+    assert "expected_routes=7 if sport == 'NBA' else 4" in text
 
 
 def test_priority_workflow_release_handoff_health_preflight_is_bounded_and_retryable():

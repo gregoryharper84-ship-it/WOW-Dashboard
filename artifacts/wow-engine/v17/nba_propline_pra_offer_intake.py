@@ -162,8 +162,12 @@ def _get_json(url: str, params: Mapping[str, Any], key: str, fetch: _probe.Fetch
     lower = {str(k).lower(): v for k, v in headers.items()}
     if int(status) != 200:
         raise _Hold(f"PROPLINE_{kind}_HTTP_{int(status)}")
-    if not isinstance(body, bytes) or not 0 < len(body) <= _probe.MAX_BYTES:
-        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID")
+    limit = _probe.response_byte_limit(url)
+    if not isinstance(body, bytes) or not 0 < len(body) <= limit:
+        size = len(body) if isinstance(body, bytes) else None
+        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID",
+                    reason="NOT_BYTES" if size is None else "EMPTY" if size == 0 else "TOO_LARGE",
+                    bytes_read=size, byte_limit=limit)
     try:
         data = json.loads(body)
     except ValueError:
@@ -519,8 +523,12 @@ def capture_nba_pra_offer(
     environ: Mapping[str, str] = os.environ,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     log: Callable[[str], None] | None = None,
+    event_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    """Visit eligible games within existing shared caps, selecting at most one confirmed offer."""
+    """Visit eligible games within existing shared caps, selecting at most one confirmed offer.
+
+    ``event_ids`` limits the visit to those PropLine events; every rule still applies.
+    """
     out: dict[str, Any] = {"intake": INTAKE_VERSION, "sport": SPORT, "stat_type": STAT_TYPE,
                            "market_key": MARKET_KEY, "can_execute": False, "holds": [], "game_outcomes": []}
     try:
@@ -532,6 +540,8 @@ def capture_nba_pra_offer(
         now = clock().astimezone(timezone.utc)
         events, events_receipt = _get_json(EVENTS_URL, {}, key, fetch, clock, "EVENTS")
         upcoming = _upcoming_events(events, now)
+        if event_ids is not None:
+            upcoming = [event for event in upcoming if event[1] in event_ids]
         out["upcoming_events"] = len(upcoming)
         if not upcoming:
             raise _Hold("NO_UPCOMING_NBA_EVENT")

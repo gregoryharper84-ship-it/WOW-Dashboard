@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Lock
 
+import pytest
+
 from v17.cross_sport_certification_inventory import CERTIFICATION_SPORTS
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES
 from v17.prop_universal_forward_evidence import (
@@ -16,6 +18,11 @@ from v17.prop_universal_forward_evidence import (
 
 
 NOW = datetime(2026, 9, 16, 18, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _save_clock(monkeypatch):
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: NOW)
 
 
 class _Result:
@@ -42,8 +49,8 @@ class _Query:
         allowed = set(values)
         self.rows = [row for row in self.rows if row.get(field) in allowed]
         return self
-    def order(self, field):
-        self.rows.sort(key=lambda row: str(row.get(field) or ""))
+    def order(self, field, desc=False):
+        self.rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
         return self
     def limit(self, value):
         self._limit = value
@@ -190,6 +197,9 @@ def test_generic_wnba_route_dedupes_refreshed_snapshots_before_capture():
     assert result["calibration_readiness"]["forward_prediction_n"] == 1
     assert result["calibration_readiness"]["counting_basis"] == "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
     assert len(db.tables["wow_predictions"]) == 2
+    assert {row["source_snapshot_id"] for row in db.tables["wow_predictions"]} == {
+        "00000000-0000-0000-0000-000000000002"
+    }
     assert {row["direction"] for row in db.tables["wow_predictions"]} == {"MORE", "LESS"}
     assert all(row["probability_publishable"] is False for row in db.tables["wow_predictions"])
     assert result["can_execute"] is False

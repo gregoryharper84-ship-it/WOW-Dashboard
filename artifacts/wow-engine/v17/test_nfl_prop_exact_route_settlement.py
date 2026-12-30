@@ -228,7 +228,7 @@ def test_rows_that_cannot_settle_do_not_starve_the_bounded_batch(monkeypatch):
         snapshots[row["prediction_id"]] = snap
         row["source_snapshot_id"] = row["prediction_id"]
     persisted = []
-    monkeypatch.setattr(nfl_overlay.scope_guard, "_eligible_forward_predictions",
+    monkeypatch.setattr(nfl_overlay.scope_guard, "_eligible_predictions",
                         lambda *_a, **_k: [dict(r) for r in rows])
     monkeypatch.setattr(settlement, "_existing_outcomes", lambda *_a, **_k: set())
     monkeypatch.setattr(settlement, "_snapshots", lambda _db, ids: {i: snapshots[i] for i in ids})

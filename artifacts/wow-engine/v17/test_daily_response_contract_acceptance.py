@@ -11,10 +11,11 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from v17 import daily_snapshot_runtime as daily_runtime
 from v17.daily_response_contract import read_row_detail_page, serialized_byte_size
-from v17.daily_snapshot_runtime import DailySnapshotRequest, run_daily_snapshot
+from v17.daily_snapshot_runtime import DailySnapshotRequest
 
-FUTURE_DT = datetime.now(timezone.utc) + timedelta(hours=12)
+FUTURE_DT = (datetime.now(timezone.utc) + timedelta(hours=12)).replace(microsecond=0)
 FUTURE = FUTURE_DT.isoformat()
 SLATE_DATE = FUTURE_DT.astimezone(ZoneInfo("America/Chicago")).date().isoformat()
 
@@ -163,7 +164,12 @@ def _run(db, market, **overrides):
         lanes=["PROPS"],
         **overrides,
     )
-    return run_daily_snapshot(request, db=db, market_api=market, event_api=object())
+    # Call the unwrapped implementation directly. Production installers hook
+    # daily_runtime.run_daily_snapshot and its acquisition helpers at import
+    # time, so binding the public function depends on pytest collection order.
+    return daily_runtime._run_daily_snapshot_impl(
+        request, db=db, market_api=market, event_api=object()
+    )
 
 
 # --- PRIMARY: DAILY_RESPONSE_SERIALIZATION_TOO_LARGE -------------------------

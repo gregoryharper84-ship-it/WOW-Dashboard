@@ -35,6 +35,7 @@ def test_scheduler_defaults_off(monkeypatch):
     assert _route_n(app, "/v17/prop-forward-cohort-run") == 1
     assert _route_n(app, "/v17/prop-forward-evidence-run") == 1
     assert _route_n(app, "/v17/prop-forward-settlement-run") == 1
+    assert _route_n(app, "/v17/prop-settlement-receipt-anchors") == 1
     assert _route_n(app, "/v17/prop-calibration-certification-audit") == 1
     assert _route_n(app, "/v17/prop-production-registration-audit") == 1
 

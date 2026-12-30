@@ -7,7 +7,7 @@ have fitted specialists. It reuses the existing NFL evidence contract:
 * the canonical nflverse weekly player-stat row used by the fitted NFL prop
   pipeline supplies the exact postgame stat value.
 
-Settlement remains restricted to immutable forward-evidence predictions. Missing
+The scope guard decides which predictions may settle. Missing
 or late canonical rows stay typed holds; they are never converted to zero, DNP,
 HIT, or MISS. The overlay never changes model math, calibration, certification,
 publication, ranking, promotion, registration, or execution authority.
@@ -29,6 +29,7 @@ import httpx
 import nfl_prop_auto_hydration as nfl_hydration
 import v17.prop_exact_route_settlement as settlement
 import v17.prop_exact_route_settlement_scope_guard as scope_guard
+from v17.prop_forward_cohort_identity import is_forward_evidence
 from v17.prop_universal_forward_evidence import route_key, route_token
 
 
@@ -426,7 +427,9 @@ def _settleable_first(
     Queue order only: a row whose player already has an official stat row for
     its game goes first; a row with positive inactive roster evidence goes next.
     Unknown/non-NFL rows retain their relative kickoff order; known missing-stat
-    rows without positive roster evidence go last. Ranking never settles a row;
+    rows without positive roster evidence go last. Until that last group, forward
+    evidence goes ahead of direct predictions, so their backlog cannot delay it.
+    Ranking never settles a row;
     exact finality, snapshot identity and DNP rules still run before persistence.
     """
     seasons: set[int] = set()
@@ -484,7 +487,11 @@ def _settleable_first(
                 return 1
         return 3
 
-    return sorted(rows, key=rank)
+    def order(row: Mapping[str, Any]) -> tuple[bool, bool, int]:
+        value = rank(row)
+        return value == 3, not is_forward_evidence(row), value
+
+    return sorted(rows, key=order)
 
 
 def run_exact_route_settlement(
@@ -494,7 +501,7 @@ def run_exact_route_settlement(
     http_get: Callable[..., Any] = httpx.get,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Settle one globally bounded immutable-forward batch across all routes."""
+    """Settle one globally bounded batch across all routes."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     requested_routes = settlement._parse_routes(req.routes)
     supported_requested = set(requested_routes) & set(settlement.SUPPORTED_SETTLEMENT_ROUTES)
@@ -508,7 +515,7 @@ def run_exact_route_settlement(
         supported_requested.difference_update(
             key for key in nba_supported if not nba_overlay.nba_settlement_route_ready(key)
         )
-    predictions = scope_guard._eligible_forward_predictions(
+    predictions = scope_guard._eligible_predictions(
         db,
         requested_routes=supported_requested,
         now=now,
@@ -579,7 +586,7 @@ def run_exact_route_settlement(
                 and key in nba_supported
                 and not nba_overlay.nba_final_boxscore_outcome_allowed(snapshot, outcome)
             ):
-                result = nba_overlay.nba_final_boxscore_rights_hold()
+                result = nba_overlay.nba_final_boxscore_source_hold()
             else:
                 settlement._persist_outcome(db, outcome)
         results.append({
@@ -609,15 +616,13 @@ def run_exact_route_settlement(
         "run_status": "COMPLETED",
         "requested_routes": len(requested_routes),
         "supported_settlement_routes_requested": len(supported_requested),
-        "forward_evidence_predictions_eligible": len(predictions),
         "pending_predictions_considered": len(pending),
         "settled_or_voided": settled,
         "held": held,
         "results": results,
         "route_dispositions": route_dispositions,
         "full_settlement_inventory": settlement.build_settlement_inventory(),
-        "settlement_scope": "IMMUTABLE_FORWARD_EVIDENCE_ONLY",
-        "ordinary_prediction_rows_excluded": True,
+        **scope_guard.settlement_scope(predictions),
         "calibration_performed": False,
         "certification_performed": False,
         "promotion_performed": False,
