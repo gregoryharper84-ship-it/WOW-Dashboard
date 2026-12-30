@@ -1,10 +1,13 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from v17.terminal_closure_controller import (
     BLOCKER_MARKER,
     TERMINAL_RECEIPT_HEADING,
     evaluate,
 )
+from v17.release_acceptance import POLICY
 
 
 NOW = datetime(2026, 10, 4, 2, 0, tzinfo=timezone.utc)
@@ -12,7 +15,9 @@ MERGE = "abc123merge"
 TRUSTED_USER = {"login": "github-actions[bot]"}
 
 
-def _release_comment(*, production_sha: str = MERGE, author: str = "github-actions[bot]"):
+def _release_comment(*, production_sha: str = "later-main", author: str = "github-actions[bot]",
+                     merge_sha: str = MERGE, policy: str = POLICY, runs: str = "[901]",
+                     status: str = "PRODUCTION_VERIFIED", incident: str = "1250"):
     return {
         "user": {"login": author},
         "body": (
@@ -20,7 +25,8 @@ def _release_comment(*, production_sha: str = MERGE, author: str = "github-actio
             f"- governed_pr_head_sha: `head123`\n"
             f"- protected_main_merge_sha: `{MERGE}`\n\n"
             "~~~json\n"
-            f'{{"status":"PRODUCTION_VERIFIED","production_sha":"{production_sha}",'
+            f'{{"status":"{status}","production_sha":"{production_sha}",'
+            f'"merge_sha":"{merge_sha}","acceptance_policy":"{policy}","acceptance_runs":{runs},"incident":{incident},'
             f'"main_sha":"{MERGE}","acceptance":"PASS","reconciliation":"PASS",'
             '"blocker":"","next_action":""}'
             "\n~~~"
@@ -340,10 +346,21 @@ def test_multiscout_workflow_run_can_satisfy_terminal_acceptance():
     assert "588" in result["receipt_markdown"]
 
 
-def test_release_verification_for_different_production_sha_is_rejected():
+@pytest.mark.parametrize("comments", [
+    [_release_comment(merge_sha="other-merge")],
+    [_release_comment(production_sha="")],
+    [_release_comment(policy="")],
+    [_release_comment(runs="[]")],
+    # The PR body was pointed at another incident after the decision.
+    [_release_comment(incident="1251")],
+    [_release_comment(incident="null")],
+    # A later receipt withdraws an earlier one.
+    [_release_comment(), _release_comment(status="PENDING")],
+])
+def test_receipt_outside_the_owner_rule_is_rejected(comments):
     state = _base_state()
     state["pr"]["body"] = "Terminal-Closure-Autonomous: true\nFixes #1250\n"
-    state["pr_comments"] = [_release_comment(production_sha="stale-merge")]
+    state["pr_comments"] = comments
 
     result = evaluate(state, now=NOW)
 
@@ -376,3 +393,16 @@ def test_untrusted_terminal_receipt_cannot_short_circuit_closure():
     result = evaluate(state, now=NOW)
 
     assert result["status"] == "WAITING_FOR_TERMINAL_RECEIPT"
+
+
+def test_hold_label_on_the_incident_blocks_closure():
+    state = _base_state()
+    state["pr"]["body"] = "Terminal-Closure-Autonomous: true\nFixes #1250\n"
+    state["pr_comments"] = [_release_comment()]
+    assert evaluate(state, now=NOW)["status"] == "READY_FOR_RECEIPT"
+    state["issue_labels"] = ["P1", "needs-owner"]
+
+    result = evaluate(state, now=NOW)
+
+    assert result["status"] == "WAITING_FOR_TERMINAL_RECEIPT"
+    assert result["blockers"] == ["INCIDENT_HOLD_LABEL_PRESENT"]

@@ -46,6 +46,7 @@ from v17.prop_capability_manifest import DECLARED_PROP_LANES, normalize_prop_spo
 from v17.prop_certification_runtime import PROVIDER
 from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_evidence_chronology import CHRONOLOGY_UNPROVEN, quarantine_reasons
+from v17.prop_forward_cohort_identity import is_forward_evidence
 
 CAN_EXECUTE = False
 PAGE_SIZE = 1000
@@ -54,9 +55,9 @@ MIN_HOLDOUT_ROWS = 30
 MIN_TIME_FOLDS = 6
 DEFAULT_HOLDOUT_FRACTION = 0.20
 # V1 was fitted without a label-availability gate, V2 blocked on any late label,
-# V3 purges late labels from training under SPLIT_POLICY, and V4 also leaves out
-# forecasts that were scored after their lock.
-CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V4"
+# V3 purges late labels from training under SPLIT_POLICY, V4 also leaves out
+# forecasts that were scored after their lock, and V5 leaves out direct predictions.
+CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V5"
 SPLIT_POLICY = "AS_OF_PURGED_SPLIT_V1"
 
 
@@ -197,7 +198,7 @@ def _prediction_rows(db: Any, artifact: Mapping[str, Any]) -> list[dict[str, Any
     fields = (
         "prediction_id,event_id,event_start_time,model_timestamp,locked_at,source_snapshot_id,player,"
         "sport,stat_type,line,direction,model_family,model_artifact_version,model_artifact_checksum,"
-        "feature_schema_version,raw_model_probability,model_provider_identity"
+        "feature_schema_version,raw_model_probability,model_provider_identity,evidence_source_kind"
     )
     return paginate_by_prediction_id(
         lambda: db.table("wow_predictions").select(fields)
@@ -632,16 +633,18 @@ def run_prop_calibrator_candidate_audit(req: PropCalibratorCandidateRequest, *, 
         total_prediction_rows += len(predictions)
         outcomes = _outcome_map(db, [str(row.get("prediction_id")) for row in predictions if row.get("prediction_id")])
         settled = [row for row in predictions if str(row.get("prediction_id")) in outcomes]
-        quarantined = quarantine_reasons(db, settled)
+        forward = [row for row in settled if is_forward_evidence(row)]
+        quarantined = quarantine_reasons(db, forward)
         # A row with an unproven clock stays in so the packet blocks on it
         # instead of silently using an older refresh.
         observations, audit = build_independent_raw_observations(
             [
-                row for row in settled
+                row for row in forward
                 if quarantined.get(str(row.get("prediction_id"))) in (None, CHRONOLOGY_UNPROVEN)
             ],
             outcomes,
         )
+        audit["direct_prediction_excluded_n"] = len(settled) - len(forward)
         audit["chronology_quarantined"] = dict(Counter(quarantined.values()))
         total_independent += audit["independent_settled_thesis_n"]
         total_twins_or_refresh += audit["duplicate_or_twin_row_n"]

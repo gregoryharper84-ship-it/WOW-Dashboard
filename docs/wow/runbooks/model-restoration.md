@@ -103,9 +103,10 @@ it was fitted before the label-availability gate, and 31 of its 547 training
 labels were recorded at or after the earliest holdout forecast. Keep it as
 history; do not use it for certification review. V2 packets blocked on any late
 label. V3 packets, under `AS_OF_PURGED_SPLIT_V1`, use only labels recorded before
-the first forecast each fit is scored on. Current packets are `..._EVIDENCE_V4`:
-they also leave out forecasts that break
-`captured_at <= model_timestamp <= locked_at < event_start_time`.
+the first forecast each fit is scored on. V4 packets also leave out forecasts that break
+`captured_at <= model_timestamp <= locked_at < event_start_time`. Current packets
+are `..._EVIDENCE_V5`: they also leave out predictions made for a direct request,
+except on MLB strikeouts, where the existing exemption for unmarked rows remains.
 A packet is review-ready only if its untouched holdout beats both the raw model
 and a constant 50% (Brier < 0.25 and log loss < ln 2).
 

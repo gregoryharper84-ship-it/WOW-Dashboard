@@ -42,7 +42,8 @@ from v17.prop_certification_runtime import (
     PropCertificationAuditRequest,
     run_prop_certification_audit,
 )
-from v17.prop_evidence_chronology import quarantine_reasons
+from v17.prop_evidence_chronology import pregame_evidence, quarantine_reasons
+from v17.prop_forward_cohort_identity import FORWARD_EVIDENCE_KIND, is_forward_evidence
 from v17.prop_lifecycle_autopilot_runtime import (
     enrich_artifact_cohort_health,
     enrich_calibrator_candidate_health,
@@ -63,8 +64,6 @@ from v17.prop_universal_forward_evidence import (
 
 CAN_EXECUTE = False
 PROVIDER = "WOW_PROP_FITTED_MODEL_V1"
-FORWARD_EVIDENCE_KIND = "IMMUTABLE_PREGAME_SETTLED"
-LEGACY_FORWARD_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
 PAGE_SIZE = 1000
 OUTCOME_CHUNK_SIZE = 150
 COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
@@ -162,7 +161,7 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
     for row in rows:
         if not row.get("prediction_id") or not row.get("source_snapshot_id"):
             continue
-        if (sport, stat_type) != LEGACY_FORWARD_ROUTE and row.get("evidence_source_kind") != FORWARD_EVIDENCE_KIND:
+        if not is_forward_evidence({**row, "sport": sport, "stat_type": stat_type}):
             continue
         if _thesis_key(row) is None:
             continue
@@ -290,7 +289,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
         return frozenset()
     rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
-        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
+        .select("prediction_id,source_snapshot_id,event_id,player,stat_type,line,direction,model_artifact_version,"
+                "calibration_version,event_start_time,model_timestamp,locked_at")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
@@ -299,7 +299,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
         page_size=PAGE_SIZE,
     )
     directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
-    for row in rows:
+    # A row that broke the chronology rule is not evidence, so its thesis is still open.
+    for row in pregame_evidence(db, rows):
         key = _thesis_key(row)
         identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
         if key is not None and identity in identities:

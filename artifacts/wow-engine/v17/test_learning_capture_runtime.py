@@ -61,6 +61,7 @@ def psource(pid, *, publishable=True):
         locked_at="2026-11-21T18:30:00Z",
         source_snapshot_id="source", model_artifact_checksum="artifact",
         feature_snapshot_hash="freeze", probability_publishable=publishable,
+        evidence_source_kind="IMMUTABLE_PREGAME_SETTLED",
         failure_cause_tags=["MARGIN_VARIANCE"],
     )
 
