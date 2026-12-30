@@ -117,7 +117,7 @@ def capture_eligibility(
             return "CALIBRATION_NOT_VERIFIED"
     else:
         locked = _utc(prediction.get("locked_at"))
-        if locked is None or locked >= start:
+        if locked is None or locked >= start or model > locked:
             return "IMMUTABLE_PREGAME_LOCK_UNVERIFIED"
         if not (prediction.get("model_artifact_checksum")
                 and prediction.get("model_family")

@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from calibration import PHASE_B_MIN_N, PHASE_C_MIN_N
+from v17.prop_evidence_chronology import lock_order_blocker
 
 CAN_EXECUTE = False
 PROVIDER = "WOW_FANTASY_SCORE_CANDIDATE_V1"
@@ -348,14 +349,15 @@ def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
 
 
 def _lane_predictions(db: Any, spec: FantasyScoreLaneSpec) -> list[dict[str, Any]]:
-    return _paginate(
+    rows = _paginate(
         f"wow_predictions.select_fantasy_evidence_{spec.lane.lower()}",
         lambda: db.table("wow_predictions")
-        .select("prediction_id,source_snapshot_id,event_start_time,model_timestamp,direction")
+        .select("prediction_id,source_snapshot_id,event_start_time,model_timestamp,locked_at,direction")
         .eq("fantasy_score_lane", spec.lane)
         .eq("market_family", spec.market_family)
         .eq("evidence_source_kind", EVIDENCE_SOURCE_KIND),
     )
+    return [row for row in rows if lock_order_blocker(row) is None]
 
 
 def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:

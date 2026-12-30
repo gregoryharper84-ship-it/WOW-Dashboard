@@ -251,6 +251,7 @@ def test_settled_directional_twins_still_count_as_one_independent_source():
             "event_id": "event-legacy-twins",
             "event_start_time": (NOW - timedelta(hours=2)).isoformat(),
             "model_timestamp": (NOW - timedelta(hours=5)).isoformat(),
+            "locked_at": (NOW - timedelta(hours=5)).isoformat(),
             "player": "Player A",
             "stat_type": "FANTASY_SCORE",
             "line": 25.5,

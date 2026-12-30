@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 import v17.prop_forward_cohort_runtime as runtime
+from v17.prop_evidence_chronology import lock_order_blocker
 from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 
 
@@ -70,12 +71,9 @@ def _forward_predictions(db: Any) -> list[dict[str, Any]]:
     eligible: list[dict[str, Any]] = []
     for raw in rows:
         row = dict(raw)
-        start = runtime._aware(row.get("event_start_time"))
-        model_ts = runtime._aware(row.get("model_timestamp"))
-        locked = runtime._aware(row.get("locked_at"))
-        if thesis_key(row) is None or start is None or model_ts is None or locked is None:
+        if thesis_key(row) is None or lock_order_blocker(row) is not None:
             continue
-        if model_ts < start and locked < start and str(row.get("direction") or "").upper() in runtime.DIRECTIONS:
+        if str(row.get("direction") or "").upper() in runtime.DIRECTIONS:
             eligible.append(row)
     return eligible
 
