@@ -8,8 +8,10 @@ deployment parity the workflow has already proven:
   governance trust-root list contradicts that;
 * the Independent QA App passed the exact PR head;
 * the PR names one incident that is free to close;
-* the PR names one production check, and that check printed its own passing
-  receipt after the merged code was observed live.
+* one commit message at that head names one production check for that incident,
+  and the check printed its own passing receipt, on code containing the merge,
+  after the merge was observed live. The PR description is never the proof,
+  because it can be edited after the review and the merge.
 
 Class C, trust-root, protected and sensitive changes keep waiting for the owner.
 A green job is never proof by itself (#1152). This certifies an engineering
@@ -42,7 +44,10 @@ READY = "INDEPENDENT_ACCEPTANCE_PENDING"
 ROOT = Path(__file__).resolve().parents[3]
 PROTECTED = ROOT / ".github/morning-green-protected-paths.txt"
 OBSERVER = "wow-v17-lean-production-readback.yml"
+# The engineering program itself. No single repair finishes it.
+NEVER_AUTOMATIC = frozenset({1021})
 MAX_PAGES = 10
+MAX_COMMITS = 250  # GitHub lists no more for one pull request.
 MAX_OBSERVERS = 24
 MAX_AGE = dt.timedelta(hours=24)
 LIVE_EVENTS = frozenset({"push", "schedule", "workflow_dispatch", "workflow_run"})
@@ -80,11 +85,17 @@ def _pages(read: Read, path: str) -> list[dict[str, Any]]:
     raise VerificationError("GITHUB_PAGE_LIMIT")
 
 
-def _proof(body: str) -> tuple[dict[str, Any] | None, str]:
-    named = _PROOF.findall(body)
+def _proof(pr: dict[str, Any], incident: int | None, *, read: Read) -> tuple[dict[str, Any] | None, str]:
+    """The proof fixed by the reviewed head SHA: its commit messages cannot change."""
+    commits = _pages(read, f"repos/{REPO}/pulls/{pr['number']}/commits?per_page=100")
+    if not commits or commits[-1]["sha"] != pr["head"]["sha"] or len(commits) >= MAX_COMMITS:
+        return None, "COMMITS_NOT_BOUND_TO_HEAD"
+    named = {line for row in commits for line in _PROOF.findall(row["commit"]["message"])}
     if len(named) != 1:
         return None, "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"
-    parts = [part.strip() for part in named[0].split("|")]
+    target, *parts = [part.strip() for part in named.pop().split("|")]
+    if target != f"#{incident}":
+        return None, "ACCEPTANCE_PROOF_FOR_ANOTHER_INCIDENT"
     if len(parts) == 3:
         parts.append("1")
     if (len(parts) != 4 or not _WORKFLOW.fullmatch(parts[0]) or parts[0] in GENERIC_WORKFLOWS
@@ -122,7 +133,7 @@ def _incident_reasons(pr: dict[str, Any], *, read: Read,
     if len(named) != 1:
         return None, ["INCIDENT_NOT_NAMED_ONCE"]
     number = named.pop()
-    reasons = []
+    reasons = ["INCIDENT_NOT_ONE_REPAIR"] if int(number) in NEVER_AUTOMATIC else []
     labels = {str(row.get("name")).lower() for row in read(f"repos/{REPO}/issues/{number}")["labels"]}
     if labels & AUTOMATION_HOLD_LABELS:
         reasons.append("INCIDENT_ON_HOLD")
@@ -134,6 +145,10 @@ def _incident_reasons(pr: dict[str, Any], *, read: Read,
            for row in _pages(read, f"repos/{REPO}/pulls?state=open&per_page=100")):
         reasons.append("OTHER_OPEN_REPAIR")
     return int(number), reasons
+
+
+def _contains(sha: str, merge_sha: str, *, read: Read) -> bool:
+    return read(f"repos/{REPO}/compare/{merge_sha}...{sha}")["status"] in {"identical", "ahead"}
 
 
 def _live_since(pr: dict[str, Any], *, read: Read, read_log: Callable[[int], str]) -> dt.datetime | None:
@@ -159,13 +174,12 @@ def _live_since(pr: dict[str, Any], *, read: Read, read_log: Callable[[int], str
                     validate_receipt(json.loads(line[start:]), run=run, main_sha=sha)
                 except (ValueError, WorkerEvidenceHold):
                     continue
-                status = read(f"repos/{REPO}/compare/{pr['merge_commit_sha']}...{sha}")["status"]
-                if status in {"identical", "ahead"}:
+                if _contains(sha, pr["merge_commit_sha"], read=read):
                     return _time(run["updated_at"])
     return None
 
 
-def _run_proof(proof: dict[str, Any], *, since: dt.datetime, read: Read,
+def _run_proof(proof: dict[str, Any], *, merge_sha: str, since: dt.datetime, read: Read,
                read_log: Callable[[int], str], now: dt.datetime) -> tuple[list[int], str]:
     rows = read(f"repos/{REPO}/actions/workflows/{proof['workflow']}/runs"
                 "?branch=main&status=completed&per_page=60")["workflow_runs"]
@@ -177,6 +191,8 @@ def _run_proof(proof: dict[str, Any], *, since: dt.datetime, read: Read,
             break
         if (run.get("event") not in LIVE_EVENTS
                 or (run.get("head_repository") or {}).get("full_name") != REPO):
+            continue
+        if not _contains(run["head_sha"], merge_sha, read=read):
             continue
         jobs = read(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")
         if jobs["total_count"] != len(jobs["jobs"]):
@@ -207,11 +223,11 @@ def decide(number: int, *, read: Read, read_log: Callable[[int], str], manifest:
                 "acceptance": "AUTOMATIC_ACCEPTANCE_NOT_MET", "acceptance_reasons": reasons,
                 "next_action": NEXT_ACTION[blocker]}
 
-    proof, invalid = _proof(pr["body"] or "")
     reasons = _scope_reasons(pr, read=read, trust_roots=trust_roots, protected=protected)
     # The controller closes only this incident, whatever the PR body says later.
     result["incident"], incident_reasons = _incident_reasons(pr, read=read, manifest=manifest)
     reasons += incident_reasons
+    proof, invalid = _proof(pr, result["incident"], read=read)
     if proof is None:
         reasons.append(invalid)
     if reasons or proof is None:
@@ -222,7 +238,7 @@ def decide(number: int, *, read: Read, read_log: Callable[[int], str], manifest:
     since = _live_since(pr, read=read, read_log=read_log)
     if since is None:
         return pending("ACCEPTANCE_EVIDENCE_PENDING", ["DEPLOYMENT_NOT_OBSERVED"])
-    runs, problem = _run_proof(proof, since=since, read=read, read_log=read_log, now=now)
+    runs, problem = _run_proof(proof, merge_sha=pr["merge_commit_sha"], since=since, read=read, read_log=read_log, now=now)
     if problem:
         blocker = problem if problem in NEXT_ACTION else "ACCEPTANCE_EVIDENCE_PENDING"
         return pending(blocker, [problem], acceptance_runs=runs)

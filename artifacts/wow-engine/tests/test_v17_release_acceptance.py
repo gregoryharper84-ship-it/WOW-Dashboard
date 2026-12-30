@@ -18,8 +18,9 @@ from v17.lean_production_readback import OBSERVER_PATH, OBSERVER_WORKFLOW, REPO 
 HEAD, MERGE, MAIN = "a" * 40, "b" * 40, "c" * 40
 NOW = dt.datetime(2026, 12, 30, 12, 0, tzinfo=dt.timezone.utc)
 TOKEN = "SPREAD_FORWARD_PRODUCTION_CANARY_PASS"
-PROOF = f"Acceptance-Proof: canary.yml | Verify production NCAAF | {TOKEN}"
-BODY = f"Incident: #77\nWOW-Change-Class: A\n{PROOF}\n"
+PROOF = f"Acceptance-Proof: #77 | canary.yml | Verify production NCAAF | {TOKEN}"
+BODY = "Incident: #77\nWOW-Change-Class: A\n"
+COMMIT = f"fix: repair it\n\nRefs #77\n{PROOF}\n"
 SMALL = [{"filename": "artifacts/wow-engine/v17/ncaaf_spread_context.py", "status": "modified"}]
 
 
@@ -34,6 +35,8 @@ class World:
         self.pr = {"number": 5, "body": BODY, "merged_at": at(8), "changed_files": 1,
                    "merge_commit_sha": MERGE, "head": {"sha": HEAD}}
         self.files = list(SMALL)
+        self.commits = [{"sha": "d" * 40, "commit": {"message": "wip"}},
+                        {"sha": HEAD, "commit": {"message": COMMIT}}]
         self.issue = {"state": "open", "labels": []}
         self.qa = [{"id": 1, "app": {"id": ra.QA_APP_ID}, "conclusion": "success"}]
         self.open_prs = []
@@ -70,16 +73,19 @@ class World:
             return self.pr
         if path.startswith("pulls/5/files"):
             return self.files if "page=1" in path.split("&") else []
+        if path.startswith("pulls/5/commits"):
+            return self.commits if "page=1" in path.split("&") else []
         if path.startswith("pulls?state=open"):
             return self.open_prs if "page=1" in path.split("&") else []
-        if path == "issues/77":
+        if path in {"issues/77", "issues/1021"}:
             return self.issue
         if "/check-runs" in path:
             assert HEAD in path
             return {"check_runs": self.qa}
         if path.startswith("compare/"):
-            assert path == f"compare/{MERGE}...{MAIN}"
-            return {"status": self.compare}
+            base, target = path.removeprefix("compare/").split("...")
+            assert base == MERGE
+            return {"status": self.compare if target == MAIN else "behind"}
         if path.startswith("actions/workflows/canary.yml/runs"):
             return {"workflow_runs": self.runs}
         if path.startswith("actions/workflows/wow-v17-lean-production-readback.yml/runs"):
@@ -112,6 +118,10 @@ def _body(text):
     return lambda w: w.pr.update(body=text)
 
 
+def _commit(text):
+    return lambda w: w.commits[-1].update(commit={"message": text})
+
+
 @pytest.mark.parametrize("change,reason", [
     (_body(BODY.replace("Class: A", "Class: C")), "CHANGE_CLASS_NOT_A_OR_B"),
     (_body(BODY.replace("WOW-Change-Class: A\n", "")), "CHANGE_CLASS_NOT_A_OR_B"),
@@ -131,13 +141,18 @@ def _body(text):
     (lambda w: w.open_prs.append({"number": 9, "body": "Incident: #77"}), "OTHER_OPEN_REPAIR"),
     (lambda w: w.open_prs.append({"number": 9, "body": "Fixes #77"}), "OTHER_OPEN_REPAIR"),
     (lambda w: w.open_prs.append({"number": 9, "body": "- Incident: #77"}), "OTHER_OPEN_REPAIR"),
-    (_body(BODY.replace(PROOF, "")), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
-    (_body(BODY + PROOF), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
-    (_body(BODY.replace("canary.yml", "wow-v17-nightly-engineering-scan.yml")), "ACCEPTANCE_PROOF_INVALID"),
-    (_body(BODY.replace("canary.yml", "../canary.yml")), "ACCEPTANCE_PROOF_INVALID"),
-    (_body(BODY.replace(TOKEN, "ok")), "ACCEPTANCE_PROOF_INVALID"),
-    (_body(BODY.replace(TOKEN, "CANARY_FAILED_CLOSED")), "ACCEPTANCE_PROOF_INVALID"),
-    (_body(BODY.replace(TOKEN, TOKEN + " | 0")), "ACCEPTANCE_PROOF_INVALID"),
+    (_commit("fix: no proof"), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
+    (_commit(COMMIT + PROOF + " | 3"), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
+    # The description can be edited after the merge, so it is never the proof.
+    (lambda w: (_commit("fix: no proof")(w), _body(BODY + PROOF)(w)), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
+    (lambda w: w.commits.pop(), "COMMITS_NOT_BOUND_TO_HEAD"),
+    (_commit(COMMIT.replace("#77 |", "#78 |")), "ACCEPTANCE_PROOF_FOR_ANOTHER_INCIDENT"),
+    (lambda w: (_body(BODY.replace("77", "1021"))(w), _commit(COMMIT.replace("#77", "#1021"))(w)), "INCIDENT_NOT_ONE_REPAIR"),
+    (_commit(COMMIT.replace("canary.yml", "wow-v17-nightly-engineering-scan.yml")), "ACCEPTANCE_PROOF_INVALID"),
+    (_commit(COMMIT.replace("canary.yml", "../canary.yml")), "ACCEPTANCE_PROOF_INVALID"),
+    (_commit(COMMIT.replace(TOKEN, "ok")), "ACCEPTANCE_PROOF_INVALID"),
+    (_commit(COMMIT.replace(TOKEN, "CANARY_FAILED_CLOSED")), "ACCEPTANCE_PROOF_INVALID"),
+    (_commit(COMMIT.replace(TOKEN, TOKEN + " | 0")), "ACCEPTANCE_PROOF_INVALID"),
 ])
 def test_owner_or_author_must_act(change, reason):
     world = World()
@@ -160,7 +175,9 @@ def test_owner_or_author_must_act(change, reason):
     (lambda w: w.runs.__setitem__(0, World.run(100, 8)), "ACCEPTANCE_RUNS_INSUFFICIENT"),
     (lambda w: w.runs.__setitem__(0, World.run(100, 9, event="pull_request")), "ACCEPTANCE_RUNS_INSUFFICIENT"),
     (lambda w: w.runs.__setitem__(0, World.run(100, 9, head_repository={"full_name": "x/y"})), "ACCEPTANCE_RUNS_INSUFFICIENT"),
-    (_body(BODY.replace(TOKEN, TOKEN + " | 2")), "ACCEPTANCE_RUNS_INSUFFICIENT"),
+    (_commit(COMMIT.replace(TOKEN, TOKEN + " | 2")), "ACCEPTANCE_RUNS_INSUFFICIENT"),
+    # The run was on code without the merge.
+    (lambda w: w.runs.__setitem__(0, World.run(100, 9, head_sha="e" * 40)), "ACCEPTANCE_RUNS_INSUFFICIENT"),
     # A green job that did not print the receipt is a failure (#1152).
     (lambda w: w.logs.update({100: "SPREAD_FORWARD_NCAAF_CANARY_UNAVAILABLE"}), "ACCEPTANCE_PROOF_FAILED"),
     (lambda w: w.logs.update({100: "\x1b[36;1mecho " + TOKEN}), "ACCEPTANCE_PROOF_FAILED"),
@@ -191,7 +208,7 @@ def test_newest_failure_beats_an_older_pass():
 
 def test_requested_consecutive_passes_are_counted():
     world = World()
-    world.pr["body"] = BODY.replace(TOKEN, TOKEN + " | 2")
+    _commit(COMMIT.replace(TOKEN, TOKEN + " | 2"))(world)
     world.runs.append(World.run(101, 10))
     world.logs[101] = TOKEN
     result = world.decide()
@@ -230,3 +247,16 @@ def test_decision_is_merged_over_the_deployment_proof(tmp_path):
     merged = json.loads(out.read_text())
     assert merged["status"] == "PRODUCTION_VERIFIED"
     assert merged["production_sha"] == MAIN and merged["worker_deploy_id"] == "dep-b2"
+
+
+def test_repeating_the_same_proof_in_two_commits_is_one_proof():
+    world = World()
+    world.commits[0]["commit"]["message"] = COMMIT
+    assert world.decide()["status"] == "PRODUCTION_VERIFIED"
+
+
+def test_editing_the_description_after_the_merge_changes_no_proof():
+    world = World()
+    world.pr["body"] = BODY + PROOF.replace("canary.yml", "other.yml")
+    result = world.decide()
+    assert result["acceptance_proof"]["workflow"] == "canary.yml"
