@@ -370,3 +370,100 @@ def test_canonical_owner_requires_exact_run_identity_and_trusted_workflow():
                 {**env, "GITHUB_WORKFLOW": "untrusted-workflow"}):
         with pytest.raises(admission.AdmissionError, match="IDENTITY_INVALID"):
             admission.canonical_owner(bad)
+
+
+class ExpiringStore(Store):
+    """Adds expiry: an expired lease cannot renew but still blocks takeover."""
+
+    def renew_writer_lease(self, incident_id, owner_id, epoch, ttl):
+        row = self._match(incident_id, owner_id, epoch)
+        return (super().renew_writer_lease(incident_id, owner_id, epoch, ttl)
+                and not row.get("expired"))
+
+    def lease_held_and_open(self, incident_id, owner_id, epoch):
+        return super().check_writer_lease(incident_id, owner_id, epoch)
+
+
+def _one(epoch=1):
+    return [{"incident_id": 1739, "owner_id": OWNER, "epoch": epoch, "lease_group": "GLOBAL"}]
+
+
+def test_resume_keeps_a_live_lease(tmp_path):
+    path, store = tmp_path / "lease.json", ExpiringStore({1739: _held_lease()})
+    _receipt(path, _one())
+    admission.resume(path, store=store, expected_owner=OWNER)
+    assert json.loads(path.read_text()) == _one()
+    assert store.calls == []
+
+
+def test_resume_replaces_its_own_expired_lease_with_a_new_epoch(tmp_path):
+    path = tmp_path / "lease.json"
+    store = ExpiringStore({1739: {**_held_lease(), "expired": True}})
+    _receipt(path, _one())
+    admission.resume(path, store=store, expected_owner=OWNER)
+    assert json.loads(path.read_text()) == _one(epoch=2)
+    assert [c[0] for c in store.calls] == ["close", "release", "claim"]
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("row", [
+    {**_held_lease(), "closed": True},                       # an operator ended this epoch
+    {**_held_lease(), "closed": True, "released": True},
+    _held_lease(owner="github-actions:9:1:wow-v17-claude-engineering-worker", epoch=2),
+])
+def test_resume_never_reclaims_a_lease_that_was_ended_or_taken(tmp_path, row):
+    path, store = tmp_path / "lease.json", ExpiringStore({1739: row})
+    _receipt(path, _one())
+    with pytest.raises(admission.AdmissionError, match="LEASE_LOST:1739"):
+        admission.resume(path, store=store, expected_owner=OWNER)
+    assert store.calls == []
+
+
+def test_resume_refuses_while_an_earlier_write_is_unresolved(tmp_path):
+    class Draining(ExpiringStore):
+        def close_epoch(self, *args):
+            super().close_epoch(*args)
+            return "DRAINING"
+    path = tmp_path / "lease.json"
+    store = Draining({1739: {**_held_lease(), "expired": True}})
+    _receipt(path, _one())
+    with pytest.raises(admission.AdmissionError, match="WRITER_EPOCH_NOT_DRAINED:1739:DRAINING"):
+        admission.resume(path, store=store, expected_owner=OWNER)
+    assert not any(c[0] == "claim" for c in store.calls)
+
+
+def test_resume_drops_the_receipt_when_another_writer_wins(tmp_path):
+    """Nothing is held afterwards, so the release step must have nothing to do."""
+    class Busy(ExpiringStore):
+        def claim_writer_lease(self, *args):
+            raise FencingHold("LEASE_BUSY")
+    path = tmp_path / "lease.json"
+    store = Busy({1739: {**_held_lease(), "expired": True}})
+    _receipt(path, _one())
+    with pytest.raises(FencingHold, match="LEASE_BUSY"):
+        admission.resume(path, store=store, expected_owner=OWNER)
+    assert store.leases[1739]["released"] is True
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("lease,closed,expected", [
+    ([{"incident_id": 1739}], [], True),
+    ([{"incident_id": 1739}], [{"epoch": 4}], False),
+    ([], [], False),
+])
+def test_store_reads_whether_an_exact_lease_is_still_open(monkeypatch, lease, closed, expected):
+    from v17.engineering_fenced_writer import SupabaseRpcStore
+    project = "a" * 20
+    store = SupabaseRpcStore(f"https://{project}.supabase.co", "k", project)
+    seen = []
+
+    def select(table, query):
+        seen.append((table, query))
+        return lease if table.endswith("writer_leases") else closed
+    monkeypatch.setattr(store, "_select", select)
+    assert store.lease_held_and_open(1739, OWNER, 4) is expected
+    assert seen[0][1] == {"incident_id": "eq.1739", "owner_id": f"eq.{OWNER}",
+                          "epoch": "eq.4", "state": "eq.HELD", "select": "incident_id"}
+    monkeypatch.setattr(store, "_select", lambda *a: {"message": "x"})
+    with pytest.raises(FencingHold, match="LEASE_STORE_INVALID_RESPONSE"):
+        store.lease_held_and_open(1739, OWNER, 4)
