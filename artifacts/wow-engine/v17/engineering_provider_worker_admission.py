@@ -64,6 +64,40 @@ _READ_MAX_BYTES = 1048576
 _FAILURE_LOG_MAX_BYTES = 8 * 1024 * 1024
 
 
+def logical_worker_job(rows: Any, job_name: str) -> dict[str, Any] | None:
+    """One worker run as one job, or None when the job evidence is incomplete.
+
+    A worker runs its agents between a trusted admission job and a trusted
+    delivery job. Readers of run evidence keep one set of rules: the three jobs
+    are joined in execution order, and older single-job runs pass through.
+    """
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        return None
+    if len(rows) == 1:
+        return rows[0]
+    by_name = {r.get("name"): r for r in rows}
+    order = (job_name + " admission", job_name, job_name + " delivery")
+    if (len(rows) != 3 or set(by_name) != set(order)
+            or len({r.get("run_id") for r in rows}) != 1
+            or any(r.get("status") != "completed" or not isinstance(r.get("steps"), list)
+                   for r in rows)):
+        return None
+    agents = by_name[job_name]
+    steps = {r["name"]: r["steps"] for r in rows}
+    if agents.get("conclusion") == "skipped" and not agents["steps"]:
+        # GitHub lists no steps for a job that never started.
+        auth = AUTH_STEPS["openai" if job_name == WORKFLOWS["openai"][1] else "anthropic"]
+        steps[job_name] = [{"name": name, "status": "completed", "conclusion": "skipped"}
+                           for name in (auth, AGENT_STEP)]
+    outcomes = [by_name[name].get("conclusion") for name in order]
+    bad = [c for index, c in enumerate(outcomes)
+           if c != "success" and not (index == 1 and c == "skipped")]
+    return {"name": job_name, "run_id": agents.get("run_id"), "status": "completed",
+            "conclusion": ("failure" if "failure" in bad else bad[0]) if bad else "success",
+            "completed_at": by_name[order[2]].get("completed_at"),
+            "steps": [s for name in order for s in steps[name]]}
+
+
 def _failure_log_command(ident: int, number: int, job: dict[str, Any]) -> list[str]:
     command = ["gh", "run", "view", str(ident), "--repo", REPO,
                "--attempt", str(number), "--log-failed"]
@@ -355,16 +389,19 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                             or any(not isinstance(r, dict) or r.get("run_id") != ident
                                    for r in rows)):
                         return held("PROVIDER_WORKER_JOB_EVIDENCE_INVALID")
-                    for older_job in rows:
+                    merged = logical_worker_job(rows, job_name)
+                    for older_job in rows if merged is None else [merged]:
                         older = _older_same_incident_hold(
                             older_job, ident, number, job_name, provider,
                             effective_incident, read)
                         if older is not None:
                             return held(older)
                     continue
-                if jobs["total_count"] != 1 or not isinstance(rows, list) or len(rows) != 1:
+                if not isinstance(rows, list) or len(rows) != jobs["total_count"]:
                     return held("PROVIDER_WORKER_JOB_EVIDENCE_INVALID")
-                job = rows[0]
+                job = logical_worker_job(rows, job_name)
+                if job is None:
+                    return held("PROVIDER_WORKER_JOB_EVIDENCE_INVALID")
                 if not isinstance(job, dict) or job.get("run_id") != ident:
                     return held("PROVIDER_WORKER_JOB_PROVENANCE_INVALID")
                 if job.get("name") != job_name or job.get("status") != "completed":
