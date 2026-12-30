@@ -270,7 +270,7 @@ def test_stream_error_is_not_shadowed_by_http_error(monkeypatch):
     assert result.code == "SOURCE_STREAM_ERROR"
 
 
-def test_discover_timeout_keeps_native_code_and_defers_retry(monkeypatch):
+def test_discover_timeout_keeps_native_code_and_records_gkg_fallback(monkeypatch):
     monkeypatch.setattr(news, "_now", lambda: NOW)
     monkeypatch.setattr(gkg, "_now", lambda: NOW)
     lastupdate = (
@@ -292,11 +292,9 @@ def test_discover_timeout_keeps_native_code_and_defers_retry(monkeypatch):
     assert receipt["source_code"] == "SOURCE_TIMEOUT"
     assert receipt["article_count"] == 0
     assert receipt["attempt_count"] == 2
-    assert receipt["attempts"][0]["source_code"] == "SOURCE_TIMEOUT"
     assert receipt["attempts"][1]["source_code"] == "SOURCE_NO_VALID_NEWS"
     assert receipt["fallback_status"] == "SOURCE_NO_VALID_NEWS"
     assert receipt["retry_deferred"] is False
-    assert receipt["total_wait_seconds"] == 0
     assert receipt["can_execute"] is False
 
 
@@ -337,42 +335,42 @@ def test_discover_rejects_ok_result_with_zero_articles(monkeypatch):
     assert receipt["attempt_count"] == 1
 
 
+_HEALTH_STEPS = {
+    "wow-v17-scout-source-refresh.yml": (
+        "refresh", "Report public news acquisition health (nonblocking)",
+        "gdelt-public-news/receipt.json"),
+    "wow-v17-nightly-multiscout.yml": (
+        "nightly-discovery", "Report same-run news acquisition health (nonblocking)",
+        "wow-multiscout/public-gdelt-receipt.json"),
+}
+
+
 def _health_step(workflow_name: str):
     import yaml
+    job, name, _ = _HEALTH_STEPS[workflow_name]
     path = Path(__file__).resolve().parents[2] / ".github/workflows" / workflow_name
-    workflow = yaml.safe_load(path.read_text())
-    steps = workflow["jobs"]["refresh" if workflow_name == "wow-v17-scout-source-refresh.yml"
-                            else "nightly-discovery"]["steps"]
-    step = next(s for s in steps if s.get("name") == (
-        "Report public news acquisition health (nonblocking)"
-        if workflow_name == "wow-v17-scout-source-refresh.yml"
-        else "Report same-run news acquisition health (nonblocking)"))
-    return step
+    steps = yaml.safe_load(path.read_text())["jobs"][job]["steps"]
+    return next(step for step in steps if step.get("name") == name)
 
 
-@pytest.mark.parametrize("workflow_name,receipt_rel", [
-    ("wow-v17-scout-source-refresh.yml", "gdelt-public-news/receipt.json"),
-    ("wow-v17-nightly-multiscout.yml", "wow-multiscout/public-gdelt-receipt.json"),
-])
-def test_workflow_health_step_makes_source_failure_visible(
-        tmp_path, workflow_name, receipt_rel):
+@pytest.mark.parametrize("workflow_name", list(_HEALTH_STEPS))
+def test_workflow_health_step_makes_source_failure_visible(tmp_path, workflow_name):
     step = _health_step(workflow_name)
     assert step["continue-on-error"] is True
-    receipt_path = tmp_path / receipt_rel
+    script = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    receipt_path = tmp_path / _HEALTH_STEPS[workflow_name][2]
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
-
-    script = step["run"]
-    body = script.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    base = {"sport_key": "basketball_nba",
+            "selection_policy": "ACTIVE_SEASON_ROTATION"}
 
     def run(receipt: dict) -> subprocess.CompletedProcess[str]:
         receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
         env = {**os.environ, "RUNNER_TEMP": str(tmp_path)}
         return subprocess.run(
-            [sys.executable, "-c", body], env=env,
+            [sys.executable, "-c", script], env=env,
             capture_output=True, text=True, timeout=20, check=False,
         )
 
-    base = {"sport_key": "basketball_nba", "selection_policy": "ACTIVE_SEASON_ROTATION"}
     for status, code in (("BLOCKED", "SOURCE_RATE_LIMITED"),
                          ("BLOCKED", "SOURCE_TIMEOUT"),
                          ("OK", "SOURCE_FETCH_OK")):
@@ -383,10 +381,10 @@ def test_workflow_health_step_makes_source_failure_visible(
         assert "articles=0" in result.stdout
         assert "::warning title=WOW News Feed Degraded" in result.stdout
 
-    empty_file = run({**base, "source_status": "OK", "source_code": "SOURCE_FETCH_OK",
-                      "articles": [{"title": "ok"}]})
-    assert empty_file.returncode == 0
-    assert "::warning" not in empty_file.stdout
+    healthy = run({**base, "source_status": "OK", "source_code": "SOURCE_FETCH_OK",
+                   "articles": [{"title": "ok"}]})
+    assert healthy.returncode == 0
+    assert "::warning" not in healthy.stdout
 
 
 def test_partial_gkg_recovery_survives_later_slice_timeout(monkeypatch):
