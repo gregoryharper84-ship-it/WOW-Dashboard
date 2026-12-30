@@ -27,7 +27,7 @@ RECEIPT_HEADING = "## Release / Production Verification Agent"
 RECEIPT_AUTHOR = "github-actions[bot]"
 DEPLOY_ID = re.compile(r"^dep-[a-z0-9]+$")
 _JSON_BLOCK = re.compile(r"~~~json\s*(\{.*?\})\s*~~~", re.S)
-_MATERIAL = ("status", "blocker", "acceptance", "reconciliation")
+_MATERIAL = ("status", "blocker", "acceptance", "reconciliation", "acceptance_reasons", "merge_sha")
 
 
 class WorkerEvidenceHold(ValueError):
@@ -94,9 +94,7 @@ def validate_receipt(receipt: Any, *, run: dict[str, Any], main_sha: str) -> dic
 
 
 def should_publish(result: dict[str, Any], comments: Any, *, merge_sha: str) -> bool:
-    """Skip only a PENDING result that repeats the latest trusted receipt."""
-    if result.get("status") != "PENDING":
-        return True
+    """Skip only a result that repeats the latest trusted receipt."""
     receipts = [
         item for item in (comments if isinstance(comments, list) else [])
         if isinstance(item, dict)

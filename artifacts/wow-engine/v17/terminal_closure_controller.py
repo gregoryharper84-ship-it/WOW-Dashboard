@@ -14,6 +14,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from v17.engineering_dispatch_queue import AUTOMATION_HOLD_LABELS
+from v17.release_acceptance import POLICY
+
 CAN_EXECUTE = False
 TERMINAL_RECEIPT_HEADING = "### Terminal Verification Receipt"
 BLOCKER_MARKER = "<!-- WOW_TERMINAL_CLOSURE_BLOCKER -->"
@@ -132,12 +135,19 @@ def _release_verified(
     comments: list[dict[str, Any]],
     merge_sha: str,
 ) -> tuple[bool, dict[str, Any] | None]:
-    for payload in reversed(_release_payloads(comments, merge_sha)):
-        if str(payload.get("status") or "") != "PRODUCTION_VERIFIED":
-            continue
-        if str(payload.get("production_sha") or "").strip() != merge_sha:
-            continue
-        return True, payload
+    """Only the newest receipt counts, and only under the owner's acceptance rule.
+
+    Production may already run a later main commit that contains this merge, so
+    the receipt is bound by ``merge_sha`` and names the live ``production_sha``.
+    """
+    payloads = _release_payloads(comments, merge_sha)
+    latest = payloads[-1] if payloads else {}
+    if (latest.get("status") == "PRODUCTION_VERIFIED"
+            and latest.get("acceptance_policy") == POLICY
+            and latest.get("merge_sha") == merge_sha
+            and str(latest.get("production_sha") or "").strip()
+            and latest.get("acceptance_runs")):
+        return True, latest
     return False, None
 
 
@@ -223,6 +233,8 @@ def _receipt(
         f"- **Acceptance Workflow:** `{acceptance_workflow}`",
         f"- **Canary / Acceptance Run ID:** `{acceptance_id}`",
         f"- **Acceptance Evidence:** {acceptance_url}",
+        f"- **Production Proof Runs:** `{release_payload.get('acceptance_runs')}`",
+        f"- **Production Proof:** `{json.dumps(release_payload.get('acceptance_proof'), sort_keys=True)}`",
         f"- **Observability / Release Evidence:** {release_url}",
         "- **Saturation / Error Delta:** N/A for generic closure; domain metrics remain in acceptance/release artifacts",
         "- **Terminal Authority:** `V17_TERMINAL_REDUCER`",
@@ -269,7 +281,10 @@ def evaluate(state: dict[str, Any], *, now: datetime | None = None) -> dict[str,
     if release_candidates:
         release_run = release_candidates[-1]
 
-    if release_ok and acceptance is not None and release_payload is not None:
+    labels = {str(name).lower() for name in state.get("issue_labels") or []}
+    on_hold = bool(labels & AUTOMATION_HOLD_LABELS)
+
+    if release_ok and acceptance is not None and release_payload is not None and not on_hold:
         return {
             **base,
             "status": "READY_FOR_RECEIPT",
@@ -288,6 +303,8 @@ def evaluate(state: dict[str, Any], *, now: datetime | None = None) -> dict[str,
         blockers.append("PRODUCTION_VERIFICATION_RECEIPT_MISSING")
     if acceptance is None:
         blockers.append("EXACT_MERGE_ACCEPTANCE_RUN_MISSING")
+    if on_hold:
+        blockers.append("INCIDENT_HOLD_LABEL_PRESENT")
 
     release_age = _latest_release_age_minutes(runs, now)
     dispatch_release = (
