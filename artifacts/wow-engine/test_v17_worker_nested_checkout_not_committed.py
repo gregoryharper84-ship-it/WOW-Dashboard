@@ -1,9 +1,12 @@
 """#1021: a worker's nested protected checkout is never committed.
 
-The Claude worker stages its repair with `git add --all`. The protected AMRT
-source is checked out inside the workspace at `.wow-v17-protected-amrt`, so
-without an ignore rule git records it as a mode-160000 gitlink (PR #3175's
-review and QA blocker). Offline: temporary repositories only.
+The Claude worker stages its repair with `git add --all`. A protected checkout
+inside the workspace at `.wow-v17-protected-amrt` would be recorded as a
+mode-160000 gitlink (PR #3175's review and QA blocker). The three-job workers
+no longer nest that checkout: the delivery job records AMRT from its own
+dispatch-SHA checkout, before the candidate bundle is imported. The ignore
+rule stays so a nested checkout still cannot be committed. Offline: temporary
+repositories only.
 """
 from __future__ import annotations
 
@@ -17,6 +20,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 NESTED = ".wow-v17-protected-amrt"
 WORKFLOWS = ROOT / ".github" / "workflows"
+THREE_JOB_WORKERS = (
+    "wow-v17-chatgpt-engineering-worker.yml",
+    "wow-v17-claude-engineering-worker.yml",
+)
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -63,9 +70,26 @@ def test_without_the_rule_the_checkout_becomes_a_gitlink(tmp_path):
 
 def test_every_worker_checkout_path_is_ignored():
     rules = (ROOT / ".gitignore").read_text().splitlines()
+    assert f"/{NESTED}/" in rules
     paths = set()
     for workflow in WORKFLOWS.glob("wow-v17-*-engineering-worker.yml"):
         paths.update(re.findall(r"^\s+path: (\.[\w.-]+)\s*$", workflow.read_text(), re.M))
-    assert NESTED in paths
     for path in paths:
         assert f"/{path}/" in rules, path
+
+
+def test_three_job_workers_record_amrt_on_the_dispatch_checkout():
+    # The nested checkout existed because the old single job recorded AMRT
+    # after the workspace could already be detached at an untrusted repair
+    # head. Delivery now checks out the dispatch SHA and records AMRT before
+    # the candidate bundle is imported, so the agent job that still runs
+    # `git add --all` must not nest that checkout.
+    for name in THREE_JOB_WORKERS:
+        text = (WORKFLOWS / name).read_text()
+        assert f"path: {NESTED}" not in text, name
+        deliver = text.split("\n  deliver:\n", 1)[1]
+        checkout = deliver.index("Checkout exact dispatch SHA")
+        record = deliver.index("Record lease-fenced AMRT specialist decisions")
+        receive = deliver.index("Receive the implementation commit")
+        assert checkout < record < receive, name
+        assert "ref: ${{ github.sha }}" in deliver[checkout:record], name
