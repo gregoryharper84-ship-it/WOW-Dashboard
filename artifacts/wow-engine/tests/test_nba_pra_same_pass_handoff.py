@@ -11,6 +11,11 @@ TIP = datetime.fromisoformat("2026-12-09T02:45:00+00:00")
 SID = "81a43475-dbff-5e05-8bd6-1ab50d106f02"
 
 
+@pytest.fixture(autouse=True)
+def _save_clock(monkeypatch):
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: CAPTURE + timedelta(seconds=1))
+
+
 class Query:
     def __init__(self, rows):
         self.rows = rows
@@ -300,6 +305,7 @@ def test_generic_exact_scalar_verified_official_snapshot_scores_non_publishable(
             "prediction_id": kwargs["direction"],
             "direction": kwargs["direction"],
             "source_snapshot_id": kwargs["snapshot"]["source_snapshot_id"],
+            "model_timestamp": kwargs["now"].isoformat(),
             "probability_publishable": False,
         }, ()
 

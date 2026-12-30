@@ -22,7 +22,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from calibration import PHASE_B_MIN_N, PHASE_C_MIN_N
-from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_evidence_chronology import lock_order_blocker, pregame_evidence
+from v17.prop_forward_lock import avoid_quarantined_id, stamp_lock
 
 CAN_EXECUTE = False
 PROVIDER = "WOW_FANTASY_SCORE_CANDIDATE_V1"
@@ -181,14 +182,18 @@ def _existing_keys(db: Any, spec: FantasyScoreLaneSpec) -> set[tuple[str, str]]:
     rows = _paginate(
         f"wow_predictions.select_fantasy_forward_{spec.lane.lower()}",
         lambda: db.table("wow_predictions")
-        .select("source_snapshot_id,direction")
+        .select("prediction_id,source_snapshot_id,direction,event_start_time,model_timestamp,locked_at")
         .eq("fantasy_score_lane", spec.lane)
         .eq("market_family", spec.market_family)
         .eq("evidence_source_kind", EVIDENCE_SOURCE_KIND),
     )
+    evidence = _db_call(
+        "wow_prop_evidence_snapshots.select_existing_captured_at",
+        lambda: pregame_evidence(db, rows),
+    )
     return {
         (str(row["source_snapshot_id"]), str(row["direction"]).upper())
-        for row in rows
+        for row in evidence
         if row.get("source_snapshot_id") and str(row.get("direction") or "").upper() in DIRECTIONS
     }
 
@@ -334,12 +339,15 @@ def _build_prediction_payload(
             *(output.get("blockers") or []),
             "FANTASY_SCORE_FORWARD_EVIDENCE_ONLY",
         ])),
-        "locked_at": now.isoformat(),
     }
     return payload, []
 
 
 def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
+    _db_call(
+        "wow_predictions.select_quarantined_forward_id",
+        lambda: avoid_quarantined_id(db, payload),
+    )
     _db_call(
         "wow_predictions.upsert_fantasy_forward_prediction",
         lambda: db.table("wow_predictions").upsert(
@@ -488,6 +496,16 @@ def run_fantasy_score_forward_cohort(
                         "source_snapshot_id": key[0], "direction": direction,
                         "status": "HELD_FANTASY_SCORE_PACKAGE_INVALID",
                         "blockers": package_blockers,
+                        "probability_publishable": False,
+                        "can_execute": False,
+                    })
+                    continue
+                lock_blocker = stamp_lock(payload, snapshot)
+                if lock_blocker is not None:
+                    rows.append({
+                        "source_snapshot_id": key[0], "direction": direction,
+                        "status": "HELD_FANTASY_SCORE_PACKAGE_INVALID",
+                        "blockers": [lock_blocker],
                         "probability_publishable": False,
                         "can_execute": False,
                     })

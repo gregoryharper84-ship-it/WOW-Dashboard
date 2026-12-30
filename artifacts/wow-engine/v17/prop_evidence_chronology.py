@@ -75,6 +75,13 @@ def quarantine_reasons(db: Any, rows: Iterable[Mapping[str, Any]]) -> dict[str, 
     return reasons
 
 
+def pregame_evidence(db: Any, rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Keep the rows that meet the whole rule, including the evidence capture time."""
+    rows = list(rows)
+    quarantined = quarantine_reasons(db, rows)
+    return [row for row in rows if str(row.get("prediction_id")) not in quarantined]
+
+
 __all__ = [
     "CAPTURE_UNPROVEN",
     "CHRONOLOGY_UNPROVEN",
@@ -82,5 +89,6 @@ __all__ = [
     "SCORED_AFTER_LOCK",
     "SCORED_BEFORE_CAPTURE",
     "lock_order_blocker",
+    "pregame_evidence",
     "quarantine_reasons",
 ]
