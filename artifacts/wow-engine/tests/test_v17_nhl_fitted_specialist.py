@@ -31,8 +31,7 @@ class _Query:
         self.table_name = table_name
         self.rows = db.tables.setdefault(table_name, [])
         self.filters: list[tuple[str, object]] = []
-        self.order_field: str | None = None
-        self.desc = False
+        self.orders: list[tuple[str, bool]] = []
         self.limit_n: int | None = None
         self.range_: tuple[int, int] | None = None
         self.mode = "select"
@@ -48,8 +47,7 @@ class _Query:
         return self
 
     def order(self, field, desc=False):
-        self.order_field = field
-        self.desc = desc
+        self.orders.append((field, bool(desc)))
         return self
 
     def limit(self, value):
@@ -89,8 +87,8 @@ class _Query:
             for row in self.rows
             if all(str(row.get(key)) == str(value) for key, value in self.filters)
         ]
-        if self.order_field:
-            rows.sort(key=lambda row: str(row.get(self.order_field)), reverse=self.desc)
+        for field, desc in reversed(self.orders):
+            rows.sort(key=lambda row, field=field: str(row.get(field) or ""), reverse=desc)
         if self.range_:
             rows = rows[self.range_[0] : self.range_[1] + 1]
         if self.limit_n is not None:
@@ -334,6 +332,103 @@ def test_registry_loader_rejects_promoted_or_wrong_schema_rows():
     with pytest.raises(nhl.NHLFittedSpecialistError) as caught:
         nhl.load_nhl_fitted_candidate(_DB(candidates=[wrong_schema]), as_of_utc=NOW)
     assert "NHL_FITTED_ARTIFACT_FEATURE_SCHEMA_MISMATCH" in caught.value.blockers
+
+
+def _ineligible_registry_row(index: int, created_at: datetime) -> dict:
+    row = _candidate_row()
+    row["candidate_id"] = f"ineligible-{index:02d}"
+    row["created_at"] = created_at.isoformat()
+    row["feature_schema_version"] = "NHL_DRIFTED_FEATURES_V2"
+    return row
+
+
+def test_registry_loader_finds_eligible_candidate_older_than_newest_25_rows():
+    rows = [
+        _ineligible_registry_row(index, NOW - timedelta(minutes=index))
+        for index in range(26)
+    ]
+    eligible = _candidate_row()
+    eligible["candidate_id"] = "eligible-older-than-cutoff"
+    eligible["created_at"] = (NOW - timedelta(hours=3)).isoformat()
+    rows.append(eligible)
+
+    candidate = nhl.load_nhl_fitted_candidate(_DB(candidates=rows), as_of_utc=NOW)
+
+    assert candidate.created_at == datetime.fromisoformat(eligible["created_at"])
+    assert candidate.publication_capable is False
+
+
+def test_registry_loader_keeps_newest_eligible_candidate_ahead_of_older_pages():
+    newest = _candidate_row()
+    newest["candidate_id"] = "eligible-newest"
+    newest["created_at"] = (NOW - timedelta(minutes=1)).isoformat()
+    older = _candidate_row()
+    older["candidate_id"] = "eligible-older"
+    older["created_at"] = (NOW - timedelta(hours=4)).isoformat()
+    rows = [newest, older]
+    rows.extend(
+        _ineligible_registry_row(index, NOW - timedelta(minutes=index + 2))
+        for index in range(30)
+    )
+
+    candidate = nhl.load_nhl_fitted_candidate(_DB(candidates=rows), as_of_utc=NOW)
+
+    assert candidate.created_at == datetime.fromisoformat(newest["created_at"])
+
+
+def test_registry_loader_skips_duplicate_candidate_ids_across_pages():
+    rows = [
+        _ineligible_registry_row(index, NOW - timedelta(minutes=index))
+        for index in range(25)
+    ]
+    duplicate = dict(rows[-1])
+    eligible = _candidate_row()
+    eligible["candidate_id"] = "eligible-after-duplicate-page"
+    eligible["created_at"] = (NOW - timedelta(hours=2)).isoformat()
+    rows.extend([duplicate, eligible])
+
+    candidate = nhl.load_nhl_fitted_candidate(_DB(candidates=rows), as_of_utc=NOW)
+
+    assert candidate.created_at == datetime.fromisoformat(eligible["created_at"])
+
+
+def test_registry_loader_continues_past_future_rows_on_later_pages():
+    rows = []
+    for index in range(25):
+        row = _candidate_row()
+        row["candidate_id"] = f"future-{index:02d}"
+        row["created_at"] = (NOW + timedelta(hours=1, minutes=index)).isoformat()
+        rows.append(row)
+    eligible = _candidate_row()
+    eligible["candidate_id"] = "eligible-after-future-page"
+    eligible["created_at"] = (NOW - timedelta(minutes=10)).isoformat()
+    rows.append(eligible)
+
+    candidate = nhl.load_nhl_fitted_candidate(_DB(candidates=rows), as_of_utc=NOW)
+
+    assert candidate.created_at == datetime.fromisoformat(eligible["created_at"])
+
+
+def test_registry_loader_fails_closed_when_a_full_page_does_not_advance():
+    class _StalledQuery(_Query):
+        def range(self, start, end):
+            del start, end
+            self.range_ = (0, nhl.NHL_FITTED_REGISTRY_PAGE_SIZE - 1)
+            return self
+
+    class _StalledDB(_DB):
+        def table(self, name):
+            query = _StalledQuery(self, name)
+            return query
+
+    rows = [
+        _ineligible_registry_row(index, NOW - timedelta(minutes=index))
+        for index in range(nhl.NHL_FITTED_REGISTRY_PAGE_SIZE)
+    ]
+    with pytest.raises(nhl.NHLFittedSpecialistError) as caught:
+        nhl.load_nhl_fitted_candidate(_StalledDB(candidates=rows), as_of_utc=NOW)
+    assert caught.value.blockers == ("NHL_FITTED_REGISTRY_PAGE_STALLED",)
+    assert caught.value.detail["rows_examined"] == nhl.NHL_FITTED_REGISTRY_PAGE_SIZE
 
 
 def test_registry_loader_skips_malformed_newest_candidate_and_falls_back():

@@ -53,6 +53,11 @@ REINGEST_LEASE_TABLE = "wow_nhl_source_reingest_leases"
 # it does not replace running re-ingest after settlement windows.
 RECEIPT_MAX_AGE = timedelta(hours=24)
 RECEIPT_FUTURE_SKEW = timedelta(minutes=5)
+# Registry discovery page size. The previous single-page cap hid an older
+# eligible candidate behind 25 newer ineligible rows; pages stay this size so
+# one PostgREST response remains bounded while discovery continues.
+NHL_FITTED_REGISTRY_PAGE_SIZE = 25
+NHL_FITTED_REGISTRY_MAX_PAGES = 200
 # No NHL game can be final within this interval of its scheduled start (60
 # minutes of play plus two intermissions). An unsettled game that starts later
 # than target - interval cannot settle before the target puck drop.
@@ -448,41 +453,83 @@ def load_nhl_fitted_candidate(
     as_of = as_of_utc or datetime.now(timezone.utc)
     if as_of.tzinfo is None:
         raise ValueError("as_of_utc must be timezone-aware")
-    result = (
-        db.table(CANDIDATE_TABLE)
-        .select(
-            "candidate_id,created_at,sport,league,model_family,model_artifact_version,"
-            "feature_schema_version,source_policy_id,training_dataset_hash,"
-            "training_code_sha,artifact_checksum,artifact_payload,calibrator_payload,"
-            "validation_metrics,training_rows,calibration_rows,test_rows,"
-            "research_screen_pass,source_review_status,lifecycle_state,promoted,"
-            "active,probability_publishable,can_execute"
-        )
-        .eq("sport", "NHL")
-        .eq("model_family", MODEL_FAMILY)
-        .eq("lifecycle_state", "CANDIDATE")
-        .eq("promoted", False)
-        .eq("active", False)
-        .eq("can_execute", False)
-        .order("created_at", desc=True)
-        .limit(25)
-        .execute()
+    select_columns = (
+        "candidate_id,created_at,sport,league,model_family,model_artifact_version,"
+        "feature_schema_version,source_policy_id,training_dataset_hash,"
+        "training_code_sha,artifact_checksum,artifact_payload,calibrator_payload,"
+        "validation_metrics,training_rows,calibration_rows,test_rows,"
+        "research_screen_pass,source_review_status,lifecycle_state,promoted,"
+        "active,probability_publishable,can_execute"
     )
-    rows = [dict(item) for item in (getattr(result, "data", None) or []) if isinstance(item, Mapping)]
     rejected: list[str] = []
-    for row in rows:
-        created_at = _aware(row.get("created_at"))
-        if created_at is None or created_at > as_of + timedelta(minutes=5):
-            rejected.append("NHL_FITTED_ARTIFACT_NOT_AVAILABLE_AS_OF")
-            continue
-        try:
-            return _verify_candidate(row)
-        except NHLFittedSpecialistError as exc:
-            rejected.extend(exc.blockers)
+    seen: set[tuple[str, str]] = set()
+    rows_examined = 0
+    pages_read = 0
+    offset = 0
+    while pages_read < NHL_FITTED_REGISTRY_MAX_PAGES:
+        result = (
+            db.table(CANDIDATE_TABLE)
+            .select(select_columns)
+            .eq("sport", "NHL")
+            .eq("model_family", MODEL_FAMILY)
+            .eq("lifecycle_state", "CANDIDATE")
+            .eq("promoted", False)
+            .eq("active", False)
+            .eq("can_execute", False)
+            .order("created_at", desc=True)
+            .order("candidate_id", desc=True)
+            .range(offset, offset + NHL_FITTED_REGISTRY_PAGE_SIZE - 1)
+            .execute()
+        )
+        pages_read += 1
+        batch = [
+            dict(item)
+            for item in (getattr(result, "data", None) or [])
+            if isinstance(item, Mapping)
+        ]
+        if not batch:
+            break
+        advanced = False
+        for row in batch:
+            candidate_id = str(row.get("candidate_id") or "").strip()
+            if not candidate_id:
+                rejected.append("NHL_FITTED_ARTIFACT_CANDIDATE_ID_MISSING")
+                rows_examined += 1
+                advanced = True
+                continue
+            identity = (candidate_id, str(row.get("created_at") or ""))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            advanced = True
+            rows_examined += 1
+            created_at = _aware(row.get("created_at"))
+            if created_at is None or created_at > as_of + timedelta(minutes=5):
+                rejected.append("NHL_FITTED_ARTIFACT_NOT_AVAILABLE_AS_OF")
+                continue
+            try:
+                return _verify_candidate(row)
+            except NHLFittedSpecialistError as exc:
+                rejected.extend(exc.blockers)
+        if not advanced:
+            raise NHLFittedSpecialistError(
+                "MODEL_INPUTS_INSUFFICIENT",
+                ["NHL_FITTED_REGISTRY_PAGE_STALLED"],
+                {"rows_examined": rows_examined, "pages_read": pages_read},
+            )
+        if len(batch) < NHL_FITTED_REGISTRY_PAGE_SIZE:
+            break
+        offset += NHL_FITTED_REGISTRY_PAGE_SIZE
+    else:
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            ["NHL_FITTED_REGISTRY_SCAN_LIMIT"],
+            {"rows_examined": rows_examined, "pages_read": pages_read},
+        )
     raise NHLFittedSpecialistError(
         "MODEL_INPUTS_INSUFFICIENT",
         rejected or ["NHL_FITTED_ARTIFACT_UNAVAILABLE"],
-        {"rows_examined": len(rows)},
+        {"rows_examined": rows_examined, "pages_read": pages_read},
     )
 
 
