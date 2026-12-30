@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
-from urllib import error
+from urllib import error, parse
 from unittest.mock import patch
 
 import yaml
@@ -51,7 +51,8 @@ class FakeApi:
                  pr_next=None, issue_data=None, stale_pr_read=None,
                  malformed_pr_read=None, post_result=None, post_error=None,
                  moved_branch_read=None,
-                 fail_ledger_write=False, identity=None, repositories=None):
+                 fail_ledger_write=False, identity=None, repositories=None,
+                 global_pages=None, pr_pages=None):
         self.calls = []
         self.comments = []
         self.cursor_posts = []
@@ -74,6 +75,8 @@ class FakeApi:
         self.repositories = repositories if repositories is not None else {
             "items": [{"url": f"https://github.com/{REPO}"}],
         }
+        self.global_pages = global_pages
+        self.pr_pages = pr_pages
 
     def __call__(self, url, **kwargs):
         self.calls.append((url, kwargs))
@@ -113,11 +116,17 @@ class FakeApi:
                     return self.post_result
                 return {"agent": {"id": kwargs["body"]["agentId"]},
                         "run": {"id": "run-example", "status": "CREATING"}}
-            if "prUrl=" in url:
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            cursor = query.get("cursor", [None])[0]
+            if "prUrl" in query:
+                if self.pr_pages is not None:
+                    return self.pr_pages[cursor]
                 response = {"items": self.pr_agents}
                 if self.pr_next:
                     response["nextCursor"] = self.pr_next
                 return response
+            if self.global_pages is not None:
+                return self.global_pages[cursor]
             response = {"items": self.global_agents}
             if self.global_next:
                 response["nextCursor"] = self.global_next
@@ -392,11 +401,15 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(len(api.calls), 5)
 
     def test_incomplete_inventory_fails_closed(self):
-        api = FakeApi(pr_next="next")
+        api = FakeApi(pr_pages={
+            None: {"items": [], "nextCursor": "next"},
+            "next": {"items": [], "nextCursor": "next"},
+        })
         with self.assertRaises(mod.HandoffBlocked) as cm:
             dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
-        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_CURSOR_REPEATED")
         self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
 
     def test_head_changes_between_checks_no_post(self):
         api = FakeApi(stale_pr_read=2)
@@ -458,6 +471,10 @@ class HandoffTests(unittest.TestCase):
         })
         self.assertEqual(result["writer_lease_comment_id"], 55)
         self.assertEqual(result["writer_lease_status"], "CURSOR_AGENT_ENQUEUED")
+        self.assertTrue(result["cursor_inventory"]["global"]["is_complete"])
+        self.assertTrue(result["cursor_inventory"]["pr"]["is_complete"])
+        self.assertEqual(result["cursor_inventory"]["global"]["pages_scanned"], 1)
+        self.assertEqual(result["cursor_inventory"]["pr"]["pages_scanned"], 1)
         self.assertEqual(remote.reservations(api.comments)[0][1]["branch"], "fix/daily")
         self.assertEqual(len(api.cursor_posts), 1)
         self.assertLess(
@@ -476,11 +493,85 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(api.cursor_posts, [])
         self.assertEqual(len(api.calls), 4)
 
-    def test_global_paginated_agent_inventory_fails_closed(self):
-        api = FakeApi(global_next="page2")
+    def test_global_paginated_inventory_scans_all_pages_before_reservation(self):
+        api = FakeApi(global_pages={
+            None: {"items": [{"id": "agent-1", "status": "IDLE"}], "nextCursor": "page-2"},
+            "page-2": {"items": [{"id": "agent-2", "status": "ACTIVE"}]},
+        })
         with self.assertRaises(mod.HandoffBlocked) as cm:
             dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
-        self.assertEqual(cm.exception.code, "CURSOR_GLOBAL_AGENT_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.code, "CURSOR_GLOBAL_ACTIVE_AGENT_EXISTS")
+        self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
+
+
+    def test_cursor_inventory_three_page_happy_path_and_empty_middle_page(self):
+        pages = {
+            None: {"items": [{"id": "agent-1", "status": "IDLE"}], "nextCursor": "opaque-A"},
+            "opaque-A": {"items": [], "nextCursor": "opaque-B"},
+            "opaque-B": {"items": [{"id": "agent-3", "status": "ARCHIVED"}]},
+        }
+        calls = []
+        def api(url, **kwargs):
+            calls.append(url)
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            return pages[cursor]
+        result = mod.cursor_agent_inventory(api, token="cursor")
+        self.assertTrue(result["is_complete"])
+        self.assertEqual(result["pages_scanned"], 3)
+        self.assertEqual(result["items_scanned"], 2)
+        self.assertEqual([x["id"] for x in result["items"]], ["agent-1", "agent-3"])
+        self.assertEqual(parse.parse_qs(parse.urlsplit(calls[1]).query)["cursor"], ["opaque-A"])
+        self.assertEqual(parse.parse_qs(parse.urlsplit(calls[2]).query)["cursor"], ["opaque-B"])
+
+    def test_cursor_inventory_rejects_duplicate_id_across_pages(self):
+        pages = {
+            None: {"items": [{"id": "same", "status": "IDLE"}], "nextCursor": "p2"},
+            "p2": {"items": [{"id": "same", "status": "ARCHIVED"}]},
+        }
+        def api(url, **kwargs):
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            return pages[cursor]
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_DUPLICATE_ID")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_cursor_inventory_rejects_malformed_page_and_item(self):
+        for response, expected in (
+            ({"agents": []}, "CURSOR_AGENT_INVENTORY_RESPONSE_INVALID"),
+            ({"items": [{}]}, "CURSOR_AGENT_INVENTORY_ITEM_INVALID"),
+            ({"items": [{"id": "x", "status": "UNKNOWN"}]}, "CURSOR_AGENT_INVENTORY_ITEM_INVALID"),
+            ({"items": [], "nextCursor": 42}, "CURSOR_AGENT_INVENTORY_CURSOR_INVALID"),
+        ):
+            with self.subTest(expected=expected):
+                with self.assertRaises(mod.HandoffBlocked) as cm:
+                    mod.cursor_agent_inventory(lambda *_a, **_k: response, token="cursor")
+                self.assertEqual(cm.exception.code, expected)
+                self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_cursor_inventory_rejects_max_pages_and_repeated_cursor(self):
+        def repeated(url, **kwargs):
+            return {"items": [], "nextCursor": "repeat"}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(repeated, token="cursor", max_pages=2)
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_CURSOR_REPEATED")
+        def endless(url, **kwargs):
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            return {"items": [], "nextCursor": f"p{1 if cursor is None else int(cursor[1:]) + 1}"}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(endless, token="cursor", max_pages=2)
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_PAGE_LIMIT_EXCEEDED")
+
+    def test_pr_active_agent_on_later_page_blocks_reservation(self):
+        api = FakeApi(pr_pages={
+            None: {"items": [{"id": "pr-agent-1", "status": "IDLE"}], "nextCursor": "pr-page-2"},
+            "pr-page-2": {"items": [{"id": "pr-agent-2", "status": "ACTIVE"}]},
+        })
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_ACTIVE_PR_AGENT_EXISTS")
+        self.assertEqual(api.comments, [])
         self.assertEqual(api.cursor_posts, [])
 
     def test_duplicate_dispatch_is_stopped_by_persisted_shared_lease(self):
