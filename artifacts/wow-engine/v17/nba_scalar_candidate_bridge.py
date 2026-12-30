@@ -26,6 +26,13 @@ from v17.nba_scalar_fitted_candidate import (
 FEATURE_SCHEMA_VERSION = "PROP_FEATURES_V1"
 ALLOWED_LIFECYCLES = {"CANDIDATE", "SHADOW"}
 RESEARCH_STATS = frozenset(COMPONENTS_BY_STAT)
+# #1988: this model family scores from player means frozen in its artifact and
+# ignores the pregame evidence. On stored offers it was worse than a coin flip.
+# It is held for every artifact of the family, because re-registering one keeps
+# the defect. Remove a family only with an approved replacement; a replacement
+# under its own model_family is not affected. Offer capture does not run here.
+SCORING_HELD_FAMILIES = frozenset({MODEL_FAMILY})
+SCORING_HOLD_CODE = "NBA_SCALAR_SCORING_HELD_FROZEN_PLAYER_MEANS"
 
 
 class NBAScalarCandidateBridgeError(RuntimeError):
@@ -187,6 +194,12 @@ def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_iden
 
     try:
         artifact = _candidate_artifact(market_api.prod.get_client(), stat_type=stat)
+        if artifact.get("model_family") in SCORING_HELD_FAMILIES:
+            raise NBAScalarCandidateBridgeError(
+                SCORING_HOLD_CODE,
+                "NBA scalar model ignores current player evidence; scoring is held",
+                failure_class="MODEL_OUTPUT_INVALID",
+            )
         payload = artifact.get("artifact_payload") or {}
         output = simulate_exact_line(
             payload,
