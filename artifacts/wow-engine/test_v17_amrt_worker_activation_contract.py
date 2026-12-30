@@ -35,13 +35,16 @@ def test_chatgpt_worker_records_amrt_decisions_under_the_mutation_lease():
     push_idx, push = deliver["Deliver the exact implementation commit"]
     assert record_idx < push_idx
     assert record["env"]["AMRT_PHASE"] == "RECORD"
-    assert "steps.answers.outputs.mutation_gate_allowed == 'true'" in record["if"]
+    assert "steps.lease_verify.outputs.allowed == 'true'" in record["if"]
+    assert "mutation_gate_allowed" not in record["if"]
     _assert_ledger_writer(record)
     assert record["env"]["LEASE_JSON"] == "${{ needs.admit.outputs.safety_lease_json }}"
     assert "needs.admit.outputs.safety_worker_id" in record["env"]["AMRT_WORKER_ID"]
-    for condition in ("steps.answers.outputs.mutation_gate_allowed == 'true'",
+    for condition in ("steps.lease_verify.outputs.allowed == 'true'",
+                      "steps.identity.outputs.bound == 'true'",
                       "needs.admit.outputs.amrt_cycle_outcome != 'failure'"):
         assert condition in push["if"]
+    assert "mutation_gate_allowed" not in push["if"]
     assert "always()" not in push["if"] and "failure()" not in push["if"]
 
 
@@ -64,15 +67,18 @@ def test_claude_worker_checks_amrt_before_agents_and_records_before_the_push():
     push_idx, push = deliver["Deliver the exact implementation commit"]
     assert record_idx < push_idx
     assert record["env"]["AMRT_PHASE"] == "RECORD"
-    assert "steps.answers.outputs.mutation_gate_allowed == 'true'" in record["if"]
+    assert "steps.lease_verify.outputs.allowed == 'true'" in record["if"]
+    assert "mutation_gate_allowed" not in record["if"]
     _assert_ledger_writer(record)
     # The lease packet comes from the admission job's outputs, which the agent
     # job cannot change, not from its artifact.
     assert record["env"]["LEASE_JSON"] == "${{ needs.admit.outputs.safety_lease_json }}"
     assert "needs.admit.outputs.safety_worker_id" in record["env"]["AMRT_WORKER_ID"]
-    for condition in ("steps.answers.outputs.mutation_gate_allowed == 'true'",
+    for condition in ("steps.lease_verify.outputs.allowed == 'true'",
+                      "steps.identity.outputs.bound == 'true'",
                       "needs.admit.outputs.amrt_cycle_outcome != 'failure'"):
         assert condition in push["if"]
+    assert "mutation_gate_allowed" not in push["if"]
     # No status function in the condition: a failed record step stops the push.
     assert "always()" not in push["if"] and "failure()" not in push["if"]
 

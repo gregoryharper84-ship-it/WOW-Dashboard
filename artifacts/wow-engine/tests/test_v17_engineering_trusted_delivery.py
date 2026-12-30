@@ -203,6 +203,30 @@ def test_free_text_guidance_becomes_one_plain_line(tmp_path):
     assert out.read_text() == "acceleration_next_action=do x then y\n"
 
 
+def test_an_unknown_answer_key_is_rejected(tmp_path):
+    out = tmp_path / "out"
+    assert td.write_answers('{"lead_action":"REPAIR","governance_complete":"true"}', out) is False
+    assert not out.exists() or out.read_text() == ""
+
+
+def test_delivery_identity_must_match_the_admitted_incident():
+    answers = {
+        "impl_incident": "2749",
+        "lead_incident": "2749",
+        "triage_incident": "2749",
+        "specialist_incident": "2749",
+        "impl_risk": "R1",
+        "triage_risk": "R1",
+    }
+    td.bind_delivery_identity("2749", answers)
+    forged = dict(answers, impl_incident="1021")
+    with pytest.raises(td.DeliveryHold, match="DELIVERY_INCIDENT_MISMATCH"):
+        td.bind_delivery_identity("2749", forged)
+    policy = dict(answers, impl_risk="R3", triage_risk="R3")
+    with pytest.raises(td.DeliveryHold, match="DELIVERY_RISK_NOT_ADMITTED"):
+        td.bind_delivery_identity("2749", policy)
+
+
 @pytest.mark.parametrize("raw", ["", "null", "{}"])
 def test_a_skipped_agent_job_has_no_answers(tmp_path, raw):
     out = tmp_path / "out"

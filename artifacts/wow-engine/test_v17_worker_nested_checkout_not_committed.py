@@ -151,7 +151,10 @@ def test_three_job_delivery_keeps_the_candidate_tree_out_of_privileged_cwd(workf
             )
         )
         if invokes_cli:
-            assert 'cd "$admission"' in run or 'cd "$RUNNER_TEMP/wow-writer-admission"' in run
+            assert (
+                'cd "$admission"' in run
+                or 'cd "$RUNNER_TEMP/wow-writer-admission"' in run
+            )
             assert 'cd "$RUNNER_TEMP/wow-delivery-repository"' not in run
             assert 'cd "$GITHUB_WORKSPACE"' not in run
             assert "git checkout" not in run

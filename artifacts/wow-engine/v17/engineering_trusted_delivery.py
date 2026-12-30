@@ -120,6 +120,21 @@ def import_commit(*, source: Path, bundle: Path, dest: Path, head_sha: str,
 # that other automation parses line by line.
 ANSWER = re.compile(r"[A-Za-z0-9_.:/#-]{0,120}\Z")
 FREE_TEXT = frozenset({"acceleration_next_action", "acceleration_advancement"})
+# Closed set of agent-job outputs. An unknown key is a forged answer, not a
+# forward-compatible extension: delivery must not grow a new steering field
+# because an agent invented one.
+KNOWN_ANSWERS = frozenset({
+    "acceleration_advancement", "acceleration_next_action", "architect_decision",
+    "claude_peer_available", "claude_peer_verdict", "claude_qa_verdict",
+    "claude_review_decision", "impl_changed", "impl_head_sha", "impl_incident",
+    "impl_outcome", "impl_risk", "implementation_agent_outcome", "lead_action",
+    "lead_incident", "mutation_gate_allowed", "mutation_gate_outcome",
+    "qa_decision", "regression_status", "review_decision", "specialist_hypothesis",
+    "specialist_incident", "specialist_subagent", "triage_incident",
+    "triage_outcome", "triage_repairable", "triage_risk",
+})
+ADMITTED_RISKS = frozenset({"R0", "R1", "R2-restorative"})
+INCIDENT_CLAIMS = ("impl_incident", "lead_incident", "triage_incident", "specialist_incident")
 
 
 def write_answers(raw: str, output: Path) -> bool:
@@ -136,7 +151,8 @@ def write_answers(raw: str, output: Path) -> bool:
         return False
     if (not isinstance(answers, dict)
             or any(not re.fullmatch(r"[a-z][a-z_]{0,60}", key) or not isinstance(value, str)
-                   for key, value in answers.items())):
+                   for key, value in answers.items())
+            or set(answers) - KNOWN_ANSWERS):
         return False
     for key in FREE_TEXT & answers.keys():
         answers[key] = re.sub(r"[^A-Za-z0-9_.:/#,-]+", " ", answers[key]).strip()[:120]
@@ -147,20 +163,54 @@ def write_answers(raw: str, output: Path) -> bool:
     return not bad
 
 
+def bind_delivery_identity(expected_incident: str, answers: dict[str, str]) -> None:
+    """Hold unless every incident claim equals the admitted incident.
+
+    Admit does not classify risk. A delivered change may proceed only when the
+    agent risk claims agree and stay inside the mutation set. That check does
+    not make the agent risk authoritative for completion or morning-green.
+    """
+    if not re.fullmatch(r"[1-9][0-9]{0,11}", expected_incident or ""):
+        raise DeliveryHold("DELIVERY_ADMISSION_INCIDENT_INVALID")
+    for field in INCIDENT_CLAIMS:
+        if answers.get(field) != expected_incident:
+            raise DeliveryHold("DELIVERY_INCIDENT_MISMATCH")
+    risk = answers.get("impl_risk") or ""
+    if risk not in ADMITTED_RISKS or answers.get("triage_risk") != risk:
+        raise DeliveryHold("DELIVERY_RISK_NOT_ADMITTED")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("answers")
+    identity = actions.add_parser("identity")
+    identity.add_argument("--expected-incident", required=True)
     importer = actions.add_parser("import")
     for name in ("source", "bundle", "dest"):
         importer.add_argument(f"--{name}", required=True, type=Path)
     for name in ("head-sha", "base-sha", "message"):
         importer.add_argument(f"--{name}", required=True)
     args = vars(parser.parse_args())
-    if args.pop("action") == "answers":
+    action = args.pop("action")
+    if action == "answers":
         if not write_answers(os.environ["AGENT_ANSWERS"], Path(os.environ["GITHUB_OUTPUT"])):
             print("::error::DELIVERY_AGENT_ANSWERS_INVALID")
             return 1
+        return 0
+    if action == "identity":
+        try:
+            bind_delivery_identity(args["expected_incident"], {
+                field: os.environ.get(field.upper(), "")
+                for field in (*INCIDENT_CLAIMS, "impl_risk", "triage_risk")
+            })
+        except (DeliveryHold, ValueError, KeyError) as error:
+            code = str(error) if isinstance(error, DeliveryHold) else "DELIVERY_AGENT_ANSWERS_INVALID"
+            print(f"::error::{code}")
+            return 1
+        print(json.dumps({"status": "DELIVERY_IDENTITY_BOUND",
+                          "incident": args["expected_incident"],
+                          "can_execute": False}, sort_keys=True))
         return 0
     try:
         paths = import_commit(**args)

@@ -1502,8 +1502,80 @@ jobs:
             "$RUNNER_TEMP/wow-writer-admission/"
           (umask 077; printf '%s\n' "$LEASE_RECEIPT" > "$RUNNER_TEMP/wow-writer-lease.json")
 
+      # Agent-job mutation_gate_allowed is advisory. Delivery re-checks the
+      # admission lease and the live heartbeat on this machine, which never ran
+      # agent code.
+      - name: Re-verify admitted lease before mutation
+        id: lease_verify
+        if: steps.answers.outcome == 'success' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
+          EXPECTED_EPOCH: ${{ needs.admit.outputs.safety_lease_epoch }}
+          EXPECTED_WORKER: ${{ needs.admit.outputs.safety_worker_id }}
+          LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group }}
+          LEASE_JSON: ${{ needs.admit.outputs.safety_lease_json }}
+        run: |
+          set -euo pipefail
+          test -n "${LEASE_JSON:-}" || { echo "::error::ADMITTED_LEASE_MISSING"; exit 1; }
+          marker="<!-- WOW_DUAL_STREAM_HEARTBEAT:${LEASE_GROUP:-GLOBAL} -->"
+          comments=$(gh api "/repos/${GITHUB_REPOSITORY}/issues/1138/comments?per_page=100")
+          body=$(jq -r --arg marker "$marker" '[.[] | select(.body | contains($marker))][0].body // ""' <<<"$comments")
+          latest_epoch=$(sed -n 's/^- lease_epoch: \([0-9][0-9]*\)$/\1/p' <<<"$body" | head -1)
+          latest_worker=$(sed -n 's/^- worker_id: \(.*\)$/\1/p' <<<"$body" | head -1)
+          python -I - "$EXPECTED_INCIDENT" "$EXPECTED_EPOCH" "$EXPECTED_WORKER" "$latest_epoch" "$latest_worker" "$LEASE_JSON" <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          sys.path.insert(0, str(Path("artifacts/wow-engine").resolve()))
+          from v17.persistent_worker_safety import Lease, lease_allows_mutation
+
+          incident, expected_epoch, expected_worker, latest_epoch, latest_worker, raw = sys.argv[1:]
+          lease_data = json.loads(raw)
+          if lease_data.get("worker_mode") != "RUNNING":
+              raise SystemExit("SAFE_HOLD: mutation denied")
+          if lease_data.get("can_execute") is not False:
+              raise SystemExit("LEASE_FENCE_REJECTED: mutation denied")
+          lease = Lease(
+              lease_data["work_item_id"],
+              lease_data["worker_id"],
+              int(lease_data["lease_epoch"]),
+              lease_data["expires_at"],
+          )
+          allowed = lease_allows_mutation(
+              lease,
+              expected_work_item_id=incident,
+              latest_epoch=int(latest_epoch or -1),
+              current_worker_id=latest_worker,
+              now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          )
+          if not allowed or str(lease.lease_epoch) != expected_epoch or lease.worker_id != expected_worker:
+              raise SystemExit("LEASE_FENCE_REJECTED: mutation denied")
+          PY
+          echo "allowed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Bind delivery identity to the admission receipt
+        id: identity
+        if: steps.answers.outcome == 'success' && steps.answers.outputs.impl_changed == 'true'
+        shell: bash
+        env:
+          EXPECTED_INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
+          IMPL_INCIDENT: ${{ steps.answers.outputs.impl_incident }}
+          LEAD_INCIDENT: ${{ steps.answers.outputs.lead_incident }}
+          TRIAGE_INCIDENT: ${{ steps.answers.outputs.triage_incident }}
+          SPECIALIST_INCIDENT: ${{ steps.answers.outputs.specialist_incident }}
+          IMPL_RISK: ${{ steps.answers.outputs.impl_risk }}
+          TRIAGE_RISK: ${{ steps.answers.outputs.triage_risk }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wow-writer-admission"
+          python -I "$RUNNER_TEMP/wow-writer-admission/engineering_trusted_delivery.py" identity \
+            --expected-incident "$EXPECTED_INCIDENT"
+          echo "bound=true" >> "$GITHUB_OUTPUT"
+
       - name: Record lease-fenced AMRT specialist decisions
-        if: steps.answers.outputs.mutation_gate_allowed == 'true' && github.ref == 'refs/heads/main'
+        if: steps.lease_verify.outputs.allowed == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ steps.eng_token.outputs.token }}
@@ -1534,7 +1606,8 @@ jobs:
         id: push
         if: >-
           needs.multi-agent-engineering.result == 'success' && steps.answers.outputs.impl_changed == 'true' &&
-          steps.answers.outputs.mutation_gate_allowed == 'true' && needs.admit.outputs.amrt_cycle_outcome != 'failure'
+          steps.lease_verify.outputs.allowed == 'true' && steps.identity.outputs.bound == 'true' &&
+          needs.admit.outputs.amrt_cycle_outcome != 'failure'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1598,7 +1671,7 @@ jobs:
         env:
           IMPLEMENTATION_BRANCH: ${{ steps.push.outputs.branch }}
           IMPLEMENTATION_HEAD_SHA: ${{ steps.answers.outputs.impl_head_sha }}
-          INCIDENT: ${{ steps.answers.outputs.impl_incident }}
+          INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
           RISK: ${{ steps.answers.outputs.impl_risk }}
           LEAD_ACTION: ${{ steps.answers.outputs.lead_action || 'NOT_RUN' }}
           LEAD_INCIDENT: ${{ steps.answers.outputs.lead_incident }}
@@ -1613,23 +1686,10 @@ jobs:
           QA_DECISION: ${{ steps.answers.outputs.qa_decision }}
         run: |
           set -euo pipefail
+          # Same-run agent review and QA are advisory. They cannot mark this
+          # receipt governance-complete or substitute for independent QA/RA.
           governance_complete=false
-          if [ -n "${IMPLEMENTATION_HEAD_SHA:-}" ] &&
-             [ -n "${IMPLEMENTATION_BRANCH:-}" ] &&
-             [ -n "${INCIDENT:-}" ] &&
-             [ "${LEAD_ACTION:-}" = "REPAIR" ] &&
-             [ "${LEAD_INCIDENT:-}" = "${INCIDENT:-}" ] &&
-             [ "${TRIAGE_REPAIRABLE:-}" = "true" ] &&
-             [ "${TRIAGE_INCIDENT:-}" = "${INCIDENT:-}" ] &&
-             [ -n "${SPECIALIST:-}" ] && [ "${SPECIALIST:-}" != "NOT_RUN" ] &&
-             [ "${SPECIALIST_INCIDENT:-}" = "${INCIDENT:-}" ] &&
-             { [ "${SPECIALIST_HYPOTHESIS:-}" = "CONFIRMED" ] || [ "${SPECIALIST_HYPOTHESIS:-}" = "NARROWED" ]; } &&
-             [ "${REVIEW_DECISION:-}" = "PASS" ] &&
-             { [ "${ARCHITECT_DECISION:-}" = "PASS" ] || [ "${ARCHITECT_DECISION:-}" = "NOT_APPLICABLE" ]; } &&
-             [ "${REGRESSION_STATUS:-}" = "0" ] &&
-             [ "${QA_DECISION:-}" = "PASS" ]; then
-            governance_complete=true
-          fi
+          test -n "${INCIDENT:-}" || { echo "::error::DELIVERY_ADMISSION_INCIDENT_INVALID"; exit 1; }
 
           receipt="$RUNNER_TEMP/wow-engineering-governance-receipt.json"
           jq -n \
@@ -1714,7 +1774,7 @@ jobs:
           WOW_ENGINEERING_LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group || 'GLOBAL' }}
           BRANCH: ${{ steps.push.outputs.branch }}
           HEAD_SHA: ${{ steps.answers.outputs.impl_head_sha }}
-          INCIDENT: ${{ steps.answers.outputs.impl_incident }}
+          INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
           RISK: ${{ steps.answers.outputs.impl_risk }}
           REVIEW: ${{ steps.answers.outputs.review_decision }}
           CLAUDE_REVIEW: ${{ steps.answers.outputs.claude_review_decision }}
@@ -1726,7 +1786,9 @@ jobs:
           compare=$(gh api "/repos/${GITHUB_REPOSITORY}/compare/main...${BRANCH}")
           mapfile -t files < <(jq -r '.files[].filename' <<<"$compare")
           gates=FAIL
-          if [ "$REVIEW" = "PASS" ] &&
+          # Same-run agent PASS cannot open a non-draft PR or authorize morning-green.
+          if [ "${INDEPENDENT_COMPLETION:-false}" = "true" ] &&
+             [ "$REVIEW" = "PASS" ] &&
              [ "${CLAUDE_REVIEW:-NOT_RUN}" != "REJECT" ] &&
              { [ "$ARCHITECT" = "PASS" ] || [ "$ARCHITECT" = "NOT_APPLICABLE" ]; } &&
              [ "$REGRESSION" = "0" ] && [ "$QA" = "PASS" ]; then
@@ -1743,7 +1805,9 @@ jobs:
             echo "System architect: \`${ARCHITECT:-NOT_RUN}\`"
             echo "Deterministic regression: \`${REGRESSION:-NOT_RUN}\`"
             echo "QA agent: \`${QA:-NOT_RUN}\`"
+            echo "Same-run agent QA is advisory and cannot complete governance."
             echo "Pre-PR agent gates: \`$gates\`"
+            echo "Morning-Green-Autonomous: false"
             echo
             echo "### Changed files"
             for file in "${files[@]}"; do echo "- \`$file\`"; done
