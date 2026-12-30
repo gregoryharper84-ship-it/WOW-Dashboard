@@ -220,3 +220,15 @@ def test_cli_packages_governance_knowledge_with_three_tier_acceptance(tmp_path, 
     assert manifest["governance_knowledge_sha256"] == hashlib.sha256(packaged).hexdigest()
     assert "ATTACH_CANONICAL_GOVERNANCE_KNOWLEDGE_FILE" in manifest["acceptance_required"]
     assert "FRESH_CHAT_VERIFY_THREE_SELECTION_EVIDENCE_TIERS_AND_NO_RESEARCH_SLIPS" in manifest["acceptance_required"]
+
+
+def test_wow_action_schema_pins_render_origin_and_thirty_one_operations():
+    schema_text = SCHEMA.read_text(encoding="utf-8")
+    assert (
+        "servers:\n  - url: https://wow-governed-probability-engine.onrender.com"
+        in schema_text
+    )
+    assert "operationId: scoreWowPickRequest" in schema_text
+    assert "operationId: lookupWowV17PredictionReceipts" in schema_text
+    assert schema_text.count("operationId:") == module.REQUIRED_OPERATION_COUNT == 31
+    assert module.REQUIRED_OPERATION_COUNT == 31

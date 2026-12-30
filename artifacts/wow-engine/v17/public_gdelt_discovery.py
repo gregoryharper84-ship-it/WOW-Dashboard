@@ -164,11 +164,14 @@ def discover(at: datetime | None = None, *, sport: str | None = None,
             fallback_status = "RECOVERED"
         else:
             fallback_status = fallback.code or "SOURCE_FALLBACK_FAILED"
-    articles = result.data.get("articles", []) if isinstance(result.data, dict) else []
+    raw_articles = result.data.get("articles", []) if isinstance(result.data, dict) else []
+    # Both DOC and GKG adapters must yield the same concrete receipt shape.
+    # A truthy string/object is not evidence of an article collection.
+    articles = raw_articles if isinstance(raw_articles, list) else []
     source_code = result.code
     source_ok = bool(result.ok and articles)
     if result.ok and not articles:
-        # A 200 with zero usable articles is never healthy source status.
+        # A 200 with zero or malformed usable articles is never healthy.
         source_code = "SOURCE_NO_VALID_NEWS"
         if acquisition_path != "GDELT_DOC":
             fallback_status = "SOURCE_NO_VALID_NEWS"

@@ -387,6 +387,48 @@ def test_workflow_health_step_makes_source_failure_visible(tmp_path, workflow_na
     assert "::warning" not in healthy.stdout
 
 
+
+@pytest.mark.parametrize("malformed_articles", [None, "not-an-article-list", {"title": "fake"}, 7])
+def test_discover_rejects_malformed_truthy_article_payload(monkeypatch, malformed_articles):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    fake = SimpleNamespace(
+        ok=True, code="SOURCE_FETCH_OK", data={"articles": malformed_articles},
+        observed_at=NOW.isoformat(), status=200, retry_after_seconds=None,
+    )
+    monkeypatch.setattr(runner, "fetch_gdelt_news", lambda *a, **k: fake)
+    receipt = runner.discover(NOW, sport="basketball_nba")
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["articles"] == []
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 1
+    assert receipt["can_execute"] is False
+
+
+def test_discover_rejects_malformed_gkg_fallback_article_payload(monkeypatch):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    doc = SimpleNamespace(
+        ok=False, code="SOURCE_TIMEOUT", data={},
+        observed_at=NOW.isoformat(), status=None, retry_after_seconds=None,
+    )
+    fallback = SimpleNamespace(
+        ok=True, code="SOURCE_FETCH_OK", data={"articles": "not-a-list"},
+        observed_at=NOW.isoformat(), status=200, retry_after_seconds=None,
+    )
+    monkeypatch.setattr(runner, "fetch_gdelt_news", lambda *a, **k: doc)
+    monkeypatch.setattr(runner, "fetch_gdelt_gkg_news", lambda *a, **k: fallback)
+    receipt = runner.discover(NOW, sport="basketball_nba")
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["articles"] == []
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 2
+    assert receipt["attempts"][0]["source_code"] == "SOURCE_TIMEOUT"
+    assert receipt["attempts"][1]["source_code"] == "SOURCE_FETCH_OK"
+    assert receipt["acquisition_path"] == "GDELT_GKG_DUMP"
+    assert receipt["fallback_status"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["can_execute"] is False
+
 def test_partial_gkg_recovery_survives_later_slice_timeout(monkeypatch):
     monkeypatch.setattr(gkg, "_now", lambda: NOW)
     zip_payload = _zip_bytes(NBA_ROW + "\n")
