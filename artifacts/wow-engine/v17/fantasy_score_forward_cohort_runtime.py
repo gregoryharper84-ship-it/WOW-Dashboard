@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from calibration import PHASE_B_MIN_N, PHASE_C_MIN_N
-from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_evidence_chronology import lock_order_blocker, pregame_evidence
 from v17.prop_forward_lock import avoid_quarantined_id, stamp_lock
 
 CAN_EXECUTE = False
@@ -187,11 +187,14 @@ def _existing_keys(db: Any, spec: FantasyScoreLaneSpec) -> set[tuple[str, str]]:
         .eq("market_family", spec.market_family)
         .eq("evidence_source_kind", EVIDENCE_SOURCE_KIND),
     )
+    evidence = _db_call(
+        "wow_prop_evidence_snapshots.select_existing_captured_at",
+        lambda: pregame_evidence(db, rows),
+    )
     return {
         (str(row["source_snapshot_id"]), str(row["direction"]).upper())
-        for row in rows
+        for row in evidence
         if row.get("source_snapshot_id") and str(row.get("direction") or "").upper() in DIRECTIONS
-        and lock_order_blocker(row) is None
     }
 
 

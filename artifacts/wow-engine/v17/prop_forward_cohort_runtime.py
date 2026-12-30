@@ -18,7 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_evidence_chronology import lock_order_blocker, pregame_evidence
 from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
 from v17.prop_forward_lock import avoid_quarantined_id, stamp_lock
 
@@ -137,11 +137,14 @@ def _existing_forward_keys(db: Any) -> set[tuple[str, str]]:
         .eq("stat_type", STAT_TYPE)
         .eq("model_provider_identity", PROVIDER),
     )
+    evidence = _db_call(
+        "wow_prop_evidence_snapshots.select_existing_captured_at",
+        lambda: pregame_evidence(db, rows),
+    )
     return {
         _snapshot_key(row.get("source_snapshot_id"), row.get("direction"))
-        for row in rows
+        for row in evidence
         if row.get("source_snapshot_id") and str(row.get("direction") or "").upper() in DIRECTIONS
-        and lock_order_blocker(row) is None
     }
 
 
