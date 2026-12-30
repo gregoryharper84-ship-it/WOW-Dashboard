@@ -164,3 +164,67 @@ def test_idle_worker_uses_slow_poll_and_bounded_db_failure_backoff():
     assert daily_async_runtime._idle_wait_seconds(30, 1, 120) == 60.0
     assert daily_async_runtime._idle_wait_seconds(30, 2, 120) == 120.0
     assert daily_async_runtime._idle_wait_seconds(30, 5, 120) == 120.0
+
+
+def test_sql_lease_renewal_is_fenced_and_only_renews_live_owners():
+    migration = (
+        Path(__file__).parents[1]
+        / "migrations"
+        / "20261220_v17_daily_async_lease_heartbeat.sql"
+    ).read_text()
+    normalized = " ".join(migration.split()).lower()
+    assert "where run_id = p_run_id" in normalized
+    assert "and run_status = 'running'" in normalized
+    assert "and lease_token = p_lease_token" in normalized
+    assert "and lease_expires_at > now()" in normalized
+    assert "status',case when changed = 1 then 'renewed' else 'stale_lease' end" in normalized
+    assert "can_execute',false" in normalized
+
+
+def test_runtime_renews_lease_during_existing_scorer_and_skips_stale_completion():
+    source = Path(daily_async_runtime.__file__).read_text()
+    assert '"wow_renew_v17_daily_async_run"' in source
+    assert "_lease_heartbeat_loop(" in source
+    assert "WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE" in source
+    assert "WOW_V17_DAILY_ASYNC_HEARTBEAT_SECONDS" in source
+    assert "heartbeat_seconds = min(heartbeat_seconds, max(5, lease_seconds // 3))" in source
+
+
+def test_renew_rpc_passes_exact_fencing_identity_and_lease():
+    class Rpc:
+        def __init__(self):
+            self.name = None
+            self.args = None
+
+        def execute(self):
+            return type("Result", (), {"data": {"status": "RENEWED"}})()
+
+    class Db:
+        def __init__(self):
+            self.call = Rpc()
+
+        def rpc(self, name, args):
+            self.call.name = name
+            self.call.args = args
+            return self.call
+
+    db = Db()
+    receipt = daily_async_runtime._renew(
+        db,
+        run_id="v17-daily-async-test",
+        lease_token="00000000-0000-0000-0000-000000000001",
+        lease_seconds=900,
+    )
+    assert receipt["status"] == "RENEWED"
+    assert db.call.name == "wow_renew_v17_daily_async_run"
+    assert db.call.args == {
+        "p_run_id": "v17-daily-async-test",
+        "p_lease_token": "00000000-0000-0000-0000-000000000001",
+        "p_lease_seconds": 900,
+    }
+
+
+def test_worker_always_cancels_lease_heartbeat_on_exit():
+    source = Path(daily_async_runtime.__file__).read_text()
+    assert "finally:\n                if not heartbeat_task.done():" in source
+    assert "heartbeat_task.cancel()" in source

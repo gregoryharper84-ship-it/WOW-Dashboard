@@ -135,6 +135,18 @@ def _complete(db: Any, *, run_id: str, lease_token: str, result: dict[str, Any])
     return dict(receipt) if isinstance(receipt, dict) else {"status": "INVALID_COMPLETION_RECEIPT"}
 
 
+def _renew(db: Any, *, run_id: str, lease_token: str, lease_seconds: int) -> dict[str, Any]:
+    receipt = db.rpc(
+        "wow_renew_v17_daily_async_run",
+        {
+            "p_run_id": run_id,
+            "p_lease_token": lease_token,
+            "p_lease_seconds": lease_seconds,
+        },
+    ).execute().data
+    return dict(receipt) if isinstance(receipt, dict) else {"status": "INVALID_RENEWAL_RECEIPT"}
+
+
 def _fail(db: Any, *, run_id: str, lease_token: str, error_code: str, max_attempts: int) -> dict[str, Any]:
     receipt = db.rpc(
         "wow_fail_v17_daily_async_run",
@@ -160,6 +172,21 @@ def _complete_from_factory(
     result: dict[str, Any],
 ) -> dict[str, Any]:
     return _complete(db_client_fn(), run_id=run_id, lease_token=lease_token, result=result)
+
+
+def _renew_from_factory(
+    db_client_fn: Any,
+    *,
+    run_id: str,
+    lease_token: str,
+    lease_seconds: int,
+) -> dict[str, Any]:
+    return _renew(
+        db_client_fn(),
+        run_id=run_id,
+        lease_token=lease_token,
+        lease_seconds=lease_seconds,
+    )
 
 
 def _fail_from_factory(
@@ -201,6 +228,43 @@ def _run_existing_daily(
     )
 
 
+async def _lease_heartbeat_loop(
+    *,
+    run_id: str,
+    lease_token: str,
+    db_client_fn: Any,
+    lease_seconds: int,
+    heartbeat_seconds: int,
+) -> bool:
+    """Keep a live worker's fenced lease alive; return false if ownership is lost."""
+    while True:
+        await asyncio.sleep(float(heartbeat_seconds))
+        try:
+            receipt = await asyncio.to_thread(
+                _renew_from_factory,
+                db_client_fn,
+                run_id=run_id,
+                lease_token=lease_token,
+                lease_seconds=lease_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.warning(
+                "WOW_V17_DAILY_ASYNC_LEASE_RENEW_FAILED run_id=%s error=%s can_execute=false",
+                run_id,
+                type(exc).__name__,
+            )
+            continue
+        if receipt.get("status") != "RENEWED":
+            LOGGER.error(
+                "WOW_V17_DAILY_ASYNC_LEASE_LOST run_id=%s status=%s can_execute=false",
+                run_id,
+                receipt.get("status"),
+            )
+            return False
+
+
 async def _worker_loop(
     app: FastAPI,
     *,
@@ -211,6 +275,8 @@ async def _worker_loop(
     poll_seconds = _int_env("WOW_V17_DAILY_ASYNC_POLL_SECONDS", DEFAULT_IDLE_POLL_SECONDS, minimum=5, maximum=300)
     lease_seconds = _int_env("WOW_V17_DAILY_ASYNC_LEASE_SECONDS", 900, minimum=60, maximum=3600)
     max_attempts = _int_env("WOW_V17_DAILY_ASYNC_MAX_ATTEMPTS", 3, minimum=1, maximum=10)
+    heartbeat_seconds = _int_env("WOW_V17_DAILY_ASYNC_HEARTBEAT_SECONDS", 60, minimum=5, maximum=300)
+    heartbeat_seconds = min(heartbeat_seconds, max(5, lease_seconds // 3))
     max_backoff_seconds = _int_env("WOW_V17_DAILY_ASYNC_DB_FAILURE_BACKOFF_MAX_SECONDS", DEFAULT_DB_FAILURE_BACKOFF_MAX_SECONDS, minimum=30, maximum=600)
     initial_delay_seconds = _int_env(
         "WOW_V17_DAILY_ASYNC_INITIAL_DELAY_SECONDS", 10, minimum=0, maximum=300
@@ -302,6 +368,15 @@ async def _worker_loop(
                 run_id,
                 claim.get("attempt_count"),
             )
+            heartbeat_task = asyncio.create_task(
+                _lease_heartbeat_loop(
+                    run_id=run_id,
+                    lease_token=lease_token,
+                    db_client_fn=db_client_fn,
+                    lease_seconds=lease_seconds,
+                    heartbeat_seconds=heartbeat_seconds,
+                )
+            )
             try:
                 result = await asyncio.to_thread(
                     _run_existing_daily,
@@ -311,6 +386,18 @@ async def _worker_loop(
                     event_api=event_api,
                     heavy_permit=permit,
                 )
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+                if heartbeat_task.done() and not heartbeat_task.cancelled():
+                    if heartbeat_task.result() is False:
+                        LOGGER.error(
+                            "WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE run_id=%s can_execute=false",
+                            run_id,
+                        )
+                        continue
                 completion = await asyncio.to_thread(
                     _complete_from_factory,
                     db_client_fn,
@@ -347,6 +434,13 @@ async def _worker_loop(
                     type(exc).__name__,
                     failure_status,
                 )
+            finally:
+                if not heartbeat_task.done():
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except asyncio.CancelledError:
+                        pass
         except asyncio.CancelledError:
             raise
         finally:
