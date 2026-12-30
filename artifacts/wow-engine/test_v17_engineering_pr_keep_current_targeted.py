@@ -133,7 +133,8 @@ def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
     shell = marker + content.split(marker, 1)[1]
     script = '\n'.join(line[10:] if line.startswith(' '*10) else line for line in shell.splitlines())
     calls = tmp_path / 'calls'
-    fake = tmp_path / 'python'
+    # Workflow invokes python3 (portable on hosts without a python→python3 shim).
+    fake = tmp_path / 'python3'
     fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nexit {exit_code}\n')
     fake.chmod(0o755)
     gh = tmp_path / 'gh'
