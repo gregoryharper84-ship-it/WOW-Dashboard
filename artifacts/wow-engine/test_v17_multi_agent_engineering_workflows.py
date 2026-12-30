@@ -127,12 +127,16 @@ def test_release_agent_cannot_merge_or_deploy() -> None:
     text = RELEASE.read_text()
     # Enforced by the token scope and commands, not by a prompt.
     assert _load(RELEASE)["permissions"] == {
-        "actions": "read", "checks": "read", "contents": "read", "pull-requests": "write",
+        "actions": "read", "checks": "read", "contents": "read", "issues": "read",
+        "pull-requests": "write",
     }
     for forbidden in ("gh pr merge", "gh workflow run", "git push", "api.render.com",
                       "RENDER_API_KEY", "--method", "-X POST"):
         assert forbidden not in text
+    # Only the owner's acceptance rule may issue the status, and it is what gets published.
     assert '"status": "PRODUCTION_VERIFIED"' not in text
+    assert "python -m v17.release_acceptance" in text
+    assert "RESULT: ${{ steps.acceptance.outputs.result }}" in text
     assert "can_execute=false" in text
 
 

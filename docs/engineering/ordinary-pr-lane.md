@@ -41,4 +41,24 @@ The guard can only deny. An ordinary PR it denies can still be merged by an agen
 
 The lane trusts the author's declared class, the same way a manual agent merge does. It catches only the contradictions it can detect.
 
+## Close the incident automatically
+
+After the merge, the release verifier can mark a Class A or B repair `PRODUCTION_VERIFIED`, and the closure controller then closes the incident. Put `Terminal-Closure-Autonomous: true` in the PR body, and this line in a **commit message** of the PR:
+
+```
+Acceptance-Proof: #<incident> | <workflow>.yml | <job name> | <RECEIPT_IT_PRINTS>
+```
+
+Example: `Acceptance-Proof: #1152 | wow-v17-post-deploy-verification-orchestrator.yml | Verify production NCAAF spread forward shadow | SPREAD_FORWARD_PRODUCTION_CANARY_PASS | 12`
+
+- The proof must be a production check that fails while the defect exists. The verifier cannot judge that; the author and reviewer must.
+- The commit message is used because it is fixed by the reviewed head SHA. A proof in the PR body is ignored, since a body can be edited after the merge.
+- The incident must be the one in the PR body. Program incidents such as #1021 are never closed this way.
+- The receipt is one capitalized token that the job prints only on success. A green job is not enough.
+- The optional last number is how many consecutive passes are needed (1 to 24, default 1).
+- Only runs on code that contains the merge, started after it is seen live, count. The newest one must pass and be under 24 hours old.
+- The generic nightly engineering scan is not accepted.
+
+It also needs the diff guard above, no change to a governance trust root, Independent QA at the exact head, one named incident without a hold label, and no other open PR for that incident. Everything else waits for the owner. The rule is in `v17/release_acceptance.py`.
+
 `can_execute=false`.

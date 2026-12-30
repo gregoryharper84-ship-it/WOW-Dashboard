@@ -707,7 +707,7 @@ def test_release_verifier_uses_deterministic_live_sha_without_paid_inference():
     assert '"status": "PRODUCTION_VERIFIED"' not in text
     assert "RELEASE_WORKER_SHA_UNVERIFIED" in text
     assert '"status": "PENDING"' in text
-    assert "steps.deterministic.outputs.result" in text
+    assert "steps.acceptance.outputs.result" in text
     assert "Provider: Deterministic GitHub/Render exact-SHA receipt" in text
     assert "wow-chatgpt-agent" not in text
     assert "OPENAI_API_KEY" not in text
@@ -740,7 +740,7 @@ def test_release_verifier_executes_web_only_hold_and_security_negatives(tmp_path
     """An exact web SHA is not a worker deploy or independent acceptance receipt."""
     release = RELEASE.read_text(encoding="utf-8")
     step = release.split("      - name: Verify deterministic exact production state\n", 1)[1].split(
-        "      - name: Publish release verification receipt\n", 1
+        "      - name: Decide automatic acceptance\n", 1
     )[0]
     lines = step.splitlines()
     begin = next(i for i, line in enumerate(lines) if line.strip() == "python - <<'PY'")

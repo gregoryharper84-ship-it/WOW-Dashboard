@@ -15,6 +15,7 @@ permissions:
   actions: read
   checks: read
   contents: read
+  issues: read
   pull-requests: write
 
 concurrency:
@@ -348,16 +349,33 @@ jobs:
           )
           PY
 
-          compact=$(jq -c . "$result")
-          echo "result=$compact" >> "$GITHUB_OUTPUT"
           cat "$result" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Decide automatic acceptance
+        # Owner rule for Class A and B (v17/release_acceptance.py). It acts only
+        # on proven web and worker parity; anything unread stays PENDING.
+        if: steps.pr.outputs.number != ''
+        id: acceptance
+        shell: bash
+        working-directory: artifacts/wow-engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          RESULT_PATH: ${{ runner.temp }}/deterministic-release-result.json
+        run: |
+          set -euo pipefail
+          final="$RUNNER_TEMP/release-acceptance-result.json"
+          python -m v17.release_acceptance --pr "$PR_NUMBER" \
+            --result "$RESULT_PATH" --output "$final"
+          echo "result=$(jq -c . "$final")" >> "$GITHUB_OUTPUT"
+          cat "$final" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish release verification receipt
         if: steps.pr.outputs.number != ''
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
-          RESULT: ${{ steps.deterministic.outputs.result }}
+          RESULT: ${{ steps.acceptance.outputs.result }}
           HEAD_SHA: ${{ steps.merged.outputs.head_sha }}
           MERGE_SHA: ${{ steps.merged.outputs.merge_sha }}
         run: |
@@ -381,7 +399,7 @@ jobs:
           } > "$body"
           cat "$body" >> "$GITHUB_STEP_SUMMARY"
 
-          # Post a PENDING receipt once per state. If the earlier receipts cannot
+          # Post a receipt once per state. If the earlier receipts cannot
           # be read, publish: a duplicate is safer than a lost receipt.
           publish=true
           printf '%s\n' "$RESULT" > "$RUNNER_TEMP/release-result.json"
