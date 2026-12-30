@@ -208,3 +208,77 @@ def test_duplicate_leg_and_bad_source_hash_fail_closed(tmp_path):
             pass
         else:
             raise AssertionError("invalid record accepted")
+
+
+def test_submission_proof_requires_bound_pregame_original_receipt(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    source_slip = slip()
+    ledger.record_slip(db, source_slip, legs())
+    proof = {
+        "evidence_class": "ACTUAL_SUBMITTED",
+        "proof_receipt_sha256": source_slip["source_receipt_sha256"],
+        "proof_ref": "kalshi-original-position-receipt-1",
+        "verified_by": "independent-review",
+        "verified_at": "2026-12-23T08:00:00Z",
+    }
+    first = ledger.record_submission_proof(db, "slip-1", proof)
+    replay = ledger.record_submission_proof(db, "slip-1", proof)
+    assert first["evidence_class"] == "ACTUAL_SUBMITTED"
+    assert replay["status"] == "IDEMPOTENT_REPLAY"
+    assert ledger.submission_cohort_counts(db)["ACTUAL_SUBMITTED"] == 1
+
+
+def test_winners_only_and_live_records_cannot_become_actual_submissions(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    winner = slip() | {"slip_id": "winner-only", "record_class": "WINNERS_ONLY"}
+    ledger.record_slip(db, winner, legs()[:1])
+    proof = {
+        "evidence_class": "ACTUAL_SUBMITTED",
+        "proof_receipt_sha256": winner["source_receipt_sha256"],
+        "proof_ref": "public-winning-receipt",
+        "verified_by": "independent-review",
+        "verified_at": "2026-12-23T08:00:00Z",
+    }
+    try:
+        ledger.record_submission_proof(db, "winner-only", proof)
+    except ledger.LedgerError as exc:
+        assert str(exc) == "WINNERS_ONLY_CANNOT_PROVE_COMPLETE_SUBMISSION"
+    else:
+        raise AssertionError("winner-only evidence was accepted as a submitted cohort")
+
+    live = slip("2026-12-21T19:00:00Z") | {"slip_id": "live"}
+    ledger.record_slip(db, live, legs()[:1])
+    try:
+        ledger.record_submission_proof(db, "live", proof | {
+            "proof_receipt_sha256": live["source_receipt_sha256"]
+        })
+    except ledger.LedgerError as exc:
+        assert str(exc) == "ACTUAL_SUBMISSION_NOT_PREGAME"
+    else:
+        raise AssertionError("live record was accepted as a pregame submission")
+
+
+def test_submission_proof_rejects_receipt_mismatch_and_is_append_only(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    proof = {
+        "evidence_class": "ACTUAL_SUBMITTED",
+        "proof_receipt_sha256": h("different-receipt"),
+        "proof_ref": "kalshi-original-position-receipt-1",
+        "verified_by": "independent-review",
+        "verified_at": "2026-12-23T08:00:00Z",
+    }
+    try:
+        ledger.record_submission_proof(db, "slip-1", proof)
+    except ledger.LedgerError as exc:
+        assert str(exc) == "SUBMISSION_PROOF_RECEIPT_MISMATCH"
+    else:
+        raise AssertionError("mismatched submission proof accepted")
+    valid = proof | {"proof_receipt_sha256": slip()["source_receipt_sha256"]}
+    ledger.record_submission_proof(db, "slip-1", valid)
+    try:
+        db.execute("update submission_proofs set evidence_class='PUBLIC_WINNERS_ONLY'")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("submission proof mutation allowed")

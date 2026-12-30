@@ -9,9 +9,11 @@ Research-only, offline implementation of the immutable pick/slip record and dete
 - Requires an explicit rights-attestation reference for ELITE-source capture.
 - Preserves capture time and event start; a capture at or after start is classified LIVE, never pregame.
 - Stores one slip and its exact leg set. Exact replay is idempotent; changed or partial replays are rejected.
-- Uses SQLite append-only tables with UPDATE/DELETE triggers for slips, legs and grade events.
+- Adds an append-only `submission_proofs` table. Only an ELITE, pregame, non-`WINNERS_ONLY` slip with a proof hash matching the original receipt hash, proof reference and verifier attestation can be classified `ACTUAL_SUBMITTED`. Public winners-only receipts and unverified posts/recaps have distinct classes; unclassified slips are never silently promoted. PropsMadness candidates and retrospective selections remain separate datasets.
+- Uses SQLite append-only tables with UPDATE/DELETE triggers for slips, legs, grade events and submission proofs.
 - Grades only exact event/player/stat identities supplied by an upstream verified official-outcome receipt. MORE/LESS, PUSH, VOID and unresolved states are distinct.
 - Corrected official outcomes append a new grade event linked to the prior grade; historical grade rows are not overwritten.
+- Submission-proof classifications are immutable and idempotent. Cohort counts keep ACTUAL_SUBMITTED separate from winner-only, unverified and unclassified records.
 - Does not infer platform-specific combo settlement when a leg pushes or voids.
 
 ## Explicit boundaries
@@ -31,6 +33,7 @@ The tests use synthetic fixtures only. They do not claim that historical Elite/D
 ## Remaining Step 1 acceptance
 
 - Obtain and document the rights-approved minimized historical source dataset outside GitHub.
+- Bind each ACTUAL_SUBMITTED slip to the original pregame platform position receipt and append its proof classification.
 - Load all eligible consecutive source slips, including losses, pushes, voids, missing and unresolved records; deduplicate exact slips/legs without hiding coverage gaps.
 - Bind official result receipts to each exact event/player/stat/line/side/settlement and independently reconcile the grade output.
 - Demonstrate deterministic full-cohort regrade and independent acceptance on the exact PR head.

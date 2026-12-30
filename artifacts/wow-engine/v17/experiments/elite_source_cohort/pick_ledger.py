@@ -114,6 +114,21 @@ def connect(path: str | Path) -> sqlite3.Connection:
             correction_of INTEGER REFERENCES grade_events(grade_event_id),
             UNIQUE(leg_id, official_receipt_sha256)
         );
+        CREATE TABLE IF NOT EXISTS submission_proofs (
+            slip_id TEXT PRIMARY KEY REFERENCES slips(slip_id),
+            evidence_class TEXT NOT NULL CHECK(evidence_class IN (
+                'ACTUAL_SUBMITTED','PUBLIC_WINNERS_ONLY','UNVERIFIED_POST_OR_RECAP'
+            )),
+            proof_receipt_sha256 TEXT,
+            proof_ref TEXT,
+            verified_by TEXT,
+            verified_at_utc TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS submission_proofs_no_update BEFORE UPDATE ON submission_proofs
+        BEGIN SELECT RAISE(ABORT, 'IMMUTABLE_SUBMISSION_PROOF'); END;
+        CREATE TRIGGER IF NOT EXISTS submission_proofs_no_delete BEFORE DELETE ON submission_proofs
+        BEGIN SELECT RAISE(ABORT, 'IMMUTABLE_SUBMISSION_PROOF'); END;
         CREATE TRIGGER IF NOT EXISTS slips_no_update BEFORE UPDATE ON slips
         BEGIN SELECT RAISE(ABORT, 'IMMUTABLE_PICK_RECORD'); END;
         CREATE TRIGGER IF NOT EXISTS slips_no_delete BEFORE DELETE ON slips
@@ -310,3 +325,82 @@ def grade_slip(db: sqlite3.Connection, slip_id: str) -> dict[str, Any]:
         slip_result = "PLATFORM_SETTLEMENT_REQUIRED"
     return {"slip_id": slip_id, "legs_n": len(rows), "leg_results": results,
             "result": slip_result, "can_execute": False}
+
+
+def record_submission_proof(db: sqlite3.Connection, slip_id: str,
+                            proof: Mapping[str, Any]) -> dict[str, Any]:
+    """Append an auditable classification; only a bound pregame receipt proves submission.
+
+    Public winner screenshots and recaps remain separate classes. PropsMadness
+    candidates and retrospective selections are not Elite slips and must remain
+    in their own research datasets, never be inserted as actual submissions.
+    """
+    allowed = {"ACTUAL_SUBMITTED", "PUBLIC_WINNERS_ONLY", "UNVERIFIED_POST_OR_RECAP"}
+    evidence_class = str(proof.get("evidence_class") or "").upper()
+    if evidence_class not in allowed:
+        raise LedgerError("SUBMISSION_EVIDENCE_CLASS_INVALID")
+    slip = db.execute("SELECT * FROM slips WHERE slip_id=?", (str(slip_id),)).fetchone()
+    if not slip:
+        raise LedgerError("SLIP_NOT_FOUND")
+    proof_hash = proof.get("proof_receipt_sha256")
+    proof_ref = str(proof.get("proof_ref") or "").strip()
+    verified_by = str(proof.get("verified_by") or "").strip()
+    verified_at = _utc(str(proof.get("verified_at") or ""))
+    if evidence_class == "ACTUAL_SUBMITTED":
+        if slip["source"] != "ELITE":
+            raise LedgerError("ACTUAL_SUBMISSION_SOURCE_NOT_ELITE")
+        if slip["timing_class"] != "PREGAME":
+            raise LedgerError("ACTUAL_SUBMISSION_NOT_PREGAME")
+        if slip["record_class"] == "WINNERS_ONLY":
+            raise LedgerError("WINNERS_ONLY_CANNOT_PROVE_COMPLETE_SUBMISSION")
+        if not _SHA256.fullmatch(str(proof_hash or "")):
+            raise LedgerError("SUBMISSION_PROOF_HASH_INVALID")
+        if str(proof_hash) != slip["source_receipt_sha256"]:
+            raise LedgerError("SUBMISSION_PROOF_RECEIPT_MISMATCH")
+        if not proof_ref or not verified_by:
+            raise LedgerError("SUBMISSION_PROOF_ATTESTATION_INCOMPLETE")
+    else:
+        # Non-submission evidence is still retained with its own explicit class.
+        if proof_hash is not None and not _SHA256.fullmatch(str(proof_hash)):
+            raise LedgerError("SUBMISSION_PROOF_HASH_INVALID")
+    payload = {
+        "slip_id": str(slip_id), "evidence_class": evidence_class,
+        "proof_receipt_sha256": str(proof_hash) if proof_hash else None,
+        "proof_ref": proof_ref or None, "verified_by": verified_by or None,
+        "verified_at_utc": verified_at,
+    }
+    digest = _canonical_hash(payload)
+    existing = db.execute(
+        "SELECT payload_sha256 FROM submission_proofs WHERE slip_id=?", (str(slip_id),)
+    ).fetchone()
+    if existing:
+        if existing["payload_sha256"] != digest:
+            raise LedgerError("IMMUTABLE_SUBMISSION_PROOF_CONFLICT")
+        return {"status": "IDEMPOTENT_REPLAY", "slip_id": str(slip_id),
+                "evidence_class": evidence_class, "can_execute": False}
+    with db:
+        db.execute("""INSERT INTO submission_proofs
+            (slip_id,evidence_class,proof_receipt_sha256,proof_ref,verified_by,
+             verified_at_utc,payload_sha256) VALUES (?,?,?,?,?,?,?)""",
+            (payload["slip_id"], evidence_class, payload["proof_receipt_sha256"],
+             payload["proof_ref"], payload["verified_by"], verified_at, digest))
+    return {"status": "APPENDED", "slip_id": str(slip_id),
+            "evidence_class": evidence_class, "can_execute": False}
+
+
+def submission_cohort_counts(db: sqlite3.Connection) -> dict[str, int]:
+    """Count Elite source classes without promoting unclassified rows to submissions."""
+    counts = {
+        "ACTUAL_SUBMITTED": 0,
+        "PUBLIC_WINNERS_ONLY": 0,
+        "UNVERIFIED_POST_OR_RECAP": 0,
+        "UNCLASSIFIED": 0,
+        "CAN_EXECUTE": 0,
+    }
+    rows = db.execute("""SELECT s.slip_id,p.evidence_class
+        FROM slips s LEFT JOIN submission_proofs p ON p.slip_id=s.slip_id
+        WHERE s.source='ELITE'""").fetchall()
+    for row in rows:
+        key = row["evidence_class"] or "UNCLASSIFIED"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
