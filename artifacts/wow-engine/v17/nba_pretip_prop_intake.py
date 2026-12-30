@@ -1,8 +1,9 @@
 """Run the existing NBA prop intakes once lineups are confirmed, shortly before tip (#1988).
 
 The hourly Daily passes finish at about minute 20-30. Lineups are confirmed
-about 25-45 minutes before tip and the intakes stop 20 minutes before it, so a
-game that tips at :30 never gets a pass with a confirmed lineup. This check runs
+about 19-45 minutes before tip. POINTS stops 10 minutes before the official tip
+and PRA 20 minutes before the book time, so a game that tips at :30 may never
+get an hourly pass with a confirmed lineup. This check runs
 in the web process and calls the same two Daily functions, with their own
 permit, identity, quota, chronology, capture and scoring rules. It adds no
 probability, availability or publication rule.

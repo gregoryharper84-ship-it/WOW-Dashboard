@@ -270,7 +270,7 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
     assert offer["market_last_update"] == (NOW - timedelta(minutes=5)).isoformat()
     assert offer["book_scheduled_start_utc"] == TIP.isoformat()
     assert offer["official_start_utc"] == TIP.isoformat()
-    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 20)
+    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 10)
     assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == OFFICIAL_GAME_ID
     assert row["role_status"]["official_start_time_source"] == intake.OFFICIAL_TIP_SOURCE
     assert row["source_timestamps"]["NBA_CDN_SCHEDULE_V2"] == NOW.isoformat()
@@ -428,8 +428,8 @@ def test_official_game_identity_gates(game_change, code):
     assert "ODDS" not in [k for k, _q in calls]
 
 
-# Book scheduled starts can trail the official tip by ~10 minutes, so the lead is 20.
-@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=19), TIP - timedelta(minutes=10), TIP,
+# The lead is measured to the verified official tip, so ten minutes is enough.
+@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=10), TIP - timedelta(minutes=5), TIP,
                                       TIP + timedelta(minutes=1)])
 def test_no_capture_at_or_near_tip(clock_at):
     db, out = _run(clock_at=clock_at)
@@ -751,9 +751,29 @@ def test_capture_cutoff_uses_official_tip_not_later_book_tip():
     schedule = deepcopy(OFFICIAL_SCHEDULE)
     official_tip = TIP - timedelta(minutes=4)
     schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(official_tip)
-    db, out = _run(schedule=schedule, clock_at=TIP - timedelta(minutes=23))
+    db, out = _run(schedule=schedule, clock_at=TIP - timedelta(minutes=13))
     assert out["game_outcomes"][0]["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
     assert db.snapshots.upserts == 0
+
+
+@pytest.mark.parametrize("minutes", [19, 15, 11])
+def test_lineup_confirmed_inside_twenty_minutes_is_still_captured(minutes):
+    # 2026-12-30: three 01:00Z games were confirmed 19-22 minutes before tip and lost.
+    tip = NOW + timedelta(minutes=minutes)  # move the tip: the validator refuses future captures
+    events, lineups, odds = deepcopy(EVENTS), deepcopy(LINEUPS), deepcopy(ODDS)
+    schedule = deepcopy(OFFICIAL_SCHEDULE)
+    events[0]["commence_time"] = odds["commence_time"] = _z(tip)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(tip)
+    lineups["games"][0]["game_date"] = probe._eastern_date(tip).isoformat()
+    lineups["games"][0]["teams"][0]["players"][0].update(status="confirmed", since=_z(NOW - timedelta(minutes=1)))
+    db, out = _run(events=events, lineups=lineups, odds=odds, schedule=schedule)
+    assert out["status"] == "READBACK_VERIFIED" and db.snapshots.upserts == 1
+    assert out["capture"]["availability_basis"] == "CONFIRMED_STARTER"
+
+
+def test_unverified_official_tip_is_never_captured_inside_the_shorter_lead():
+    db, out = _run(official_status=503, clock_at=TIP - timedelta(minutes=15))
+    assert db.snapshots.upserts == 0 and out["status"] == "NO_OFFER_FROZEN"
 
 
 def test_confirmed_points_pregame_capture_produces_more_and_less_forward_rows(monkeypatch):
