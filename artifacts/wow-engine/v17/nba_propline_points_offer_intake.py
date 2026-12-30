@@ -56,10 +56,12 @@ MARKET_KEY = "player_points"
 COMPONENTS = ("PTS",)
 MIN_PRIOR_GAMES = 10
 GAME_LOG_LIMIT = 25
-# PropLine ``commence_time`` is the book's scheduled start, which can trail the
-# official tip (2026-12-08 BOS@ATL: PropLine 00:10Z, official 00:00Z). Capture
-# must end this long before PropLine's time so it always precedes the real tip.
-MIN_LEAD = timedelta(minutes=20)
+# Capture must end this long before the official NBA schedule tip, which every
+# game is bound to below; an unverified tip holds. PropLine's ``commence_time``
+# can trail that tip by ~10 minutes, so it is only a first filter. Lineups are
+# usually confirmed 19-25 minutes before tip, so a 20-minute lead lost games.
+# PRA still relies on the book time and keeps its own 20-minute lead.
+MIN_LEAD = timedelta(minutes=10)
 MAX_LOOKAHEAD = timedelta(hours=18)
 MAX_ODDS_CALLS = 2
 MAX_GAME_LOG_CALLS = 2

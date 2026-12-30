@@ -79,10 +79,21 @@ def test_confirmed_lineup_runs_the_intakes_with_a_cap_per_game():
     assert world.runs == pretip.MAX_RUNS_PER_EVENT
 
 
-@pytest.mark.parametrize("minutes", [20, 5, 0, -10])
+@pytest.mark.parametrize("minutes", [10, 5, 0, -10])
 def test_cutoff_is_never_crossed(minutes):
     world = _World(confirmed={"1"})
     assert world.at(minutes) == "NO_GAME_IN_WINDOW" and world.runs == 0
+
+
+def test_late_confirmation_is_still_run_after_the_old_cutoff():
+    world = _World()
+    assert [world.at(m) for m in (28, 24)] == ["LINEUPS_NOT_CONFIRMED"] * 2
+    world.confirmed.add("1")
+    assert [world.at(m) for m in (19, 11)] == ["INTAKES_RUN"] * 2 and world.ran == ["1", "1"]
+
+
+def test_pra_keeps_the_longer_lead_because_its_tip_is_the_book_time():
+    assert pra.MIN_LEAD == timedelta(minutes=20) and points.MIN_LEAD == timedelta(minutes=10)
 
 
 def test_only_the_game_in_the_window_counts_as_confirmed():
