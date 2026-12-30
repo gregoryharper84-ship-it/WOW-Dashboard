@@ -14,8 +14,7 @@ def test_priority_runtime_splits_network_settlement_from_db_first_audit():
     assert 'run_prop_calibrator_candidate_audit' in runtime
     assert 'persist_lifecycle_health' in runtime
     assert 'run_universal_prop_forward_evidence' not in runtime
-    assert 'FORWARD_EVIDENCE_KIND = "IMMUTABLE_PREGAME_SETTLED"' in runtime
-    assert 'LEGACY_FORWARD_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")' in runtime
+    assert 'from v17.prop_forward_cohort_identity import FORWARD_EVIDENCE_KIND, is_forward_evidence' in runtime
     assert 'automatic_certification' in runtime
     assert 'automatic_promotion' in runtime
     assert '"can_execute": False' in runtime

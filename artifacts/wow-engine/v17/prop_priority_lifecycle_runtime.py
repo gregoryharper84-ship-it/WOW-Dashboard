@@ -43,6 +43,7 @@ from v17.prop_certification_runtime import (
     run_prop_certification_audit,
 )
 from v17.prop_evidence_chronology import lock_order_blocker, quarantine_reasons
+from v17.prop_forward_cohort_identity import FORWARD_EVIDENCE_KIND, is_forward_evidence
 from v17.prop_lifecycle_autopilot_runtime import (
     enrich_artifact_cohort_health,
     enrich_calibrator_candidate_health,
@@ -63,8 +64,6 @@ from v17.prop_universal_forward_evidence import (
 
 CAN_EXECUTE = False
 PROVIDER = "WOW_PROP_FITTED_MODEL_V1"
-FORWARD_EVIDENCE_KIND = "IMMUTABLE_PREGAME_SETTLED"
-LEGACY_FORWARD_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
 PAGE_SIZE = 1000
 OUTCOME_CHUNK_SIZE = 150
 COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
@@ -162,7 +161,7 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
     for row in rows:
         if not row.get("prediction_id") or not row.get("source_snapshot_id"):
             continue
-        if (sport, stat_type) != LEGACY_FORWARD_ROUTE and row.get("evidence_source_kind") != FORWARD_EVIDENCE_KIND:
+        if not is_forward_evidence({**row, "sport": sport, "stat_type": stat_type}):
             continue
         if _thesis_key(row) is None:
             continue
