@@ -435,8 +435,13 @@ def _lineup_has_confirmed_starter(games: list[Any], event_id: str) -> bool:
     matches = [g for g in games if isinstance(g, Mapping) and str(g.get("event_id") or "") == event_id]
     if len(matches) != 1:
         return False
-    teams = matches[0].get("teams")
-    if not isinstance(teams, list):
+    game = matches[0]
+    if not _NBA_GAME_ID.fullmatch(str(game.get("source_game_id") or "")):
+        return False
+    teams = game.get("teams")
+    if (not isinstance(teams, list) or len(teams) != 2
+            or any(not isinstance(t, Mapping) or not isinstance(t.get("home"), bool) for t in teams)
+            or {t["home"] for t in teams} != {True, False}):
         return False
     for team in teams:
         players = team.get("players") if isinstance(team, Mapping) else None
@@ -462,6 +467,71 @@ def _hourly_rotation(items: list[Any], now: datetime) -> tuple[int, list[Any]]:
         return 0, list(items)
     offset = int(now.timestamp() // ROTATION_SECONDS) % len(items)
     return offset, items[offset:] + items[:offset]
+
+
+def _persisted_event_coverage(
+    db: Any, games: list[Any], upcoming: list[tuple[datetime, str, Mapping[str, Any]]]
+) -> tuple[set[str], set[str]]:
+    """Classify upcoming PropLine event IDs already covered by persisted snapshots.
+
+    Uses existing persisted ``wow_prop_evidence_snapshots`` rows so an event
+    already served earlier in the same hour cannot monopolize the single
+    confirmed capture slot or repeated probable budget ahead of unserved
+    simultaneous near-tip games. Never skips an event: served events remain in
+    the visit list after unserved peers of the same priority class.
+    """
+    canonical_to_propline: dict[str, str] = {}
+    for _tip, event_id, _event in upcoming:
+        matches = [g for g in games if isinstance(g, Mapping) and str(g.get("event_id") or "") == event_id]
+        if len(matches) != 1:
+            continue
+        source_game_id = str(matches[0].get("source_game_id") or "")
+        if _NBA_GAME_ID.fullmatch(source_game_id):
+            canonical_to_propline[f"NBA:{source_game_id}"] = event_id
+    if not canonical_to_propline or db is None:
+        return set(), set()
+
+    cols = "event_id,sport,stat_type,hydration_status,blockers,role_status"
+    rows: list[Mapping[str, Any]] = []
+    try:
+        probe_query = db.table(SNAPSHOT_TABLE).select(cols).eq("sport", SPORT).eq("stat_type", STAT_TYPE)
+        if hasattr(probe_query, "in_"):
+            resp = probe_query.in_("event_id", sorted(canonical_to_propline)).limit(200).execute()
+            rows.extend(r for r in (getattr(resp, "data", None) or []) if isinstance(r, Mapping))
+        else:
+            for canonical_id in sorted(canonical_to_propline):
+                resp = (
+                    db.table(SNAPSHOT_TABLE)
+                    .select(cols)
+                    .eq("sport", SPORT)
+                    .eq("stat_type", STAT_TYPE)
+                    .eq("event_id", canonical_id)
+                    .limit(20)
+                    .execute()
+                )
+                rows.extend(r for r in (getattr(resp, "data", None) or []) if isinstance(r, Mapping))
+    except Exception:
+        return set(), set()
+
+    confirmed_served: set[str] = set()
+    any_served: set[str] = set()
+    for row in rows:
+        propline_id = canonical_to_propline.get(str(row.get("event_id") or ""))
+        if not propline_id or row.get("hydration_status") != "PASS":
+            continue
+        any_served.add(propline_id)
+        role_status = row.get("role_status")
+        availability = role_status.get("availability") if isinstance(role_status, Mapping) else None
+        blockers = row.get("blockers")
+        if (
+            isinstance(availability, Mapping)
+            and availability.get("basis") == "CONFIRMED_STARTER"
+            and str(availability.get("lineup_status") or "").strip().lower() == "confirmed"
+            and isinstance(blockers, list)
+            and not blockers
+        ):
+            confirmed_served.add(propline_id)
+    return confirmed_served, any_served
 
 
 def _stat(stats: Mapping[str, Any], name: str) -> float | None:
@@ -854,13 +924,23 @@ def capture_nba_points_offer(
             http_get=official_http_get or httpx.get, clock=clock,
         )
         # Prioritize games whose already-fetched lineup lists an exact confirmed
-        # starter. Other eligible games rotate by a deterministic hourly offset
-        # so failed or already-frozen early events cannot starve later games.
-        confirmed_events = [item for item in upcoming if _lineup_has_confirmed_starter(games, item[1])]
-        confirmed_ids = {item[1] for item in confirmed_events}
-        remaining_events = [item for item in upcoming if item[1] not in confirmed_ids]
-        confirmed_offset, confirmed_events = _hourly_rotation(confirmed_events, now)
-        remaining_offset, remaining_events = _hourly_rotation(remaining_events, now)
+        # starter, placing unserved confirmed games ahead of already-served
+        # confirmed games so simultaneous near-tip games cannot starve within
+        # the same hour. Remaining games likewise visit unserved events first.
+        confirmed_served, any_served = _persisted_event_coverage(db, games, upcoming)
+        confirmed_all = [item for item in upcoming if _lineup_has_confirmed_starter(games, item[1])]
+        confirmed_ids = {item[1] for item in confirmed_all}
+        remaining_all = [item for item in upcoming if item[1] not in confirmed_ids]
+        unserved_confirmed = [item for item in confirmed_all if item[1] not in confirmed_served]
+        served_confirmed = [item for item in confirmed_all if item[1] in confirmed_served]
+        unserved_remaining = [item for item in remaining_all if item[1] not in any_served]
+        served_remaining = [item for item in remaining_all if item[1] in any_served]
+        confirmed_offset, unserved_confirmed = _hourly_rotation(unserved_confirmed, now)
+        _served_confirmed_offset, served_confirmed = _hourly_rotation(served_confirmed, now)
+        remaining_offset, unserved_remaining = _hourly_rotation(unserved_remaining, now)
+        _served_remaining_offset, served_remaining = _hourly_rotation(served_remaining, now)
+        confirmed_events = unserved_confirmed + served_confirmed
+        remaining_events = unserved_remaining + served_remaining
         ordered_upcoming = confirmed_events + remaining_events
         out["rotation"] = {
             "basis": "HOURLY_DETERMINISTIC",

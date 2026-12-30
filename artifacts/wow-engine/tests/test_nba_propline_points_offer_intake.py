@@ -984,13 +984,14 @@ def test_hourly_rotation_touches_every_eligible_event_without_starvation():
     assert [key for kind, key in calls if kind == "ODDS"] == first_rotation["visit_order"][:intake.MAX_ODDS_CALLS]
 
 
-def test_rotation_preserves_twenty_minute_official_tip_cutoff():
+def test_rotation_preserves_min_lead_official_tip_cutoff():
     events, lineups, schedule = _multi_slate(3)
-    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(TIP - timedelta(minutes=4))
+    official_tip_0 = TIP - timedelta(minutes=4)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(official_tip_0)
     invalid = {event["id"] for event in events}
     calls = []
     _db, out = _run(fetch=_slate_fetcher(events, lineups, {}, invalid_odds=invalid, calls=calls),
-                    clock_at=TIP - timedelta(minutes=24), schedule=schedule)
+                    clock_at=official_tip_0 - intake.MIN_LEAD, schedule=schedule)
     cutoff = next(o for o in out["game_outcomes"] if o["propline_event_id"] == events[0]["id"])
     assert cutoff["status"] == "HELD" and cutoff["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
     odds_events = [key for kind, key in calls if kind == "ODDS"]
@@ -998,3 +999,76 @@ def test_rotation_preserves_twenty_minute_official_tip_cutoff():
     eligible_order = [eid for eid in out["rotation"]["visit_order"] if eid != events[0]["id"]]
     assert odds_events == eligible_order[:intake.MAX_ODDS_CALLS]
     assert {h["code"] for h in out["holds"]} == {"PROPLINE_ODDS_BODY_INVALID"}
+
+
+def test_simultaneous_same_tip_confirmed_games_do_not_starve_within_same_hour():
+    # Two same-tip confirmed games both become eligible only 5 minutes before the
+    # MIN_LEAD cutoff within the same UTC hour. Pass 1 captures the first confirmed
+    # game; Pass 2 (10 s later, same hour_index, still strictly <= wall-clock now)
+    # must prioritize the unserved confirmed peer before the cutoff expires it.
+    if NOW.second >= 20:
+        pass1_clock = NOW - timedelta(seconds=15)
+        pass2_clock = NOW - timedelta(seconds=5)
+    else:
+        pass1_clock = NOW + timedelta(seconds=5)
+        pass2_clock = NOW + timedelta(seconds=15)
+    same_tip = pass2_clock + intake.MIN_LEAD + timedelta(minutes=5)
+    expiry_clock = same_tip - intake.MIN_LEAD
+    assert int(pass1_clock.timestamp() // intake.ROTATION_SECONDS) == int(
+        pass2_clock.timestamp() // intake.ROTATION_SECONDS
+    )
+    same_tip_date = probe._eastern_date(same_tip).isoformat()
+    events = [
+        {"id": "993001", "commence_time": _z(same_tip)},
+        {"id": "993002", "commence_time": _z(same_tip)},
+    ]
+    lineups = {"games": [
+        {"event_id": "993001", "game_date": same_tip_date, "source_game_id": "0022602001",
+         "teams": [{"team_abbr": "ATL", "home": True,
+                    "players": [_player("nba:1630700", "Confirmed One", status="confirmed")]},
+                   {"team_abbr": "BOS", "home": False,
+                    "players": [_player("nba:1630701", "Confirmed Two")]}]},
+        {"event_id": "993002", "game_date": same_tip_date, "source_game_id": "0022602002",
+         "teams": [{"team_abbr": "ATL", "home": True,
+                    "players": [_player("nba:1630702", "Confirmed Three", status="confirmed")]},
+                   {"team_abbr": "BOS", "home": False,
+                    "players": [_player("nba:1630703", "Confirmed Four")]}]},
+    ]}
+    schedule = {"leagueSchedule": {"gameDates": [{"games": [
+        {"gameId": "0022602001", "gameStatus": 1, "gameDateTimeUTC": _z(same_tip),
+         "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"}},
+        {"gameId": "0022602002", "gameStatus": 1, "gameDateTimeUTC": _z(same_tip),
+         "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"}},
+    ]}]}}
+    odds = {}
+    for eid, name, pid, line in (
+        ("993001", "Confirmed One", "nba:1630700", 21.5),
+        ("993002", "Confirmed Three", "nba:1630702", 24.5),
+    ):
+        entry = _slate_odds(eid, same_tip, [(name, pid, line)])
+        entry["bookmakers"][0]["markets"][0]["last_update"] = _z(pass1_clock - timedelta(minutes=2))
+        odds[eid] = entry
+
+    shared_db = _DB()
+    calls1: list[tuple[str, str | None]] = []
+    _, out1 = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds, calls=calls1),
+                   clock_at=pass1_clock, schedule=schedule)
+    assert out1["status"] == "READBACK_VERIFIED"
+    first_event = out1["capture"]["propline_event_id"]
+    assert [key for kind, key in calls1 if kind == "ODDS"] == [first_event]
+
+    calls2: list[tuple[str, str | None]] = []
+    _, out2 = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds, calls=calls2),
+                   clock_at=pass2_clock, schedule=schedule)
+    assert out2["status"] == "READBACK_VERIFIED"
+    second_event = out2["capture"]["propline_event_id"]
+    assert {first_event, second_event} == {"993001", "993002"}
+    assert out2["rotation"]["visit_order"][0] == second_event
+    assert [key for kind, key in calls2 if kind == "ODDS"] == [second_event]
+    assert len(shared_db.snapshots.rows) == 2
+
+    # At the MIN_LEAD boundary both games expire cleanly after both were served.
+    _, expired = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds),
+                      clock_at=expiry_clock, schedule=schedule)
+    assert expired["status"] == "NO_UPCOMING_NBA_EVENT"
+    assert out1["can_execute"] is False and out2["can_execute"] is False
