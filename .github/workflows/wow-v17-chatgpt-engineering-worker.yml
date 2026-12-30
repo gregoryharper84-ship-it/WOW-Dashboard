@@ -511,7 +511,7 @@ jobs:
           echo "lane=RAN" >> "$GITHUB_OUTPUT"
 
       # Read-only half of the AMRT step: is this incident admitted, and what should
-      # the Implementation agent know? The ledger write happens in the delivery job.
+      # the implementation stage know? The ledger write happens in the delivery job.
       # A refusal closes the mutation gate; diagnosis may still run.
       - name: Check AMRT admission and publish agent guidance
         id: amrt_cycle
