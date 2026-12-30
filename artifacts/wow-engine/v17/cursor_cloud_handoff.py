@@ -14,14 +14,7 @@ import uuid
 from pathlib import Path
 from urllib import error, parse, request
 
-try:
-    from .engineering_remote_fallback import (
-        LEDGER, ProviderUnavailable, record_cursor_dispatch, reserve_cursor,
-    )
-except ImportError:
-    from engineering_remote_fallback import (
-        LEDGER, ProviderUnavailable, record_cursor_dispatch, reserve_cursor,
-    )
+# Writer/reservation dependencies are imported only inside dispatch().
 
 GITHUB_API = "https://api.github.com"
 CURSOR_API = "https://api.cursor.com"
@@ -144,7 +137,7 @@ def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
         },
     )
     try:
-        timeout = 60 if basic and method == "GET" and url == CURSOR_API + "/v1/repositories" else 15
+        timeout = 60 if basic and method == "GET" and url.split("?", 1)[0] == CURSOR_API + "/v1/repositories" else 15
         with request.urlopen(req, timeout=timeout) as response:
             out = json.load(response, object_pairs_hook=_unique_object)
             if not isinstance(out, dict) and not (not basic and isinstance(out, list)):
@@ -203,6 +196,7 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
     rows, seen_ids, seen_cursors = [], set(), set()
     cursor = None
     pages = 0
+    reported_total = None
     while True:
         if pages >= max_pages:
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_PAGE_LIMIT_EXCEEDED", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
@@ -218,9 +212,19 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
         pages += 1
         if not isinstance(response, dict) or not isinstance(response.get("items"), list):
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_RESPONSE_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
+        page_total = response.get("totalCount")
+        if page_total is not None:
+            if type(page_total) is not int or page_total < 0 or (
+                    reported_total is not None and page_total != reported_total):
+                raise HandoffBlocked("CURSOR_AGENT_TOTAL_INVALID",
+                                     pages_scanned=pages, items_scanned=len(rows),
+                                     inventory_complete=False)
+            reported_total = page_total
         for item in response["items"]:
+            status = item.get("status") if isinstance(item, dict) else None
             if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
-                    or not item["id"].strip() or item.get("status") not in CURSOR_AGENT_STATUSES):
+                    or not item["id"].strip() or not isinstance(status, str)
+                    or status not in CURSOR_AGENT_STATUSES):
                 raise HandoffBlocked("CURSOR_AGENT_INVENTORY_ITEM_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
             if item["id"] in seen_ids:
                 raise HandoffBlocked("CURSOR_AGENT_INVENTORY_DUPLICATE_ID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
@@ -228,14 +232,138 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
             rows.append(item)
         next_cursor = response.get("nextCursor")
         if next_cursor is None or next_cursor == "":
+            if reported_total is not None and len(rows) != reported_total:
+                raise HandoffBlocked("CURSOR_AGENT_TOTAL_MISMATCH",
+                                     pages_scanned=pages, items_scanned=len(rows),
+                                     reported_total=reported_total,
+                                     inventory_complete=False)
             return {"items": rows, "is_complete": True, "pages_scanned": pages,
-                    "items_scanned": len(rows), "terminal_cursor": "absent_or_empty"}
+                    "items_scanned": len(rows), "reported_total": reported_total,
+                    "terminal_cursor": "absent_or_empty"}
         if not isinstance(next_cursor, str):
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_CURSOR_INVALID", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
         if next_cursor in seen_cursors or next_cursor == cursor:
             raise HandoffBlocked("CURSOR_AGENT_INVENTORY_CURSOR_REPEATED", pages_scanned=pages, items_scanned=len(rows), inventory_complete=False)
         seen_cursors.add(next_cursor)
         cursor = next_cursor
+
+
+def cursor_repository_inventory(api, *, token: str,
+                                max_pages: int = CURSOR_AGENT_MAX_PAGES) -> dict:
+    """Read the complete repository inventory with bounded opaque-cursor pagination."""
+    rows, seen_repos, seen_cursors = [], set(), set()
+    cursor = None
+    pages = 0
+    reported_total = None
+
+    def invalid(reason: str, **details) -> HandoffBlocked:
+        return HandoffBlocked(
+            "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED", reason=reason,
+            pages_scanned=pages, items_scanned=len(rows), inventory_complete=False, **details,
+        )
+
+    if type(max_pages) is not int or not 1 <= max_pages <= CURSOR_AGENT_MAX_PAGES:
+        raise invalid("CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_INVALID")
+    while True:
+        if pages >= max_pages:
+            raise invalid("CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_EXCEEDED")
+        params = {"limit": CURSOR_AGENT_PAGE_SIZE}
+        if cursor is not None:
+            params["cursor"] = cursor
+        try:
+            response = api(CURSOR_API + "/v1/repositories?" + parse.urlencode(params),
+                           token=token, basic=True)
+        except HandoffBlocked as exc:
+            exc.details.update(pages_scanned=pages, items_scanned=len(rows),
+                               inventory_complete=False)
+            raise
+        pages += 1
+        if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+            raise invalid("CURSOR_REPOSITORY_INVENTORY_INVALID")
+        page_total = response.get("totalCount")
+        if page_total is not None:
+            if type(page_total) is not int or page_total < 0 or (
+                    reported_total is not None and page_total != reported_total):
+                raise invalid("CURSOR_REPOSITORY_TOTAL_INVALID")
+            reported_total = page_total
+        for item in response["items"]:
+            url = item.get("url") if isinstance(item, dict) else None
+            match = REPO_URL_RE.fullmatch(url) if isinstance(url, str) else None
+            if not match:
+                raise invalid("CURSOR_REPOSITORY_INVENTORY_INVALID")
+            canonical = match.group(1).casefold()
+            if canonical in seen_repos:
+                raise invalid("CURSOR_REPOSITORY_DUPLICATE_ID")
+            seen_repos.add(canonical)
+            rows.append(canonical)
+        next_cursor = response.get("nextCursor")
+        if next_cursor is None or next_cursor == "":
+            if reported_total is not None and len(rows) != reported_total:
+                raise invalid("CURSOR_REPOSITORY_TOTAL_MISMATCH", reported_total=reported_total)
+            return {"items": rows, "is_complete": True, "pages_scanned": pages,
+                    "items_scanned": len(rows), "reported_total": reported_total,
+                    "terminal_cursor": "absent_or_empty"}
+        if not isinstance(next_cursor, str):
+            raise invalid("CURSOR_REPOSITORY_CURSOR_INVALID")
+        if next_cursor in seen_cursors or next_cursor == cursor:
+            raise invalid("CURSOR_REPOSITORY_CURSOR_REPEATED")
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+
+def run_inventory_only_probe(*, api_key: str, repo: str, pr_url: str,
+                              api=api_json) -> dict:
+    """GET-only global, PR-scoped and repository inventories; no writer or mutation path."""
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise HandoffBlocked("CURSOR_API_KEY_MISSING", can_execute=False)
+    if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+        raise HandoffBlocked("CURSOR_IDENTITY_INPUT_INVALID", can_execute=False)
+    pr_match = re.fullmatch(
+        "https://github\\.com/" + re.escape(repo) + "/pull/([1-9][0-9]*)/?",
+        pr_url if isinstance(pr_url, str) else "",
+    )
+    if not pr_match:
+        raise HandoffBlocked("CURSOR_AGENT_INVENTORY_FILTER_INVALID", can_execute=False)
+    pr_number = int(pr_match.group(1))
+    global_result = cursor_agent_inventory(api, token=api_key)
+    pr_result = cursor_agent_inventory(api, token=api_key, pr_url=pr_url)
+    repositories = cursor_repository_inventory(api, token=api_key)
+    pr_scope_key = "pr_" + str(pr_number)
+    return {
+        "target": {"repository": repo, "pr_number": pr_number, "pr_url": pr_url},
+        "mode": "inventory_only_readonly",
+        "global": {
+            "is_complete": global_result["is_complete"],
+            "pages_scanned": global_result["pages_scanned"],
+            "items_scanned": global_result["items_scanned"],
+            "reported_total": global_result["reported_total"],
+            "active_agents": [{"id": row["id"], "status": row["status"]}
+                              for row in global_result["items"]
+                              if row["status"] == "ACTIVE"],
+            "terminal_cursor": global_result["terminal_cursor"],
+        },
+        pr_scope_key: {
+            "is_complete": pr_result["is_complete"],
+            "pages_scanned": pr_result["pages_scanned"],
+            "items_scanned": pr_result["items_scanned"],
+            "reported_total": pr_result["reported_total"],
+            "active_agents": [{"id": row["id"], "status": row["status"]}
+                              for row in pr_result["items"]
+                              if row["status"] == "ACTIVE"],
+            "terminal_cursor": pr_result["terminal_cursor"],
+        },
+        "repositories": {
+            "is_complete": repositories["is_complete"],
+            "pages_scanned": repositories["pages_scanned"],
+            "items_scanned": repositories["items_scanned"],
+            "reported_total": repositories["reported_total"],
+            "target_repository_entitled": repo.casefold() in repositories["items"],
+            "terminal_cursor": repositories["terminal_cursor"],
+        },
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+
 
 def repository_entitlement(repo: str, cursor_token: str, api=api_json) -> dict:
     """Read-only confirmation using the actual handoff credential; no launch."""
@@ -251,18 +379,8 @@ def repository_entitlement(repo: str, cursor_token: str, api=api_json) -> dict:
                 (type(identity["userId"]) is not int or identity["userId"] <= 0))):
         raise HandoffBlocked("CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED")
     service = "userId" not in identity
-    inventory = api(CURSOR_API + "/v1/repositories", token=cursor_token, basic=True)
-    if (not isinstance(inventory, dict)
-            or not isinstance(inventory.get("items"), list)
-            or inventory.get("nextCursor") not in (None, "")):
-        raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
-    repositories = set()
-    for item in inventory["items"]:
-        url = item.get("url") if isinstance(item, dict) else None
-        match = REPO_URL_RE.fullmatch(url) if isinstance(url, str) else None
-        if not match:
-            raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
-        repositories.add(match.group(1).casefold())
+    inventory = cursor_repository_inventory(api, token=cursor_token)
+    repositories = set(inventory["items"])
     # Team-owned keys may return an empty inventory by design. Neither absence
     # nor an unexpected nonempty list proves service-account repository access.
     if service:
@@ -310,6 +428,14 @@ class _LeaseGitHub:
 def dispatch(repo: str, pr_number: int, expected_head: str, task: str,
              github_token: str, cursor_token: str, api=api_json, *,
              incident_number: int | None = None, actor: str = "") -> dict:
+    try:
+        from .engineering_remote_fallback import (
+            LEDGER, ProviderUnavailable, record_cursor_dispatch, reserve_cursor,
+        )
+    except ImportError:
+        from engineering_remote_fallback import (
+            LEDGER, ProviderUnavailable, record_cursor_dispatch, reserve_cursor,
+        )
     if not REPO_RE.fullmatch(repo) or not SHA_RE.fullmatch(expected_head):
         raise HandoffBlocked("CURSOR_IDENTITY_INPUT_INVALID")
     if not 1 <= pr_number <= 999999999:
@@ -480,20 +606,37 @@ def dispatch(repo: str, pr_number: int, expected_head: str, task: str,
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo", required=True)
+    parser.add_argument("--repo", default="gregoryharper84-ship-it/WOW-Dashboard")
     parser.add_argument("--pr-number", default="")
     parser.add_argument("--incident-number", default="")
     parser.add_argument("--actor", default="")
     parser.add_argument("--expected-head", default="")
     parser.add_argument("--task", default="")
     parser.add_argument("--preflight-only", action="store_true")
+    parser.add_argument("--inventory-only", action="store_true")
+    parser.add_argument("--inventory-pr-url",
+                        default="https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3355")
     parser.add_argument("--receipt", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     pr_number = args.pr_number
     incident_number = args.incident_number
     try:
+        if args.inventory_only:
+            if args.preflight_only or any((args.pr_number, args.incident_number, args.actor,
+                                           args.expected_head, args.task)):
+                raise HandoffBlocked("CURSOR_INVENTORY_ONLY_LAUNCH_INPUTS_NOT_ALLOWED")
+            receipt = {
+                **run_inventory_only_probe(
+                    api_key=os.environ.get("CURSOR_API_KEY", ""), repo=args.repo,
+                    pr_url=args.inventory_pr_url,
+                ),
+                "status": "CURSOR_INVENTORY_ONLY_COMPLETE",
+            }
+            Path(args.receipt).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+            print(json.dumps(receipt, sort_keys=True))
+            return 0
         if args.preflight_only:
             if any((args.pr_number, args.incident_number, args.actor, args.expected_head, args.task)):
                 raise HandoffBlocked("CURSOR_PREFLIGHT_LAUNCH_INPUTS_NOT_ALLOWED")
@@ -525,9 +668,9 @@ def main() -> int:
     except HandoffBlocked as exc:
         receipt = {
             "status": "BLOCKED_WITH_EXACT_REASON", "code": exc.code,
-            "pr_number": None if args.preflight_only else pr_number,
-            "incident_number": None if args.preflight_only else incident_number,
-            "expected_head": None if args.preflight_only else args.expected_head,
+            "pr_number": None if args.preflight_only or args.inventory_only else pr_number,
+            "incident_number": None if args.preflight_only or args.inventory_only else incident_number,
+            "expected_head": None if args.preflight_only or args.inventory_only else args.expected_head,
             "can_execute": False, "production_verified": False,
             "terminal_authority": "V17_TERMINAL_REDUCER",
             **exc.details,
