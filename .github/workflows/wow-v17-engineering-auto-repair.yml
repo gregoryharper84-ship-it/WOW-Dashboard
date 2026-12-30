@@ -652,6 +652,7 @@ jobs:
       status: ${{ steps.source.outputs.status }}
       pr_number: ${{ steps.source.outputs.pr_number }}
       source_sha: ${{ steps.source.outputs.source_sha }}
+      reason: ${{ steps.source.outputs.reason }}
     steps:
       - name: Checkout protected main for read-only discovery
         continue-on-error: true
@@ -687,54 +688,72 @@ jobs:
           TARGET_SOURCE_SHA: ${{ inputs.source_sha || '' }}
         run: |
           set -euo pipefail
+          deny_admission() {
+            # Only a bounded uppercase machine code may enter outputs or summaries.
+            reason=$1
+            [[ "$reason" =~ ^[A-Z][A-Z0-9_]{0,159}$ ]] || reason=ADOPTION_REASON_UNCLASSIFIED
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "::error::ADMISSION_DENIED:$reason"
+            echo "ADMISSION_DENIED:$reason can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          admission_hold_reason() {
+            # Strict exception-line format from the protected-main Python helper.
+            # Never publish raw stderr (which can contain API response text).
+            sed -nE 's/^([A-Za-z0-9_.]+\.)?AdoptionHold: ([A-Z][A-Z0-9_]{0,159})$/\2/p' "$1" | tail -n 1
+          }
           if [ -n "$TARGET_SOURCE_PR" ] || [ -n "$TARGET_SOURCE_SHA" ]; then
             # The existing owner-initiated manual rescue may select an exact
             # immutable source. It does NOT bypass any existing App or review gate.
             [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] &&
             [ "$GITHUB_REF" = "refs/heads/main" ] &&
             [ "$GITHUB_ACTOR" = "gregoryharper84-ship-it" ] || {
-              echo "::error::TARGET_ADOPTION_UNAUTHORIZED_DISPATCH"; exit 1;
+              deny_admission TARGET_ADOPTION_UNAUTHORIZED_DISPATCH;
             }
             [[ "$TARGET_SOURCE_PR" =~ ^[1-9][0-9]*$ ]] &&
             [[ "$TARGET_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-              echo "::error::TARGET_ADOPTION_REQUEST_INVALID_HOLD"; exit 1;
+              deny_admission TARGET_ADOPTION_REQUEST_INVALID_HOLD;
             }
-            PYTHONPATH=artifacts/wow-engine python \
+            if ! PYTHONPATH=artifacts/wow-engine python \
               artifacts/wow-engine/v17/engineering_targeted_adoption_guard.py \
               --repo "$GITHUB_REPOSITORY" \
               --source-pr "$TARGET_SOURCE_PR" --source-sha "$TARGET_SOURCE_SHA" \
-              > "$RUNNER_TEMP/wow-target-admission.json"
+              > "$RUNNER_TEMP/wow-target-admission.json" 2> "$RUNNER_TEMP/wow-admission.err"; then
+              reason=$(admission_hold_reason "$RUNNER_TEMP/wow-admission.err")
+              deny_admission "${reason:-TARGET_ADMISSION_UNCLASSIFIED_HOLD}"
+            fi
             jq -e '.status == "TARGET_ADMISSION_PASS" and .can_execute == false' \
-              "$RUNNER_TEMP/wow-target-admission.json" >/dev/null
+              "$RUNNER_TEMP/wow-target-admission.json" >/dev/null || deny_admission TARGET_ADMISSION_RECEIPT_INVALID_HOLD
             # Source CI/PR provenance, main ancestry, file modes and SAME-PATH
             # main drift are checked read-only before acquiring the writer.
-            python artifacts/wow-engine/v17/engineering_authorized_adoption.py preflight \
+            if ! python artifacts/wow-engine/v17/engineering_authorized_adoption.py preflight \
               --repo "$GITHUB_REPOSITORY" \
               --source-pr "$TARGET_SOURCE_PR" --source-sha "$TARGET_SOURCE_SHA" \
-              > "$RUNNER_TEMP/wow-target-preflight.json"
+              > "$RUNNER_TEMP/wow-target-preflight.json" 2> "$RUNNER_TEMP/wow-admission.err"; then
+              reason=$(admission_hold_reason "$RUNNER_TEMP/wow-admission.err")
+              deny_admission "${reason:-SOURCE_PREFLIGHT_UNCLASSIFIED_HOLD}"
+            fi
             jq -e --arg sha "$TARGET_SOURCE_SHA" \
               '.status == "ADOPTABLE" and .can_execute == false and .source_sha == $sha' \
-              "$RUNNER_TEMP/wow-target-preflight.json" >/dev/null
+              "$RUNNER_TEMP/wow-target-preflight.json" >/dev/null || deny_admission SOURCE_PREFLIGHT_RECEIPT_INVALID_HOLD
             jq -n --argjson pr "$TARGET_SOURCE_PR" --arg sha "$TARGET_SOURCE_SHA" \
               '{status:"SOURCE_READY",pr_number:$pr,source_sha:$sha,can_execute:false}' \
               > "$RUNNER_TEMP/wow-source-adoption.json"
           else
-            # A typed adoption hold is the operation's own FAIL/HOLD. Record it
-            # durably here; this main-scoped observer must not redden the
-            # protected-main tip. Render's checksPass trigger, which such a run would
-            # once have blocked, was retired 2026-11-25.
+            # Discovery remains read-only. A valid NO_ELIGIBLE_SOURCE is not a
+            # failed adoption; an unreadable result is a separate typed HOLD.
             if ! python artifacts/wow-engine/v17/engineering_authorized_adoption.py discover \
               --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/wow-source-adoption.json" \
               2> "$RUNNER_TEMP/wow-source-adoption.err"; then
-              reason=$(grep -oE '\b(SOURCE|ADOPTION|TARGET|EVIDENCE)[A-Z0-9_]*\b' "$RUNNER_TEMP/wow-source-adoption.err" | head -n 1)
-              reason=${reason:-SOURCE_ADOPTION_DISCOVERY_UNCLASSIFIED}
-              echo "::error::SOURCE_ADOPTION_DISCOVERY_HOLD: ${reason} (typed hold; non-blocking main observer)."
-              echo "SOURCE_ADOPTION_DISCOVERY_HOLD reason=${reason} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+              reason=$(admission_hold_reason "$RUNNER_TEMP/wow-source-adoption.err")
+              deny_admission "${reason:-SOURCE_ADOPTION_DISCOVERY_UNCLASSIFIED}"
             fi
           fi
-          jq -e '.can_execute == false and (.status == "SOURCE_READY" or .status == "NO_ELIGIBLE_SOURCE")' \
-            "$RUNNER_TEMP/wow-source-adoption.json" >/dev/null
+          jq -e '.can_execute == false and
+            (.status == "NO_ELIGIBLE_SOURCE" or (.status == "SOURCE_READY" and
+              (.pr_number | type == "number" and . > 0 and . == floor) and
+              (.source_sha | type == "string" and test("^[0-9a-f]{40}$"))))' \
+            "$RUNNER_TEMP/wow-source-adoption.json" >/dev/null || deny_admission SOURCE_ADMISSION_RECEIPT_INVALID_HOLD
           jq -c '{status, pr_number, source_sha, can_execute}' \
             "$RUNNER_TEMP/wow-source-adoption.json" >> "$GITHUB_STEP_SUMMARY"
           echo "status=$(jq -r .status "$RUNNER_TEMP/wow-source-adoption.json")" >> "$GITHUB_OUTPUT"
@@ -756,6 +775,9 @@ jobs:
     environment: wow-engineering
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      integrated: ${{ steps.integrate.outputs.integrated }}
+      reason: ${{ steps.integrate.outputs.reason || steps.verify_identity.outputs.reason }}
     steps:
       - name: Checkout protected main, never PR code as authority
         continue-on-error: true
@@ -780,6 +802,7 @@ jobs:
           app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
 
       - name: Verify independent App identity available
+        id: verify_identity
         continue-on-error: true
         shell: bash
         env:
@@ -787,11 +810,13 @@ jobs:
         run: |
           set -euo pipefail
           [ "$KEY_PRESENT" = "true" ] || {
+            echo "reason=ENGINEERING_APP_IDENTITY_UNAVAILABLE" >> "$GITHUB_OUTPUT"
             echo "::error::ENGINEERING_APP_IDENTITY_UNAVAILABLE"
             exit 1
           }
 
       - name: Re-propose immutable source through authenticated Engineering App
+        id: integrate
         continue-on-error: true
         if: steps.engineering_app.outputs.key-present == 'true'
         shell: bash
@@ -808,28 +833,132 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
         run: |
           set -euo pipefail
+          deny_admission() {
+            # Only a bounded uppercase machine code may enter outputs or summaries.
+            reason=$1
+            [[ "$reason" =~ ^[A-Z][A-Z0-9_]{0,159}$ ]] || reason=ADOPTION_REASON_UNCLASSIFIED
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "::error::ADMISSION_DENIED:$reason"
+            echo "ADMISSION_DENIED:$reason can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          admission_hold_reason() {
+            # Strict exception-line format from the protected-main Python helper.
+            # Never publish raw stderr (which can contain API response text).
+            sed -nE 's/^([A-Za-z0-9_.]+\.)?AdoptionHold: ([A-Z][A-Z0-9_]{0,159})$/\2/p' "$1" | tail -n 1
+          }
           # Recheck bounded WIP and existing replay INSIDE the original
           # single-writer lock; read-only admission may now be stale.
-          PYTHONPATH=artifacts/wow-engine python \
+          if ! PYTHONPATH=artifacts/wow-engine python \
             artifacts/wow-engine/v17/engineering_targeted_adoption_guard.py \
             --repo "$GITHUB_REPOSITORY" \
             --source-pr "$SOURCE_PR" --source-sha "$SOURCE_SHA" \
-            > "$RUNNER_TEMP/wow-target-writer-recheck.json"
+            > "$RUNNER_TEMP/wow-target-writer-recheck.json" 2> "$RUNNER_TEMP/wow-admission.err"; then
+            reason=$(admission_hold_reason "$RUNNER_TEMP/wow-admission.err")
+            deny_admission "${reason:-TARGET_WRITER_RECHECK_UNCLASSIFIED_HOLD}"
+          fi
           jq -e '.status == "TARGET_ADMISSION_PASS" and .can_execute == false' \
-            "$RUNNER_TEMP/wow-target-writer-recheck.json" >/dev/null
-          python artifacts/wow-engine/v17/engineering_authorized_adoption.py integrate \
+            "$RUNNER_TEMP/wow-target-writer-recheck.json" >/dev/null || deny_admission SOURCE_WRITER_RECHECK_RECEIPT_INVALID_HOLD
+          if ! python artifacts/wow-engine/v17/engineering_authorized_adoption.py integrate \
             --repo "$GITHUB_REPOSITORY" \
             --source-pr "$SOURCE_PR" --source-sha "$SOURCE_SHA" \
-            | tee "$RUNNER_TEMP/wow-app-adoption-result.json"
-          jq -e '.status == "PR_CREATED_PENDING_INDEPENDENT_REVIEW" and
+            > "$RUNNER_TEMP/wow-app-adoption-result.json" 2> "$RUNNER_TEMP/wow-admission.err"; then
+            reason=$(admission_hold_reason "$RUNNER_TEMP/wow-admission.err")
+            deny_admission "${reason:-ADOPTION_INTEGRATION_UNCLASSIFIED_HOLD}"
+          fi
+          jq -e --arg source_sha "$SOURCE_SHA" '.status == "PR_CREATED_PENDING_INDEPENDENT_REVIEW" and
+            .source_sha == $source_sha and
             .bootstrap_status == "OWNER_EXACT_HEAD_APPROVAL_REQUIRED" and
             .source_review_status == "REQUIRED_PENDING" and
             .source_review_workflow == "wow-v17-independent-qa-check" and
             .source_review_head_sha == .sha and
             .independent_source_review_complete == false and
             .required_owner_approval_head == .sha and .can_execute == false' \
-            "$RUNNER_TEMP/wow-app-adoption-result.json" >/dev/null
+            "$RUNNER_TEMP/wow-app-adoption-result.json" >/dev/null || deny_admission ADOPTION_INTEGRATION_RECEIPT_INVALID_HOLD
           jq -c '{status, bootstrap_status, source_review_status, source_review_head_sha,
             independent_source_review_complete, required_owner_approval_head, pr, sha,
             source_sha, can_execute}' \
             "$RUNNER_TEMP/wow-app-adoption-result.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "integrated=true" >> "$GITHUB_OUTPUT"
+
+  adoption-outcome:
+    # An actual request or incomplete preflight must not masquerade as success.
+    # No source found during a successful untargeted scan remains a valid no-op.
+    # Render's former checksPass deployment trigger was retired 2026-11-25;
+    # this outcome job is not a required deploy/protected merge check.
+    needs: [adoption-readonly-preflight, adopt-reviewed-owner-source]
+    if: >-
+      always() && !cancelled() &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.source_pr != '' || inputs.source_sha != '')) ||
+       needs.adoption-readonly-preflight.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Enforce truthful adoption outcome
+        shell: bash
+        env:
+          TARGET_SOURCE_PR: ${{ inputs.source_pr || '' }}
+          TARGET_SOURCE_SHA: ${{ inputs.source_sha || '' }}
+          PREFLIGHT_RESULT: ${{ needs.adoption-readonly-preflight.result }}
+          SOURCE_STATUS: ${{ needs.adoption-readonly-preflight.outputs.status }}
+          SOURCE_REASON: ${{ needs.adoption-readonly-preflight.outputs.reason }}
+          SOURCE_PR: ${{ needs.adoption-readonly-preflight.outputs.pr_number }}
+          SOURCE_SHA: ${{ needs.adoption-readonly-preflight.outputs.source_sha }}
+          WRITER_RESULT: ${{ needs.adopt-reviewed-owner-source.result }}
+          WRITER_INTEGRATED: ${{ needs.adopt-reviewed-owner-source.outputs.integrated }}
+          WRITER_REASON: ${{ needs.adopt-reviewed-owner-source.outputs.reason }}
+        run: |
+          set -euo pipefail
+          status=ADMISSION_DENIED
+          reason=SOURCE_PREFLIGHT_INCOMPLETE_HOLD
+          if [ "$PREFLIGHT_RESULT" = success ]; then
+            case "$SOURCE_STATUS" in
+              NO_ELIGIBLE_SOURCE)
+                if [ -z "$TARGET_SOURCE_PR" ] && [ -z "$TARGET_SOURCE_SHA" ] &&
+                   [ "$WRITER_RESULT" = skipped ]; then
+                  status=NO_ELIGIBLE_SOURCE
+                  reason=NONE
+                else
+                  reason=TARGET_SOURCE_NOT_READY_HOLD
+                fi
+                ;;
+              SOURCE_READY)
+                if ! [[ "$SOURCE_PR" =~ ^[1-9][0-9]*$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                  reason=SOURCE_ADMISSION_IDENTITY_INVALID_HOLD
+                elif { [ -n "$TARGET_SOURCE_PR" ] || [ -n "$TARGET_SOURCE_SHA" ]; } &&
+                     { [ "$SOURCE_PR" != "$TARGET_SOURCE_PR" ] || [ "$SOURCE_SHA" != "$TARGET_SOURCE_SHA" ]; }; then
+                  reason=SOURCE_ADMISSION_IDENTITY_MISMATCH_HOLD
+                elif [ "$WRITER_RESULT" = success ] && [ "$WRITER_INTEGRATED" = true ]; then
+                  status=PR_CREATED_PENDING_INDEPENDENT_REVIEW
+                  reason=NONE
+                else
+                  reason=${WRITER_REASON:-ADOPTION_WRITER_SKIPPED_OR_INCOMPLETE_HOLD}
+                fi
+                ;;
+              *) reason=${SOURCE_REASON:-SOURCE_PREFLIGHT_INCOMPLETE_HOLD} ;;
+            esac
+          else
+            reason=${SOURCE_REASON:-SOURCE_PREFLIGHT_INCOMPLETE_HOLD}
+          fi
+          [[ "$reason" =~ ^[A-Z][A-Z0-9_]{0,159}$ ]] || reason=ADOPTION_REASON_UNCLASSIFIED
+          source_pr=${SOURCE_PR:-$TARGET_SOURCE_PR}
+          source_sha=${SOURCE_SHA:-$TARGET_SOURCE_SHA}
+          [[ "$source_pr" =~ ^[1-9][0-9]*$ ]] || source_pr=UNVERIFIED
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || source_sha=UNVERIFIED
+          jq -n --arg status "$status" --arg reason "$reason" --arg pr "$source_pr" --arg sha "$source_sha" \
+            --arg run_id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{status:$status,reason:$reason,source_pr:$pr,source_sha:$sha,run_id:$run_id,run_attempt:$attempt,can_execute:false}' \
+            > "$RUNNER_TEMP/wow-adoption-outcome.json"
+          jq -c . "$RUNNER_TEMP/wow-adoption-outcome.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$status" = ADMISSION_DENIED ]; then
+            echo "::error::ADMISSION_DENIED:$reason"
+            exit 1
+          fi
+      - name: Preserve typed adoption outcome receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-adoption-outcome-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wow-adoption-outcome.json
+          if-no-files-found: error
