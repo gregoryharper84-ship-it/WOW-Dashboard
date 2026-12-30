@@ -18,6 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from v17.prop_evidence_chronology import lock_order_blocker
 from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
 
 SPORT = "MLB"
@@ -259,12 +260,9 @@ def _forward_predictions(db: Any) -> list[dict[str, Any]]:
     eligible: list[dict[str, Any]] = []
     for raw in rows:
         row = dict(raw)
-        start = _aware(row.get("event_start_time"))
-        model_ts = _aware(row.get("model_timestamp"))
-        locked = _aware(row.get("locked_at"))
-        if not row.get("source_snapshot_id") or start is None or model_ts is None or locked is None:
+        if not row.get("source_snapshot_id") or lock_order_blocker(row) is not None:
             continue
-        if model_ts < start and locked < start and str(row.get("direction") or "").upper() in DIRECTIONS:
+        if str(row.get("direction") or "").upper() in DIRECTIONS:
             eligible.append(row)
     return eligible
 

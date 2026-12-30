@@ -19,6 +19,7 @@ depends on clocks and counts only, never on probabilities or outcomes.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -44,6 +45,7 @@ from calibration import (
 from v17.prop_capability_manifest import DECLARED_PROP_LANES, normalize_prop_sport
 from v17.prop_certification_runtime import PROVIDER
 from v17.prediction_keyset_pagination import paginate_by_prediction_id
+from v17.prop_evidence_chronology import CHRONOLOGY_UNPROVEN, quarantine_reasons
 
 CAN_EXECUTE = False
 PAGE_SIZE = 1000
@@ -52,8 +54,9 @@ MIN_HOLDOUT_ROWS = 30
 MIN_TIME_FOLDS = 6
 DEFAULT_HOLDOUT_FRACTION = 0.20
 # V1 was fitted without a label-availability gate, V2 blocked on any late label,
-# and V3 purges late labels from training under SPLIT_POLICY.
-CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V3"
+# V3 purges late labels from training under SPLIT_POLICY, and V4 also leaves out
+# forecasts that were scored after their lock.
+CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V4"
 SPLIT_POLICY = "AS_OF_PURGED_SPLIT_V1"
 
 
@@ -628,7 +631,18 @@ def run_prop_calibrator_candidate_audit(req: PropCalibratorCandidateRequest, *, 
         predictions = _prediction_rows(db, artifact)
         total_prediction_rows += len(predictions)
         outcomes = _outcome_map(db, [str(row.get("prediction_id")) for row in predictions if row.get("prediction_id")])
-        observations, audit = build_independent_raw_observations(predictions, outcomes)
+        settled = [row for row in predictions if str(row.get("prediction_id")) in outcomes]
+        quarantined = quarantine_reasons(db, settled)
+        # A row with an unproven clock stays in so the packet blocks on it
+        # instead of silently using an older refresh.
+        observations, audit = build_independent_raw_observations(
+            [
+                row for row in settled
+                if quarantined.get(str(row.get("prediction_id"))) in (None, CHRONOLOGY_UNPROVEN)
+            ],
+            outcomes,
+        )
+        audit["chronology_quarantined"] = dict(Counter(quarantined.values()))
         total_independent += audit["independent_settled_thesis_n"]
         total_twins_or_refresh += audit["duplicate_or_twin_row_n"]
         packet = build_calibrator_candidate_packet(

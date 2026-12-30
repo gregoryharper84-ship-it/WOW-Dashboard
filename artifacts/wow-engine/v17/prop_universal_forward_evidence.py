@@ -30,6 +30,7 @@ from v17.fantasy_score_forward_cohort_runtime import (
     run_fantasy_score_forward_cohort,
 )
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
+from v17.prop_evidence_chronology import lock_order_blocker
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
 from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION
@@ -510,14 +511,18 @@ def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
 
 
 def _route_predictions(db: Any, sport: str, stat_type: str) -> list[dict[str, Any]]:
-    return _paginate(
+    rows = _paginate(
         f"wow_predictions.select_universal_evidence_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_predictions")
-        .select("prediction_id,event_id,player,stat_type,line,direction,source_snapshot_id")
+        .select(
+            "prediction_id,event_id,player,stat_type,line,direction,source_snapshot_id,"
+            "event_start_time,model_timestamp,locked_at"
+        )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER),
     )
+    return [row for row in rows if lock_order_blocker(row) is None]
 
 
 def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:
