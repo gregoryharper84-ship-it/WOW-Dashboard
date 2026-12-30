@@ -26,6 +26,7 @@ from v17 import engineering_receipts as ledger
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 WORKFLOW_PATH = ".github/workflows/wow-v17-claude-engineering-worker.yml"
 JOB_NAME = "WOW V17 Claude fallback engineering team"
+DELIVERY_JOB_NAME = "Deliver fenced writer result and release lease"
 RECEIPT_STEP = "Append incident delivery receipt"
 RECEIPT_AUTHOR = "github-actions[bot]"
 MAX_PAGES = 10
@@ -73,9 +74,18 @@ def find_receipt(read: Read, run_id: int) -> tuple[str, int] | None:
 
     payload = read(f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
-    _must(isinstance(jobs, list) and len(jobs) == 1 and jobs[0].get("name") == JOB_NAME,
-          "DELIVERY_JOB_EVIDENCE_INVALID")
-    outcomes = [s.get("conclusion") for s in jobs[0].get("steps") or []
+    # The worker now admits, implements, renews and delivers in separate jobs.
+    # The append-only receipt is written only by the delivery job.
+    _must(isinstance(jobs, list) and jobs, "DELIVERY_JOB_EVIDENCE_INVALID")
+    named = [job for job in jobs if isinstance(job, dict) and job.get("name") == JOB_NAME]
+    delivery = [job for job in jobs if isinstance(job, dict) and job.get("name") == DELIVERY_JOB_NAME]
+    if len(jobs) == 1:
+        _must(len(named) == 1, "DELIVERY_JOB_EVIDENCE_INVALID")
+        receipt_job = named[0]
+    else:
+        _must(len(named) == 1 and len(delivery) == 1, "DELIVERY_JOB_EVIDENCE_INVALID")
+        receipt_job = delivery[0]
+    outcomes = [s.get("conclusion") for s in receipt_job.get("steps") or []
                 if s.get("name") == RECEIPT_STEP]
     if outcomes == ["skipped"]:
         return None

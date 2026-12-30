@@ -28,14 +28,14 @@ TOKEN = "test-token"
 REPO = "o/r"
 
 
-def _step_script(workflow: Path) -> str:
+def _step_script(workflow: Path, name: str = STEP_NAME) -> str:
     doc = yaml.safe_load(workflow.read_text())
     for job in doc["jobs"].values():
         for step in job.get("steps", []):
-            if step.get("name") == STEP_NAME:
+            if step.get("name") == name:
                 assert "${{" not in step["run"]
                 return step["run"]
-    raise AssertionError(f"{STEP_NAME} missing from {workflow.name}")
+    raise AssertionError(f"{name} missing from {workflow.name}")
 
 
 def _git(cwd: Path, *args: str, env: dict | None = None) -> str:
@@ -69,6 +69,10 @@ def sandbox(tmp_path: Path):
     policy = work / "artifacts/wow-engine/v17/agent_identity_policy.py"
     policy.parent.mkdir(parents=True, exist_ok=True)
     policy.write_text("def governance_trust_roots(root):\n    return [\'artifacts/wow-engine/v17/agent_identity_policy.py\']\n")
+    for name in ("engineering_writer_admission.py", "engineering_fenced_writer.py",
+                 "engineering_fenced_mutation_cli.py", "engineering_incident_identity.py",
+                 "engineering_trusted_manifest.py"):
+        (policy.parent / name).write_text("# trusted fixture\n")
     _git(work, "add", "-A", env=env)
     _git(work, "commit", "-q", "-m", "init", env=env)
     _git(work, "remote", "add", "origin", str(bare), env=env)
@@ -117,12 +121,15 @@ def _run(provider: str, work: Path, env: dict, changed: bool, *,
         "  echo REPAIR_EVIDENCE_VERIFIED:test\n"
         "  exit 0\n"
         "fi\n"
+        "if [[ \"${1:-}\" == *engineering_fenced_mutation_cli.py ]]; then\n"
+        f"  exec '{sys.executable}' \"$RUNNER_TEMP/fake_mutation_cli.py\" \"${{@:2}}\"\n"
+        "fi\n"
         f"exec '{sys.executable}' \"$@\"\n"
     )
     python.chmod(0o755)
     admission = runner_temp / "wow-writer-admission"
     admission.mkdir(parents=True, exist_ok=True)
-    (admission / "engineering_fenced_mutation_cli.py").write_text(
+    (runner_temp / "fake_mutation_cli.py").write_text(
         "CALLS = " + repr(str(calls_path)) + "\n" + FAKE_CLI)
     (runner_temp / "wow-writer-lease.json").write_text(json.dumps([{
         "incident_id": 823, "epoch": 1, "lease_group": "GLOBAL",
@@ -165,6 +172,13 @@ def _run(provider: str, work: Path, env: dict, changed: bool, *,
         cwd=work, env=step_env, capture_output=True, text=True,
     )
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+    if proc.returncode == 0 and outputs.get("changed") == "true":
+        delivery = subprocess.run(
+            ["bash", "-c", _step_script(workflow, "Push the exact implementation commit through the fenced gateway")],
+            cwd=work, env=step_env, capture_output=True, text=True,
+        )
+        if delivery.returncode != 0:
+            proc = delivery
     return proc, outputs, f"wow-engineering/fenced-823-1-{prefix}-99-1"
 
 
@@ -205,6 +219,7 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
         "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
     }
     assert call["cwd"] == str(work)
+    assert (work.parent / "runner_temp" / "wow-delivery" / "change.bundle").is_file()
     assert _verify_calls(work) == []
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
@@ -239,9 +254,9 @@ def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
     assert call["args"]["repair_sha"] == repair_sha
     assert call["args"]["expected_incident"] == 823
     assert call["args"]["receipt"] == str(work.parent / "runner_temp" / "wow-writer-lease.json")
-    assert call["cwd"] == str(target)
+    assert call["cwd"] == str(work)
     verify_calls = _verify_calls(work)
-    assert len(verify_calls) == 1
+    assert len(verify_calls) >= 1
     assert "verify-evidence" in verify_calls[0]
     assert "--pr 2158" in verify_calls[0]
     assert f"--head-sha {repair_sha}" in verify_calls[0]

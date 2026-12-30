@@ -653,7 +653,7 @@ def test_ambient_token_read_only_and_guard_precedes_token_use():
     for name in ("contents", "pull-requests", "issues"):
         assert name + ": read" in permissions
         assert name + ": write" not in permissions
-    assert text.count('GH_TOKEN: ${{ steps.eng_token.outputs.token }}') >= 3
+    assert text.count('GH_TOKEN: ${{ steps.eng_token.outputs.token }}') >= 2
     assert text.count('APP_TOKEN: ${{ steps.eng_token.outputs.token }}') >= 2
     assert "GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}" not in text
     assert text.index("REPAIR_STAGED_DIFF_GUARD_PASS") < text.index("--operation REPAIR_REF")
@@ -663,7 +663,7 @@ def _trusted_staged_guard():
     """Extract the real production guard from workflow; do not duplicate logic."""
     import textwrap
     text = WORKFLOW.read_text()
-    marker = """WOW_PATCH_TARGET="$target" python - <<'PY'\n"""
+    marker = """(cd "$RUNNER_TEMP/wow-writer-admission" && WOW_PATCH_TARGET="$target" python - <<'PY'\n"""
     assert text.count(marker) == 1
     return textwrap.dedent(text.split(marker, 1)[1].split("\n          PY", 1)[0])
 

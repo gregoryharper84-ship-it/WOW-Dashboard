@@ -60,7 +60,7 @@ def test_claude_resume_requires_exact_head_failed_check_evidence():
 
 def test_claude_cannot_create_second_pr_for_targeted_repair():
     s=CLAUDE.read_text()
-    assert "if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'" in s
+    assert "if: needs.multi-agent-engineering.outputs.changed == 'true' && needs.multi-agent-engineering.outputs.repair_bound != 'true'" in s
     assert '--operation CREATE_PR' in s
     assert '--non-draft' in s
     assert 'gh pr create' not in s

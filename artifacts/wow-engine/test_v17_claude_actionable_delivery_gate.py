@@ -39,7 +39,7 @@ def _delivery_shell():
 
 def test_gate_only_runs_for_repair_and_never_for_legitimate_no_pr_actions():
     gate = _step(STEP)
-    assert "if: always() && steps.lead.outputs.action == 'REPAIR'" in gate
+    assert "if: always() && needs.multi-agent-engineering.outputs.lead_action == 'REPAIR'" in gate
     script = gate.split("run: |", 1)[1]
     assert "NO_ACTION" not in script
     assert "VERIFY_RELEASE" not in script
@@ -369,7 +369,7 @@ def test_receipt_cannot_be_built_by_agent_authored_code():
     script = _step(RECEIPT).split("run: |", 1)[1]
     for forbidden in ("${{", "python", "artifacts/", "./", "source "):
         assert forbidden not in script, forbidden
-    assert "if: always() && steps.lead.outputs.action == 'REPAIR'" in _step(RECEIPT)
+    assert "if: always() && needs.multi-agent-engineering.outputs.lead_action == 'REPAIR'" in _step(RECEIPT)
 
 
 # --- dispatcher classification ---------------------------------------------

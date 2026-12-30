@@ -278,76 +278,70 @@ def test_release_without_receipt_is_a_noop(tmp_path):
 def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
     path = ROOT / ".github/workflows" / workflow
     text = path.read_text()
-    steps = yaml.safe_load(text)["jobs"]["multi-agent-engineering"]["steps"]
-    by_name = {step.get("name"): step for step in steps}
-    names = [step.get("name") for step in steps]
-    claim = by_name["Claim canonical writer admission lease"]
+    jobs = yaml.safe_load(text)["jobs"]
+    admit = jobs["admit-writer"]
+    impl = jobs["multi-agent-engineering"]
+    renew = jobs["renew-writer-lease"]
+    deliver = jobs["deliver-writer"]
+    assert impl["needs"] == "admit-writer"
+    assert renew["needs"] == "admit-writer"
+    assert deliver["needs"] == ["admit-writer", "multi-agent-engineering", "renew-writer-lease"]
+    admit_steps = {step.get("name"): step for step in admit["steps"]}
+    impl_steps = impl["steps"]
+    deliver_steps = {step.get("name"): step for step in deliver["steps"]}
+    claim = admit_steps["Claim canonical writer admission lease"]
     assert claim["if"] == "steps.dispatch.outputs.restoration != ''"
-    assert "install -d -m 0700 \"$RUNNER_TEMP/wow-writer-admission\"" in claim["run"]
-    assert "agent_identity_policy.py" in claim["run"]
+    assert "engineering_trusted_manifest.py write" in claim["run"]
     assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in claim["run"]
     assert '--incidents "$RESTORATION"' in claim["run"]
     assert "--owner" not in claim["run"]
-    assert (names.index("Claim canonical writer admission lease")
-            < names.index("Implementation agent"))
-    if "Checkout exact existing repair head under fence" in names:
-        assert (names.index("Claim canonical writer admission lease")
-                < names.index("Checkout exact existing repair head under fence"))
-    # Admission code runs only from the installed trusted copy, never workspace code.
-    assert "python artifacts/wow-engine/v17/engineering_writer_admission.py" not in text
-    for action in ("claim", "release"):
-        assert text.count(f'engineering_writer_admission.py" {action}') == 1
-    assert "engineering_fenced_mutation_cli.py" in claim["run"]
-    assert "engineering_incident_identity.py" in claim["run"]
-    expected_fenced = ["Normalize Implementation result", "Open governed engineering PR"]
-    fenced_steps = [step for step in steps
-                    if "engineering_fenced_mutation_cli.py" in step.get("run", "")
-                    and step.get("name") in expected_fenced]
-    assert [step["name"] for step in fenced_steps] == expected_fenced
-    for step in fenced_steps:
+    # Candidate code runs only in the implementation job, which holds no writer credential.
+    impl_blob = json.dumps(impl)
+    assert "SUPABASE" not in impl_blob
+    assert "APP_PRIVATE" not in impl_blob
+    assert "engineering_fenced_mutation_cli.py" not in impl_blob
+    assert "engineering_writer_admission.py" not in impl_blob
+    assert impl["permissions"]["issues"] == "read"
+    assert impl["permissions"]["contents"] == "read"
+    for job in (admit, renew, deliver):
+        assert "engineering_trusted_manifest.py verify" in json.dumps(job) or job is admit
+    assert "engineering_trusted_manifest.py verify" in json.dumps(renew)
+    assert "engineering_trusted_manifest.py verify" in json.dumps(deliver)
+    assert "needs.multi-agent-engineering" in renew["steps"][-1]["run"] or "implementation job" in renew["steps"][-1]["run"]
+    push = deliver_steps["Push the exact implementation commit through the fenced gateway"]
+    pr = deliver_steps["Open governed engineering PR"]
+    for step in (push, pr):
+        assert "engineering_fenced_mutation_cli.py" in step["run"]
         assert '--receipt "$RUNNER_TEMP/wow-writer-lease.json"' in step["run"]
-        assert "--expected-incident " in step["run"]
+        assert "--expected-incident " in step["run"] or step is pr
         assert step["env"]["WOW_CAN_EXECUTE"] == "false"
         assert step["env"]["WOW_DRY_RUN_ONLY"] == "true"
         assert step["env"]["WOW_ENGINEERING_LEASE_GROUP"]
         assert step["env"]["APP_TOKEN"] == "${{ steps.eng_token.outputs.token }}"
         assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+        assert step["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+    assert "DELIVERY_PATH_GUARD_PASS" in push["run"]
     assert 'engineering_writer_admission.py" gate' not in text
-    release = by_name["Release canonical writer admission lease"]
+    release = deliver_steps["Release canonical writer admission lease"]
     assert release["if"] == "always()"
     assert 'if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then' in release["run"]
+    assert claim["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+    assert release["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
     # Agent-written code runs in these steps, so no process may outlive a trusted
     # step while holding the credential, and each one starts with a fresh lease.
     assert "nohup" not in text and "heartbeat.pid" not in text
-    for step in steps:
-        run = step.get("run", "")
-        if "SUPABASE_SERVICE" in json.dumps(step.get("env", {})):
-            assert not [line for line in run.splitlines()
-                        if line.rstrip().endswith(" &") or "disown" in line or "setsid" in line]
-    untrusted = [step for step in steps
-                 if str(step.get("uses", "")).endswith("-agent")
-                 or step.get("name") == "Deterministic QA regression"]
-    assert len(untrusted) == text.count('engineering_writer_admission.py" renew')
-    for step in untrusted:
-        renewal = steps[steps.index(step) - 1]
-        assert renewal["name"] == f"Renew canonical writer lease before {step['name']}"
-        assert renewal["if"] == claim["if"]
-        assert renewal["shell"] == "bash"
-        assert renewal["run"] == (
-            'python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" '
-            'renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"')
-        assert renewal["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
-    for name in ("Claim canonical writer admission lease",
-                 "Normalize Implementation result", "Open governed engineering PR",
-                 "Release canonical writer admission lease"):
-        assert by_name[name]["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+    for job in jobs.values():
+        for step in job["steps"]:
+            run = step.get("run", "")
+            if "SUPABASE_SERVICE" in json.dumps(step.get("env", {})):
+                assert not [line for line in run.splitlines()
+                            if line.rstrip().endswith(" &") or "disown" in line or "setsid" in line]
+            if str(step.get("uses", "")).startswith("./.github/actions/"):
+                assert "SUPABASE_SERVICE" not in json.dumps(step)
     if workflow == "wow-v17-chatgpt-engineering-worker.yml":
-        guard = by_name["Normalize Implementation result"]["run"]
+        guard = next(step["run"] for step in impl_steps if step.get("name") == "Normalize Implementation result")
         assert '(cd "$RUNNER_TEMP/wow-writer-admission"' in guard
         assert "sys.path.insert" not in guard
-    for step in steps:
-        if str(step.get("uses", "")).startswith("./.github/actions/"):
-            assert "SUPABASE_SERVICE" not in json.dumps(step)
 
 
 def test_adoption_workflow_passes_service_key_fallback_and_dry_run_env():

@@ -269,7 +269,7 @@ def test_lead_normalization_cannot_run_without_a_lead_result():
 
 def test_survival_heartbeat_is_safe_hold_with_released_lease():
     heartbeat = _steps(WORKFLOW.read_text())["Persist dual-stream heartbeat and receipt"]
-    assert "INFERENCE_MODE: ${{ steps.provider_admission.outputs.mode }}" in heartbeat
+    assert "INFERENCE_MODE: ${{ needs.multi-agent-engineering.outputs.inference_mode }}" in heartbeat
     assert 'release_on_survival' not in heartbeat
     assert "RELEASED_ON_SURVIVAL" in heartbeat
     assert "inference_mode: $inference_mode" in heartbeat
