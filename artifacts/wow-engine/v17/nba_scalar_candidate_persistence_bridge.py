@@ -16,7 +16,7 @@ from v17.nba_scalar_candidate_bridge import (
 )
 from v17 import prop_universal_forward_evidence as forward_runtime
 from v17.prop_universal_forward_evidence import (
-    _aware,
+    _lock_blocker,
     _nba_pra_forward_cutoff,
     _persist_prediction,
 )
@@ -164,22 +164,14 @@ def score_nba_scalar_candidate_research(
             blockers=list(blockers),
         )
 
-    if cutoff is not None:
-        lock_now = datetime.now(timezone.utc)
-        model_at = _aware(payload.get("model_timestamp"))
-        captured_at = _aware(snapshot.get("captured_at"))
-        if (
-            model_at is None
-            or captured_at is None
-            or not captured_at <= model_at <= lock_now < cutoff
-        ):
-            return _hold(
-                scored,
-                traversal_status="HELD_INVALID_FORWARD_PACKAGE",
-                forward_status="HELD_INVALID_FORWARD_PACKAGE",
-                blockers=["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
-            )
-        payload["locked_at"] = lock_now.isoformat()
+    lock_blocker = _lock_blocker(payload, snapshot, cutoff)
+    if lock_blocker is not None:
+        return _hold(
+            scored,
+            traversal_status="HELD_INVALID_FORWARD_PACKAGE",
+            forward_status="HELD_INVALID_FORWARD_PACKAGE",
+            blockers=[lock_blocker],
+        )
 
     # Research-only authority is mandatory for candidate forward rows.
     payload["probability_publishable"] = False

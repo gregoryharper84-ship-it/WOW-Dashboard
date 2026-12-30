@@ -184,9 +184,20 @@ def test_forward_prediction_reads_page_past_the_thousand_row_cap(read_forward_pr
 
 
 def test_existing_forward_key_read_pages_past_the_thousand_row_cap():
-    client = _Client({"wow_predictions": _prediction_rows(PAGE_SIZE + 137)})
+    rows = _prediction_rows(PAGE_SIZE + 137)
+    client = _Client({
+        "wow_predictions": rows,
+        "wow_prop_evidence_snapshots": [
+            {"source_snapshot_id": row["source_snapshot_id"], "captured_at": row["model_timestamp"]} for row in rows
+        ],
+    })
 
     assert len(_existing_forward_keys(client)) == PAGE_SIZE + 137
+
+    client.fail_tables["wow_prop_evidence_snapshots"] = _ApiError("Bad Request")
+    with pytest.raises(PropForwardCohortBoundaryError) as caught:
+        _existing_forward_keys(client)
+    assert caught.value.boundary == "wow_prop_evidence_snapshots.select_existing_captured_at"
 
 
 @pytest.mark.parametrize("read_forward_predictions", FORWARD_PREDICTION_READERS)
