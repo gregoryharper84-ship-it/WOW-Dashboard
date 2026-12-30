@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from v17.prop_evidence_chronology import lock_order_blocker
 from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
+from v17.prop_forward_lock import avoid_quarantined_id, stamp_lock
 
 SPORT = "MLB"
 STAT_TYPE = "PITCHER_STRIKEOUTS"
@@ -131,7 +132,7 @@ def _existing_forward_keys(db: Any) -> set[tuple[str, str]]:
     rows = _paginate(
         "wow_predictions.select_existing_forward_keys",
         lambda: db.table("wow_predictions")
-        .select("source_snapshot_id,direction")
+        .select("prediction_id,source_snapshot_id,direction,event_start_time,model_timestamp,locked_at")
         .eq("sport", SPORT)
         .eq("stat_type", STAT_TYPE)
         .eq("model_provider_identity", PROVIDER),
@@ -140,6 +141,7 @@ def _existing_forward_keys(db: Any) -> set[tuple[str, str]]:
         _snapshot_key(row.get("source_snapshot_id"), row.get("direction"))
         for row in rows
         if row.get("source_snapshot_id") and str(row.get("direction") or "").upper() in DIRECTIONS
+        and lock_order_blocker(row) is None
     }
 
 
@@ -215,7 +217,6 @@ def _prediction_payload(
         "probability_publishable": bool(scored.get("probability_publishable") is True),
         "money_lane_status": "PAYOUT_UNRESOLVED",
         "source_snapshot_id": snapshot["source_snapshot_id"],
-        "locked_at": now.isoformat(),
         "blockers": list(scored.get("blockers") or []),
         "model_provider_identity": provider,
     }
@@ -240,6 +241,10 @@ def _prediction_payload(
 
 
 def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
+    _db_call(
+        "wow_predictions.select_quarantined_forward_id",
+        lambda: avoid_quarantined_id(db, payload),
+    )
     _db_call(
         "wow_predictions.upsert_forward_prediction",
         lambda: db.table("wow_predictions").upsert(
@@ -460,6 +465,14 @@ def run_prop_forward_cohort(
                 outcomes.append({
                     "source_snapshot_id": key[0], "direction": direction,
                     "status": "HELD_FORWARD_PACKAGE_INVALID",
+                    "probability_publishable": False, "can_execute": False,
+                })
+                continue
+            lock_blocker = stamp_lock(payload, snapshot)
+            if lock_blocker is not None:
+                outcomes.append({
+                    "source_snapshot_id": key[0], "direction": direction,
+                    "status": "HELD_FORWARD_PACKAGE_INVALID", "blockers": [lock_blocker],
                     "probability_publishable": False, "can_execute": False,
                 })
                 continue

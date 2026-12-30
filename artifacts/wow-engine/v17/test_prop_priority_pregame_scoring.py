@@ -1,5 +1,7 @@
 """Hourly priority audit scores persisted pregame snapshots (DB-first, bounded, inert)."""
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
+
+import pytest
 
 from v17.prop_priority_lifecycle_runtime import (
     PriorityPropDurableAuditRequest,
@@ -12,6 +14,13 @@ from v17.prop_universal_forward_evidence import COLLECTOR_GENERIC, _collector_fo
 from v17.test_prop_universal_forward_evidence import NOW, _Db, _Market, _snapshot
 
 NFL_ROUTE = "NFL:RECEIVING_YARDS"
+
+
+@pytest.fixture(autouse=True)
+def _save_clock(monkeypatch):
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: NOW)
+
+
 NBA_SCALAR_ROUTES = (
     "NBA:POINTS",
     "NBA:REBOUNDS",
@@ -109,11 +118,10 @@ def test_unfresh_nba_snapshot_remains_a_typed_hold():
 
 def test_nba_durable_audit_scores_routes_and_keeps_candidate_only_flags():
     from v17.prop_capability_manifest import CANDIDATE_ONLY, DECLARED_PROP_LANES
-    audit_now = datetime.now(timezone.utc)
     db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e003",
-                           stat_type="POINTS", now=audit_now))
+                           stat_type="POINTS"))
     req = PriorityPropDurableAuditRequest(routes=list(NBA_SCALAR_ROUTES))
-    result = run_priority_durable_audit(req, db=db, market_api=_Market(), now=audit_now)
+    result = run_priority_durable_audit(req, db=db, market_api=_Market(), now=NOW)
     assert result["routes_requested"] == 7
     assert result["automatic_certification"] is False
     assert result["automatic_promotion"] is False

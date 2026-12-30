@@ -42,7 +42,7 @@ from v17.prop_certification_runtime import (
     PropCertificationAuditRequest,
     run_prop_certification_audit,
 )
-from v17.prop_evidence_chronology import quarantine_reasons
+from v17.prop_evidence_chronology import lock_order_blocker, quarantine_reasons
 from v17.prop_lifecycle_autopilot_runtime import (
     enrich_artifact_cohort_health,
     enrich_calibrator_candidate_health,
@@ -290,7 +290,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
         return frozenset()
     rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
-        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
+        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,"
+                "calibration_version,event_start_time,model_timestamp,locked_at")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
@@ -302,7 +303,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
     for row in rows:
         key = _thesis_key(row)
         identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
-        if key is not None and identity in identities:
+        # A row that broke the chronology rule is not evidence, so its thesis is still open.
+        if key is not None and identity in identities and lock_order_blocker(row) is None:
             directions[key].add(str(row.get("direction") or "").upper())
     return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
 

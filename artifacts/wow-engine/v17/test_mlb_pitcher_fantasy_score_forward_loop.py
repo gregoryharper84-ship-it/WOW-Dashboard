@@ -218,10 +218,13 @@ def test_candidate_scoring_persists_forward_prediction(monkeypatch):
                 "prediction_id": "pred-1",
                 "evidence_source_kind": "IMMUTABLE_PREGAME_SETTLED",
                 "calibration_status": "CANDIDATE_UNCALIBRATED",
+                "model_timestamp": "2026-09-16T12:30:00+00:00",
             },
             [],
         ),
     )
+    locked = datetime(2026, 9, 16, 12, 31, tzinfo=timezone.utc)
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: locked)
     persisted = []
     monkeypatch.setattr(persistence, "_persist_prediction", lambda _db, payload: persisted.append(payload))
 
@@ -236,6 +239,8 @@ def test_candidate_scoring_persists_forward_prediction(monkeypatch):
             "prediction_id": "pred-1",
             "evidence_source_kind": "IMMUTABLE_PREGAME_SETTLED",
             "calibration_status": "CANDIDATE_UNCALIBRATED",
+            "model_timestamp": "2026-09-16T12:30:00+00:00",
+            "locked_at": locked.isoformat(),
         }
     ]
     assert scored["backend_traversal"]["prediction_ledger_write"] == "PASS"
