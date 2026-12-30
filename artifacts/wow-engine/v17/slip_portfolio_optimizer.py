@@ -381,8 +381,24 @@ def optimize_portfolio(
     # merely because the caller omitted the optional research flag.
     # This is still a research-only HOLD, never model/cash authorization.
     def requires_research(card: dict[str, Any]) -> bool:
-        return (_is_prizepicks_card(card)
-                or "target_gross_payout_multiple" in card)
+        # Any explicit SGP or same-event multi-leg card must pass the same
+        # pregame quote/context audit. Otherwise non-PrizePicks SGPs can bypass
+        # the joint-dependence hold simply because the caller omitted the flag.
+        structure = _norm(
+            card.get("structure") or card.get("slip_type") or card.get("card_type")
+        ).replace("-", "_").replace(" ", "_")
+        legs = [leg for leg in list(card.get("legs") or []) if isinstance(leg, dict)]
+        event_ids = [_event(leg) for leg in legs if _event(leg)]
+        same_event_multi_leg = len(event_ids) >= 2 and len(set(event_ids)) == 1
+        explicit_sgp = structure in {
+            "sgp", "same_game", "same_game_parlay", "same_game_parlay_card",
+        }
+        return (
+            _is_prizepicks_card(card)
+            or "target_gross_payout_multiple" in card
+            or explicit_sgp
+            or same_event_multi_leg
+        )
 
     automatic_research_requested = any(requires_research(card) for card in cards)
     auto_selective_research = automatic_research_requested and not research_preflight_enabled
