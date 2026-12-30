@@ -14,6 +14,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 import v17.fantasy_score_forward_cohort_runtime as runtime
+from v17.prop_evidence_chronology import lock_order_blocker
 from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 
 
@@ -113,7 +114,7 @@ def _lane_readiness(db: Any, spec: Any) -> dict[str, Any]:
         f"wow_predictions.select_fantasy_independent_evidence_{spec.lane.lower()}",
         lambda: db.table("wow_predictions")
         .select(
-            "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,"
+            "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,locked_at,"
             "player,stat_type,line,direction,model_family,model_artifact_version,"
             "model_artifact_checksum,scoring_profile_id,scoring_profile_sha256,calibration_version"
         )
@@ -121,6 +122,7 @@ def _lane_readiness(db: Any, spec: Any) -> dict[str, Any]:
         .eq("market_family", spec.market_family)
         .eq("evidence_source_kind", runtime.EVIDENCE_SOURCE_KIND),
     )
+    predictions = [row for row in predictions if lock_order_blocker(row) is None]
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     settled = runtime._settled_ids(db, ids) if ids else set()
 

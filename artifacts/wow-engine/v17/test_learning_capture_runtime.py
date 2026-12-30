@@ -61,6 +61,7 @@ def psource(pid, *, publishable=True):
         locked_at="2026-11-21T18:30:00Z",
         source_snapshot_id="source", model_artifact_checksum="artifact",
         feature_snapshot_hash="freeze", probability_publishable=publishable,
+        evidence_source_kind="IMMUTABLE_PREGAME_SETTLED",
         failure_cause_tags=["MARGIN_VARIANCE"],
     )
 
@@ -109,6 +110,9 @@ def test_prop_capture_excludes_void_suffix_and_uncalibrated_research():
         ],
         "wow_predictions": [
             psource("good"), psource("void"), psource("held", publishable=False),
+        ],
+        "wow_prop_evidence_snapshots": [
+            {"source_snapshot_id": "source", "captured_at": "2026-11-21T17:30:00Z"},
         ],
     })
     result = capture_settled_prop_observations(db)

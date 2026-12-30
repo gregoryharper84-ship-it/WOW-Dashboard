@@ -37,6 +37,7 @@ def invoke(monkeypatch, readings, *, sport="NBA", stat="PRA", run_at=None,
     start = run_at or before(120)
     model = model_at or before(90)
     monkeypatch.setattr(runtime, "datetime", Clock)
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: next(ticks))
     monkeypatch.setattr(runtime, "_eligible_snapshots", lambda *a, **kw: [snapshot])
     monkeypatch.setattr(runtime, "_existing_thesis_directions", lambda *a: set())
     monkeypatch.setattr(runtime, "_route_readiness", lambda *a: {})
@@ -101,9 +102,10 @@ def test_impossible_model_clock_rejected(monkeypatch, capture, model):
 
 
 @pytest.mark.parametrize("sport,stat", [("NBA", "POINTS"), ("NFL", "PRA"), ("WNBA", "PRA")])
-def test_adjacent_routes_keep_existing_behavior(monkeypatch, sport, stat):
-    writes, calls, result = invoke(monkeypatch, [], sport=sport, stat=stat)
+def test_adjacent_routes_lock_at_save_without_the_pra_cutoff(monkeypatch, sport, stat):
+    writes, calls, result = invoke(monkeypatch, [before(80), before(-60)], sport=sport, stat=stat)
     assert len(writes) == len(calls) == 2
+    assert [p["locked_at"] for p in writes] == [before(80).isoformat(), before(-60).isoformat()]
     assert result["captured_forward_predictions"] == 2
 
 

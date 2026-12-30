@@ -11,12 +11,16 @@ is granted here. ``can_execute`` remains false.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
+import json
+import logging
 from typing import Any, Callable
 
 import httpx
 
 import v17.prop_exact_route_settlement as runtime
+from v17.prop_evidence_chronology import quarantine_reasons
 from v17.prop_forward_cohort_runtime import _forward_predictions as legacy_strikeout_forward_predictions
 from v17.prop_universal_forward_evidence import EVIDENCE_SOURCE_KIND, route_key, route_token
 from v17.prediction_keyset_pagination import paginate_by_prediction_id
@@ -24,23 +28,12 @@ from v17.prediction_keyset_pagination import paginate_by_prediction_id
 
 LEGACY_STRIKEOUT_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
 BASE_RUNNER = runtime.run_exact_route_settlement
-
-
-def _is_temporally_immutable_forward(row: dict[str, Any]) -> bool:
-    start = runtime._aware(row.get("event_start_time"))
-    model_ts = runtime._aware(row.get("model_timestamp"))
-    locked = runtime._aware(row.get("locked_at"))
-    return bool(
-        row.get("source_snapshot_id")
-        and start is not None
-        and model_ts is not None
-        and locked is not None
-        and model_ts < start
-        and locked < start
-    )
+QUARANTINE_LOG_PREFIX = "WOW_PROP_CHRONOLOGY_QUARANTINE"
+_log = logging.getLogger("wow.v17.prop_exact_route_settlement_scope_guard")
 
 
 CANDIDATE_READ_BOUNDARY = "wow_predictions.select_exact_route_forward_settlement_candidates"
+CAPTURE_READ_BOUNDARY = "wow_prop_evidence_snapshots.select_exact_route_capture_times"
 
 
 def _eligible_forward_predictions(
@@ -66,6 +59,27 @@ def _eligible_forward_predictions(
     except Exception as exc:
         raise runtime.SettlementPersistenceError(CANDIDATE_READ_BOUNDARY, exc) from exc
 
+    forward: list[dict[str, Any]] = []
+    for raw in rows:
+        row = dict(raw)
+        key = route_key(row.get("sport"), row.get("stat_type"))
+        if key not in requested_routes or key not in runtime.SUPPORTED_SETTLEMENT_ROUTES:
+            continue
+        if not row.get("source_snapshot_id"):
+            continue
+        if key != LEGACY_STRIKEOUT_ROUTE and str(row.get("evidence_source_kind") or "") != EVIDENCE_SOURCE_KIND:
+            continue
+        forward.append(row)
+    try:
+        quarantined = quarantine_reasons(db, forward)
+    except Exception as exc:
+        raise runtime.SettlementPersistenceError(CAPTURE_READ_BOUNDARY, exc) from exc
+    if quarantined:
+        _log.warning("%s %s", QUARANTINE_LOG_PREFIX, json.dumps(
+            {"by_reason": Counter(quarantined.values()), "rows": len(quarantined), "can_execute": False},
+            sort_keys=True,
+        ))
+
     legacy_ids: set[str] = set()
     if LEGACY_STRIKEOUT_ROUTE in requested_routes:
         legacy_ids = {
@@ -75,18 +89,11 @@ def _eligible_forward_predictions(
         }
 
     eligible: list[dict[str, Any]] = []
-    for raw in rows:
-        row = dict(raw)
-        key = route_key(row.get("sport"), row.get("stat_type"))
-        if key not in requested_routes or key not in runtime.SUPPORTED_SETTLEMENT_ROUTES:
-            continue
-        if not _is_temporally_immutable_forward(row):
-            continue
+    for row in forward:
         prediction_id = str(row.get("prediction_id") or "")
-        if key == LEGACY_STRIKEOUT_ROUTE:
-            if prediction_id not in legacy_ids:
-                continue
-        elif str(row.get("evidence_source_kind") or "") != EVIDENCE_SOURCE_KIND:
+        if prediction_id in quarantined:
+            continue
+        if route_key(row.get("sport"), row.get("stat_type")) == LEGACY_STRIKEOUT_ROUTE and prediction_id not in legacy_ids:
             continue
         eligible.append(row)
     eligible.sort(

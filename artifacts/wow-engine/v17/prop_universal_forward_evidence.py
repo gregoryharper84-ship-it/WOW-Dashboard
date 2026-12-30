@@ -30,8 +30,11 @@ from v17.fantasy_score_forward_cohort_runtime import (
     run_fantasy_score_forward_cohort,
 )
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
+from v17.prop_evidence_chronology import lock_order_blocker, pregame_evidence
+from v17.prop_forward_cohort_identity import is_forward_evidence
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
 from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
+from v17.prop_forward_lock import avoid_quarantined_id, rescored_id, stamp_lock
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION
 
 CAN_EXECUTE = False
@@ -250,14 +253,19 @@ def _existing_thesis_directions(db: Any, sport: str, stat_type: str) -> set[tupl
     rows = _paginate(
         f"wow_predictions.select_universal_existing_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_predictions")
-        .select("event_id,player,stat_type,line,direction,model_provider_identity")
+        .select("prediction_id,source_snapshot_id,event_id,player,stat_type,line,direction,"
+                "event_start_time,model_timestamp,locked_at")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER),
     )
+    evidence = _db_call(
+        "wow_prop_evidence_snapshots.select_existing_captured_at",
+        lambda: pregame_evidence(db, rows),
+    )
     return {
         (key, str(row.get("direction") or "").upper())
-        for row in rows
+        for row in evidence
         if (key := thesis_key(row)) is not None
         if str(row.get("direction") or "").upper() in DIRECTIONS
     }
@@ -415,7 +423,6 @@ def _prediction_payload(
         "evidence_source_kind": EVIDENCE_SOURCE_KIND,
         "probability_publishable": bool(scored.get("probability_publishable") is True),
         "money_lane_status": "PAYOUT_UNRESOLVED",
-        "locked_at": now.isoformat(),
         "blockers": list(scored.get("blockers") or []),
     }
     if scored.get("research_only") is True:
@@ -485,7 +492,8 @@ def _persisted_forward_receipt(
     )
     if not all(artifact):
         return None
-    if prediction_id != _artifact_pinned_prediction_id(sport, stat_type, thesis, direction, artifact):
+    pinned_id = _artifact_pinned_prediction_id(sport, stat_type, thesis, direction, artifact)
+    if prediction_id not in (pinned_id, rescored_id(pinned_id)):
         return None
     captured_at = _aware(snapshot.get("captured_at"))
     event_start = _aware(snapshot.get("event_start_time"))
@@ -500,7 +508,19 @@ def _persisted_forward_receipt(
     return evidence
 
 
+def _lock_blocker(payload: dict[str, Any], snapshot: dict[str, Any], cutoff: datetime | None) -> str | None:
+    """Lock the scored row now; a route cutoff replaces kickoff as the latest lock."""
+    reason = stamp_lock(payload, snapshot)
+    if cutoff is not None and (reason is not None or _aware(payload["locked_at"]) >= cutoff):
+        return "NBA_PRA_FORWARD_PREGAME_CUTOFF"
+    return reason
+
+
 def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
+    _db_call(
+        "wow_predictions.select_quarantined_forward_id",
+        lambda: avoid_quarantined_id(db, payload),
+    )
     _db_call(
         "wow_predictions.upsert_universal_forward_prediction",
         lambda: db.table("wow_predictions").upsert(
@@ -510,14 +530,18 @@ def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
 
 
 def _route_predictions(db: Any, sport: str, stat_type: str) -> list[dict[str, Any]]:
-    return _paginate(
+    rows = _paginate(
         f"wow_predictions.select_universal_evidence_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_predictions")
-        .select("prediction_id,event_id,player,stat_type,line,direction,source_snapshot_id")
+        .select(
+            "prediction_id,event_id,player,stat_type,line,direction,source_snapshot_id,"
+            "event_start_time,model_timestamp,locked_at,sport,evidence_source_kind"
+        )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER),
     )
+    return [row for row in rows if is_forward_evidence(row) and lock_order_blocker(row) is None]
 
 
 def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:
@@ -965,21 +989,15 @@ def run_generic_forward_route(
                     "can_execute": False,
                 })
                 continue
-            if cutoff is not None:
-                lock_now = datetime.now(timezone.utc)
-                model_at = _aware(payload.get("model_timestamp"))
-                captured_at = _aware(snapshot.get("captured_at"))
-                if (model_at is None or captured_at is None or
-                        not captured_at <= model_at <= lock_now < cutoff):
-                    rows.append({
-                        "source_snapshot_id": snapshot["source_snapshot_id"],
-                        "direction": direction, "status": "HELD_FORWARD_PACKAGE_INVALID",
-                        "blockers": ["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
-                        "probability_publishable": False, "can_execute": False,
-                    })
-                    continue
-                # The run-start timestamp is not the actual prediction lock time.
-                payload["locked_at"] = lock_now.isoformat()
+            lock_blocker = _lock_blocker(payload, snapshot, cutoff)
+            if lock_blocker is not None:
+                rows.append({
+                    "source_snapshot_id": snapshot["source_snapshot_id"],
+                    "direction": direction, "status": "HELD_FORWARD_PACKAGE_INVALID",
+                    "blockers": [lock_blocker],
+                    "probability_publishable": False, "can_execute": False,
+                })
+                continue
             if source_snapshot_id is not None and payload.get("probability_publishable") is not False:
                 authority_blocker = (
                     "NBA_PRA_RESEARCH_AUTHORITY_REQUIRED"

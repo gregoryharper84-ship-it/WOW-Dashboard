@@ -45,6 +45,7 @@ import v17.nba_prop_settlement_overlay  # noqa: F401
 # Import after settlement overlays so the priority route sees the active exact
 # settlement implementation through the shared settlement module object.
 from v17.prop_priority_lifecycle_runtime import install_priority_prop_lifecycle_runtime
+from v17.prop_settlement_receipt_anchor import install_settlement_receipt_anchor_route
 
 
 _LOGGER = logging.getLogger("wow.v17.prop_forward_cohort")
@@ -156,6 +157,10 @@ def install_prop_forward_cohort_route(
         )
         def prop_forward_settlement_run(req: ExactRouteSettlementRequest):
             return run_exact_route_settlement(req, db=db_client_fn())
+
+    install_settlement_receipt_anchor_route(
+        app, auth_dependency=auth_dependency, db_client_fn=db_client_fn
+    )
 
     if not any(getattr(route, "path", None) == "/v17/prop-calibration-certification-audit" for route in app.router.routes):
         @app.post(

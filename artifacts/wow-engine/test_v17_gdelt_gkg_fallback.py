@@ -425,7 +425,7 @@ def test_discover_rejects_malformed_gkg_fallback_article_payload(monkeypatch):
     assert receipt["attempt_count"] == 2
     assert receipt["attempts"][0]["source_code"] == "SOURCE_TIMEOUT"
     assert receipt["attempts"][1]["source_code"] == "SOURCE_FETCH_OK"
-    assert receipt["acquisition_path"] == "GDELT_GKG_DUMP"
+    assert receipt["acquisition_path"] == "GDELT_GKG_DUMP_FALLBACK"
     assert receipt["fallback_status"] == "SOURCE_NO_VALID_NEWS"
     assert receipt["can_execute"] is False
 
