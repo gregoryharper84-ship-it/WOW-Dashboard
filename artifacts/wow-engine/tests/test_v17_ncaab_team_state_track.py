@@ -148,6 +148,62 @@ def test_altered_candidate_never_scores(change, code):
     assert (receipt["status"], receipt["code"], receipt["captured"]) == ("BLOCKED", code, 0)
 
 
+def _with_review(state, **changes):
+    db = make_db()
+    row = db.tables["wow_d1_candidate_artifacts"][1]
+    row["source_review_status"] = state
+    row.update(changes)
+    return db, row
+
+
+@pytest.mark.parametrize("state", ["REQUIRED", "PASS"])
+def test_source_review_state_is_not_frozen_identity(state):
+    """A governed review moving REQUIRED to PASS must not stop the same model's capture."""
+    db, row = _with_review(state)
+    before = copy.deepcopy(row)
+    receipt = fe.run_forward_evidence(db, adapter(), now=NOW)
+    assert receipt["status"] == "FORWARD_EVIDENCE_UPDATED" and receipt["captured"] == 1, receipt
+    assert row == before  # the lane never writes the review state
+    assert "wow_d1_candidate_artifacts" not in db.inserts
+    assert all(receipt[k] is False for k in ("can_execute", "probability_publishable", "rank_eligible"))
+
+
+@pytest.mark.parametrize("state,code", [
+    ("FAIL", "NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_FAILED"),
+    ("pass", "NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_STATE_INVALID"),
+    ("APPROVED", "NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_STATE_INVALID"),
+    (None, "NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_STATE_INVALID"),
+    ({"status": "PASS"}, "NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_STATE_INVALID"),
+])
+def test_failed_or_invalid_review_state_is_typed(state, code):
+    db, _ = _with_review(state)
+    receipt = fe.run_forward_evidence(db, adapter(), now=NOW)
+    assert (receipt["status"], receipt["code"], receipt["captured"]) == ("BLOCKED", code, 0)
+
+
+GENERIC_IDENTITY = "FORWARD_EVIDENCE_FROZEN_CANDIDATE_IDENTITY_MISMATCH"  # checked before the adapter
+
+
+@pytest.mark.parametrize("changes,code", [
+    ({"training_dataset_hash": "0" * 64}, "NCAAB_TEAM_STATE_V3_CANDIDATE_MISMATCH"),
+    ({"lifecycle_state": "ACTIVE"}, "NCAAB_TEAM_STATE_V3_CANDIDATE_MISMATCH"),
+    ({"calibrator_payload": {"method": "X"}}, "NCAAB_TEAM_STATE_V3_CANDIDATE_MISMATCH"),
+    ({"training_code_sha": "f" * 40}, "NCAAB_TEAM_STATE_V3_CANDIDATE_MISMATCH"),
+    ({"artifact_checksum": "0" * 64}, GENERIC_IDENTITY),
+    ({"model_artifact_version": "X"}, GENERIC_IDENTITY),
+])
+def test_pass_review_never_excuses_an_immutable_change(changes, code):
+    db, _ = _with_review("PASS", **changes)
+    receipt = fe.run_forward_evidence(db, adapter(), now=NOW)
+    assert (receipt["status"], receipt["code"], receipt["captured"]) == ("BLOCKED", code, 0)
+
+
+def test_pass_review_never_excuses_a_lifecycle_flag():
+    db, _ = _with_review("PASS", promoted=True)
+    receipt = fe.run_forward_evidence(db, adapter(), now=NOW)
+    assert receipt["code"] == "NCAAB_TEAM_STATE_V3_LIFECYCLE_INVALID" and receipt["captured"] == 0
+
+
 def test_history_failure_is_typed():
     def boom(seasons):
         raise OSError("down")
