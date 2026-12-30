@@ -191,7 +191,9 @@ class HandoffTests(unittest.TestCase):
         api = FakeApi(repositories={"items": [], "nextCursor": "more"})
         with self.assertRaises(mod.HandoffBlocked) as cm:
             dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
-        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_CURSOR_REPEATED")
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.details["reason"], "CURSOR_REPOSITORY_CURSOR_REPEATED")
+        self.assertFalse(cm.exception.details["inventory_complete"])
 
     def test_invalid_identity_response_fails_before_repository_read(self):
         for identity in ({}, {"apiKeyName": "key", "createdAt": "date", "userId": True},
@@ -819,7 +821,54 @@ class InventoryOnlyRegressionTests(unittest.TestCase):
                     "nextCursor": None, "totalCount": 2}
         with self.assertRaises(mod.HandoffBlocked) as cm:
             mod.cursor_repository_inventory(api, token="cursor")
-        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_TOTAL_MISMATCH")
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.details["reason"], "CURSOR_REPOSITORY_TOTAL_MISMATCH")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_repository_pagination_errors_have_bounded_reasons(self):
+        row = {"url": f"https://github.com/{REPO}"}
+        for page, reason in (
+            ({"items": [], "nextCursor": []}, "CURSOR_REPOSITORY_CURSOR_INVALID"),
+            ({"items": [], "totalCount": True}, "CURSOR_REPOSITORY_TOTAL_INVALID"),
+            ({"items": [row, row]}, "CURSOR_REPOSITORY_DUPLICATE_ID"),
+            ({"items": [], "nextCursor": "secret"}, "CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_EXCEEDED"),
+        ):
+            with self.subTest(reason=reason), self.assertRaises(mod.HandoffBlocked) as cm:
+                mod.cursor_repository_inventory(lambda *a, **kw: page, token="cursor", max_pages=1)
+            self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+            self.assertEqual(cm.exception.details["reason"], reason)
+            self.assertFalse(cm.exception.details["inventory_complete"])
+            self.assertNotIn("secret", json.dumps(cm.exception.details))
+
+    def test_repository_provider_failures_keep_original_code(self):
+        for code in ("CURSOR_AUTH_OR_ACCESS_DENIED", "CURSOR_BILLING_OR_RATE_LIMIT_BLOCKED",
+                     "CURSOR_NETWORK_OR_RESPONSE_UNVERIFIED"):
+            def api(*args, **kwargs):
+                raise mod.HandoffBlocked(code)
+            with self.subTest(code=code), self.assertRaises(mod.HandoffBlocked) as cm:
+                mod.cursor_repository_inventory(api, token="cursor")
+            self.assertEqual(cm.exception.code, code)
+            self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_agent_receipt_distinguishes_absent_and_zero_totals(self):
+        for global_total, pr_total in ((None, 0), (0, None), (1, 0), (1, 1)):
+            def inventory(url, **kwargs):
+                if "/repositories" in url:
+                    return {"items": []}
+                reported = pr_total if "prUrl" in parse.parse_qs(parse.urlsplit(url).query) else global_total
+                items = [{"id": "done", "status": "IDLE"}] if reported else []
+                return {"items": items, **({} if reported is None else {"totalCount": reported})}
+
+            receipt = mod.run_inventory_only_probe(
+                api_key="test", repo=REPO, pr_url=f"https://github.com/{REPO}/pull/42", api=inventory,
+            )
+            for key, reported in (("global", global_total), ("pr_42", pr_total)):
+                with self.subTest(scope=key, reported=reported):
+                    self.assertEqual(receipt[key], {
+                        "is_complete": True, "pages_scanned": 1, "items_scanned": reported or 0,
+                        "reported_total": reported, "active_agents": [],
+                        "terminal_cursor": "absent_or_empty",
+                    })
 
     def test_inventory_probe_is_get_only_and_reports_three_scopes(self):
         calls = []

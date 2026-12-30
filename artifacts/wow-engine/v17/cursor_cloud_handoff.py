@@ -251,17 +251,22 @@ def cursor_agent_inventory(api, *, token: str, pr_url: str | None = None,
 def cursor_repository_inventory(api, *, token: str,
                                 max_pages: int = CURSOR_AGENT_MAX_PAGES) -> dict:
     """Read the complete repository inventory with bounded opaque-cursor pagination."""
-    if type(max_pages) is not int or not 1 <= max_pages <= CURSOR_AGENT_MAX_PAGES:
-        raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_INVALID")
     rows, seen_repos, seen_cursors = [], set(), set()
     cursor = None
     pages = 0
     reported_total = None
+
+    def invalid(reason: str, **details) -> HandoffBlocked:
+        return HandoffBlocked(
+            "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED", reason=reason,
+            pages_scanned=pages, items_scanned=len(rows), inventory_complete=False, **details,
+        )
+
+    if type(max_pages) is not int or not 1 <= max_pages <= CURSOR_AGENT_MAX_PAGES:
+        raise invalid("CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_INVALID")
     while True:
         if pages >= max_pages:
-            raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_EXCEEDED",
-                                 pages_scanned=pages, items_scanned=len(rows),
-                                 inventory_complete=False)
+            raise invalid("CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_EXCEEDED")
         params = {"limit": CURSOR_AGENT_PAGE_SIZE}
         if cursor is not None:
             params["cursor"] = cursor
@@ -274,48 +279,34 @@ def cursor_repository_inventory(api, *, token: str,
             raise
         pages += 1
         if not isinstance(response, dict) or not isinstance(response.get("items"), list):
-            raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_UNVERIFIED",
-                                 pages_scanned=pages, items_scanned=len(rows),
-                                 inventory_complete=False)
+            raise invalid("CURSOR_REPOSITORY_INVENTORY_INVALID")
         page_total = response.get("totalCount")
         if page_total is not None:
             if type(page_total) is not int or page_total < 0 or (
                     reported_total is not None and page_total != reported_total):
-                raise HandoffBlocked("CURSOR_REPOSITORY_TOTAL_INVALID",
-                                     pages_scanned=pages, items_scanned=len(rows),
-                                     inventory_complete=False)
+                raise invalid("CURSOR_REPOSITORY_TOTAL_INVALID")
             reported_total = page_total
         for item in response["items"]:
             url = item.get("url") if isinstance(item, dict) else None
             match = REPO_URL_RE.fullmatch(url) if isinstance(url, str) else None
             if not match:
-                raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_UNVERIFIED",
-                                     pages_scanned=pages, items_scanned=len(rows),
-                                     inventory_complete=False)
+                raise invalid("CURSOR_REPOSITORY_INVENTORY_INVALID")
             canonical = match.group(1).casefold()
             if canonical in seen_repos:
-                raise HandoffBlocked("CURSOR_REPOSITORY_DUPLICATE_ID",
-                                     pages_scanned=pages, items_scanned=len(rows),
-                                     inventory_complete=False)
+                raise invalid("CURSOR_REPOSITORY_DUPLICATE_ID")
             seen_repos.add(canonical)
             rows.append(canonical)
         next_cursor = response.get("nextCursor")
         if next_cursor is None or next_cursor == "":
             if reported_total is not None and len(rows) != reported_total:
-                raise HandoffBlocked("CURSOR_REPOSITORY_TOTAL_MISMATCH",
-                                     pages_scanned=pages, items_scanned=len(rows),
-                                     reported_total=reported_total, inventory_complete=False)
+                raise invalid("CURSOR_REPOSITORY_TOTAL_MISMATCH", reported_total=reported_total)
             return {"items": rows, "is_complete": True, "pages_scanned": pages,
                     "items_scanned": len(rows), "reported_total": reported_total,
                     "terminal_cursor": "absent_or_empty"}
         if not isinstance(next_cursor, str):
-            raise HandoffBlocked("CURSOR_REPOSITORY_CURSOR_INVALID",
-                                 pages_scanned=pages, items_scanned=len(rows),
-                                 inventory_complete=False)
+            raise invalid("CURSOR_REPOSITORY_CURSOR_INVALID")
         if next_cursor in seen_cursors or next_cursor == cursor:
-            raise HandoffBlocked("CURSOR_REPOSITORY_CURSOR_REPEATED",
-                                 pages_scanned=pages, items_scanned=len(rows),
-                                 inventory_complete=False)
+            raise invalid("CURSOR_REPOSITORY_CURSOR_REPEATED")
         seen_cursors.add(next_cursor)
         cursor = next_cursor
 
@@ -345,6 +336,7 @@ def run_inventory_only_probe(*, api_key: str, repo: str, pr_url: str,
             "is_complete": global_result["is_complete"],
             "pages_scanned": global_result["pages_scanned"],
             "items_scanned": global_result["items_scanned"],
+            "reported_total": global_result["reported_total"],
             "active_agents": [{"id": row["id"], "status": row["status"]}
                               for row in global_result["items"]
                               if row["status"] == "ACTIVE"],
@@ -354,6 +346,7 @@ def run_inventory_only_probe(*, api_key: str, repo: str, pr_url: str,
             "is_complete": pr_result["is_complete"],
             "pages_scanned": pr_result["pages_scanned"],
             "items_scanned": pr_result["items_scanned"],
+            "reported_total": pr_result["reported_total"],
             "active_agents": [{"id": row["id"], "status": row["status"]}
                               for row in pr_result["items"]
                               if row["status"] == "ACTIVE"],
