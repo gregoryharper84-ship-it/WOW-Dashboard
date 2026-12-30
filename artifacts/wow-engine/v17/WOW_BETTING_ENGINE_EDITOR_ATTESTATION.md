@@ -53,7 +53,7 @@ can_execute = false
 
 The Custom GPT editor rejects duplicate Action domains. Therefore the production WOW Render domain must be represented by exactly one installed Action group. Durable Daily submit/status, run-control, NFL pickem, and research-only spread-shadow operations share the canonical primary schema. Full current-board requests prefer durable Daily submit/poll; the standalone run-control schema remains repository reference only.
 
-The canonical instructions file is the only repository text pasted into the Custom GPT Instructions field and must remain <=8,000 characters and <=7,500 UTF-8 bytes. The PrizePicks addendum is attached as Knowledge instead of being appended to the Instructions field. The deterministic sync builder fails closed when those limits, any required Action operation, or the exact 23-operation Action surface are violated.
+The canonical instructions file is the only repository text pasted into the Custom GPT Instructions field and must remain <=8,000 characters and <=7,500 UTF-8 bytes. The PrizePicks addendum is attached as Knowledge instead of being appended to the Instructions field. The deterministic sync builder fails closed when those limits, any required Action operation, or the exact 31-operation Action surface are violated.
 
 The spread forward-shadow Action is a Class-B interface exposure to an existing research-only backend route. Its request contract is closed to `NCAAF` and requires event identity, event time, home/away teams, exact home spread, and season. It does not certify, promote, publish, or execute a spread probability.
 
@@ -78,7 +78,7 @@ A new live editor attestation may set `LIVE_GPT_EDITOR_SYNC=VERIFIED` only after
 
 1. pasting the current canonical instructions into the Instructions field;
 2. attaching the current PrizePicks addendum as Knowledge;
-3. importing the single canonical 23-operation WOW Action schema for the Render domain with existing Bearer auth preserved; and
+3. importing the single canonical 31-operation WOW Action schema for the Render domain with existing Bearer auth preserved; and
 4. opening a fresh WOW chat after save/reload.
 
 Fresh-chat acceptance must prove:
