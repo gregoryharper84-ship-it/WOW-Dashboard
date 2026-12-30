@@ -265,8 +265,7 @@ def test_snapshot_role_naming_another_player_holds():
 
     def get(url, **kwargs):
         response = source(url, **kwargs)
-        response.text = response.text.replace("Test Player", "Other Player")
-        return response
+        return _Response(response.json(), response.text.replace("Test Player", "Other Player"))
 
     out = _verify(case, get)
     assert out["official_recheck"]["official_result"] == "HIT"
