@@ -52,6 +52,7 @@ from v17.prop_operator_summary import summarize_prop_routes
 from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_production_registration import (
     PropProductionRegistrationAuditRequest,
+    _run_prop_production_registration_audit_from_cert,
     run_prop_production_registration_audit,
 )
 from v17.prop_universal_forward_evidence import (
@@ -392,55 +393,309 @@ def run_pregame_forward_scoring(
     }
 
 
-def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
-                               market_api: Any = None, now: datetime | None = None) -> dict[str, Any]:
+def _emit_audit_stage_log(
+    *,
+    cycle_id: str,
+    stage_name: str,
+    event: str,
+    routes_requested: int,
+    elapsed_seconds: float | None = None,
+    status: str | None = None,
+    failure_code: str | None = None,
+) -> None:
+    """Emit a bounded non-PII server breadcrumb that survives client HTTP timeouts."""
+    payload: dict[str, Any] = {
+        "cycle_id": cycle_id,
+        "stage": stage_name,
+        "event": event,
+        "routes_requested": int(routes_requested),
+        "can_execute": False,
+    }
+    if status is not None:
+        payload["status"] = str(status)[:80]
+    if elapsed_seconds is not None:
+        payload["elapsed_seconds"] = elapsed_seconds
+    if failure_code is not None:
+        payload["failure_code"] = str(failure_code)[:120]
+    try:
+        _log.warning("%s %s", AUDIT_STAGE_LOG_PREFIX, json.dumps(payload, sort_keys=True))
+    except Exception:  # noqa: BLE001 - logging never alters audit behavior
+        pass
+
+
+def _timed_safe_stage(
+    stage_name: str,
+    call: Callable[[], Any],
+    *,
+    cycle_id: str,
+    routes_requested: int,
+    perf_clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """Bracket one audit stage with crash-surviving START/END/FAIL breadcrumbs."""
+    _emit_audit_stage_log(
+        cycle_id=cycle_id,
+        stage_name=stage_name,
+        event="START",
+        routes_requested=routes_requested,
+    )
+    started = perf_clock()
+    try:
+        stage = lifecycle_base._safe_stage(stage_name, call)
+    except BaseException as exc:
+        elapsed = round(max(0.0, perf_clock() - started), 3)
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status="CANCELLED",
+            failure_code=type(exc).__name__,
+        )
+        raise
+    elapsed = round(max(0.0, perf_clock() - started), 3)
+    stage["elapsed_seconds"] = elapsed
+    if stage.get("status") == "PASS":
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="END",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status="PASS",
+        )
+    else:
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status=str(stage.get("status") or "FAILED"),
+            failure_code=str(stage.get("error_type") or "STAGE_FAILED"),
+        )
+    return stage
+
+
+class CertificationStageReuseError(RuntimeError):
+    """Typed fail-closed refusal when the preceding certification stage cannot be reused."""
+
+
+def _canonical_route_token(token: Any) -> str:
+    if not isinstance(token, str):
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_ROUTE_TOKEN_INVALID")
+    parts = token.split(":")
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_ROUTE_TOKEN_INVALID")
+    canonical = lifecycle_base._route_token(parts[0], parts[1])
+    if canonical != token:
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_ROUTE_TOKEN_NOT_CANONICAL")
+    return canonical
+
+
+def _validated_certification_for_reuse(
+    certification_stage: Mapping[str, Any],
+    *,
+    expected_tokens: tuple[str, ...],
+    include_inactive: bool,
+) -> Mapping[str, Any]:
+    """Validate exact route scope and wrapper integrity before reusing certification."""
+    if include_inactive is not True:
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_INCLUDE_INACTIVE_REQUIRED")
+    if not expected_tokens:
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_EMPTY_ROUTE_SCOPE")
+    canonical_expected = tuple(_canonical_route_token(token) for token in expected_tokens)
+    if len(set(canonical_expected)) != len(canonical_expected):
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_DUPLICATE_REQUEST_TOKEN")
+    if (
+        not isinstance(certification_stage, Mapping)
+        or certification_stage.get("stage") != "CALIBRATION_CERTIFICATION_READINESS"
+        or certification_stage.get("status") != "PASS"
+        or certification_stage.get("can_execute") is not False
+    ):
+        raise CertificationStageReuseError("CERTIFICATION_STAGE_NOT_PASS")
+    cert_result = certification_stage.get("result")
+    if (
+        not isinstance(cert_result, Mapping)
+        or cert_result.get("status") != "PROP_CERTIFICATION_AUDIT_COMPLETE"
+        or cert_result.get("can_execute") is not False
+        or not isinstance(cert_result.get("artifact_rows"), list)
+        or isinstance(cert_result.get("certified_pass_n"), bool)
+        or not isinstance(cert_result.get("certified_pass_n"), int)
+        or isinstance(cert_result.get("reviewed_policy_count"), bool)
+        or not isinstance(cert_result.get("reviewed_policy_count"), int)
+    ):
+        raise CertificationStageReuseError("CERTIFICATION_RESULT_CONTRACT_INVALID")
+    inventory = cert_result.get("route_policy_inventory")
+    if not isinstance(inventory, list):
+        raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_MISSING")
+    observed_tokens: list[str] = []
+    for entry in inventory:
+        if not isinstance(entry, Mapping):
+            raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_ENTRY_INVALID")
+        sport = entry.get("sport")
+        stat_type = entry.get("stat_type")
+        if (
+            not isinstance(sport, str)
+            or not isinstance(stat_type, str)
+            or not sport.strip()
+            or not stat_type.strip()
+            or ":" in sport
+            or ":" in stat_type
+        ):
+            raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_IDENTITY_INVALID")
+        observed_tokens.append(lifecycle_base._route_token(sport, stat_type))
+    if len(set(observed_tokens)) != len(observed_tokens):
+        raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_DUPLICATE")
+    if set(observed_tokens) != set(canonical_expected):
+        raise CertificationStageReuseError("CERTIFICATION_ROUTE_SCOPE_MISMATCH")
+    return cert_result
+
+
+def _bracket_health_persistence(
+    db: Any,
+    *,
+    cycle_id: str,
+    dashboard: Mapping[str, Any],
+    routes_requested: int,
+    perf_clock: Callable[[], float] = time.perf_counter,
+) -> tuple[dict[str, Any], float]:
+    stage_name = "HEALTH_PERSISTENCE"
+    _emit_audit_stage_log(
+        cycle_id=cycle_id,
+        stage_name=stage_name,
+        event="START",
+        routes_requested=routes_requested,
+    )
+    started = perf_clock()
+    try:
+        persistence = lifecycle_base.persist_lifecycle_health(
+            db, cycle_id=cycle_id, dashboard=dashboard
+        )
+    except BaseException as exc:
+        elapsed = round(max(0.0, perf_clock() - started), 3)
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status="CANCELLED" if not isinstance(exc, Exception) else "FAILED",
+            failure_code=type(exc).__name__,
+        )
+        raise
+    elapsed = round(max(0.0, perf_clock() - started), 3)
+    status = str(persistence.get("status") or "UNKNOWN") if isinstance(persistence, Mapping) else "UNKNOWN"
+    if status in {"PASS", "NO_ROWS"}:
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="END",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status=status,
+        )
+    else:
+        failure_code = (
+            str(persistence.get("error_type") or status)
+            if isinstance(persistence, Mapping)
+            else "HEALTH_PERSISTENCE_INVALID"
+        )
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status=status,
+            failure_code=failure_code,
+        )
+    return persistence, elapsed
+
+
+def run_priority_durable_audit(
+    req: PriorityPropDurableAuditRequest,
+    *,
+    db: Any,
+    market_api: Any = None,
+    now: datetime | None = None,
+    perf_clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
     captured_at = datetime.now(timezone.utc).isoformat()
     cycle_id = str(uuid4())
-    tokens = lifecycle_base._requested_tokens(req.routes)
+    tokens = list(lifecycle_base._requested_tokens(req.routes))
+    frozen_tokens = tuple(tokens)
+    routes_requested = len(frozen_tokens)
     scoring_stage = None
     if market_api is not None:
-        scoring_stage = lifecycle_base._safe_stage(
+        scoring_stage = _timed_safe_stage(
             "PREGAME_FORWARD_SCORING",
-            lambda: run_pregame_forward_scoring(db, market_api, tokens,
+            lambda: run_pregame_forward_scoring(db, market_api, list(frozen_tokens),
                                                 now=now or datetime.now(timezone.utc)),
+            cycle_id=cycle_id,
+            routes_requested=routes_requested,
+            perf_clock=perf_clock,
         )
 
-    forward_stage = lifecycle_base._safe_stage(
+    forward_stage = _timed_safe_stage(
         "DURABLE_FORWARD_EVIDENCE_AUDIT",
-        lambda: _durable_forward_result(db, tokens),
+        lambda: _durable_forward_result(db, list(frozen_tokens)),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
-    certification_stage = lifecycle_base._safe_stage(
+    certification_include_inactive = True
+    certification_stage = _timed_safe_stage(
         "CALIBRATION_CERTIFICATION_READINESS",
         lambda: run_prop_certification_audit(
-            PropCertificationAuditRequest(routes=tokens, include_inactive=True), db=db
+            PropCertificationAuditRequest(
+                routes=list(frozen_tokens),
+                include_inactive=certification_include_inactive,
+            ),
+            db=db,
         ),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
-    registration_stage = lifecycle_base._safe_stage(
+    registration_stage = _timed_safe_stage(
         "PRODUCTION_REGISTRATION_AUDIT",
-        lambda: run_prop_production_registration_audit(
-            PropProductionRegistrationAuditRequest(routes=tokens), db=db
+        lambda: _run_prop_production_registration_audit_from_cert(
+            PropProductionRegistrationAuditRequest(routes=list(frozen_tokens)),
+            _validated_certification_for_reuse(
+                certification_stage,
+                expected_tokens=frozen_tokens,
+                include_inactive=certification_include_inactive,
+            ),
+            db=db,
         ),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
-    candidate_stage = lifecycle_base._safe_stage(
+    candidate_stage = _timed_safe_stage(
         "CALIBRATOR_CANDIDATE_EVIDENCE",
         lambda: run_prop_calibrator_candidate_audit(
-            PropCalibratorCandidateRequest(routes=tokens, include_inactive=True), db=db
+            PropCalibratorCandidateRequest(routes=list(frozen_tokens), include_inactive=True), db=db
         ),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
 
     dashboard = lifecycle_base.build_lifecycle_dashboard(
         forward=forward_stage.get("result"),
-        settlement=_settlement_inventory_result(tokens),
+        settlement=_settlement_inventory_result(list(frozen_tokens)),
         certification=certification_stage.get("result"),
         registration=registration_stage.get("result"),
-        requested_tokens=tokens,
+        requested_tokens=list(frozen_tokens),
         captured_at=captured_at,
     )
     result = {
         "terminal": True,
         "cycle_id": cycle_id,
         "captured_at": captured_at,
-        "routes_requested": len(tokens),
+        "routes_requested": routes_requested,
         "forward_capture": forward_stage,
         "certification_readiness": certification_stage,
         "production_registration": registration_stage,
@@ -459,17 +714,30 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
     failed = [name for name, status in stage_statuses.items() if status != "PASS"]
     result["stage_statuses"] = stage_statuses
     result["operator_summary"] = summarize_prop_routes(
-        result["dashboard"], requested_routes=tokens, stage_statuses=stage_statuses,
+        result["dashboard"], requested_routes=list(frozen_tokens), stage_statuses=stage_statuses,
     )
+    timed_stages = []
     if scoring_stage is not None:
+        timed_stages.append(scoring_stage)
         result["pregame_forward_scoring"] = scoring_stage
         if scoring_stage["status"] != "PASS":
             failed.append(scoring_stage["stage"])
+    timed_stages.extend((forward_stage, certification_stage, registration_stage, candidate_stage))
+    stage_timings = {
+        stage["stage"]: stage["elapsed_seconds"] for stage in timed_stages
+    }
     result["failed_stages"] = failed
     result["run_status"] = "COMPLETED" if not failed else "COMPLETED_WITH_STAGE_BLOCKERS"
-    result["health_persistence"] = lifecycle_base.persist_lifecycle_health(
-        db, cycle_id=cycle_id, dashboard=result["dashboard"]
+    persistence, persistence_elapsed = _bracket_health_persistence(
+        db,
+        cycle_id=cycle_id,
+        dashboard=result["dashboard"],
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
+    stage_timings["HEALTH_PERSISTENCE"] = persistence_elapsed
+    result["stage_timings_seconds"] = stage_timings
+    result["health_persistence"] = persistence
     result["artifact_isolation_enforced"] = True
     result["calibrator_candidate_generation_enabled"] = True
     result["untouched_holdout_required"] = True
@@ -480,6 +748,7 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
 
 
 _log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
+AUDIT_STAGE_LOG_PREFIX = "WOW_PRIORITY_AUDIT_STAGE"
 SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
 SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
 
