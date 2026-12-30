@@ -321,12 +321,12 @@ def run_exact_route_settlement(
     http_get: Callable[..., Any] = httpx.get,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Settle one globally bounded immutable-forward batch across all wired routes."""
+    """Settle one globally bounded batch across all wired routes."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     requested_routes = settlement._parse_routes(req.routes)
     supported_requested = set(requested_routes) & set(settlement.SUPPORTED_SETTLEMENT_ROUTES)
     supported_requested.difference_update(key for key in NBA_SUPPORTED if not nba_settlement_route_ready(key))
-    predictions = scope_guard._eligible_forward_predictions(
+    predictions = scope_guard._eligible_predictions(
         db,
         requested_routes=supported_requested,
         now=now,
@@ -424,15 +424,13 @@ def run_exact_route_settlement(
         "run_status": "COMPLETED",
         "requested_routes": len(requested_routes),
         "supported_settlement_routes_requested": len(supported_requested),
-        "forward_evidence_predictions_eligible": len(predictions),
         "pending_predictions_considered": len(pending),
         "settled_or_voided": settled,
         "held": held,
         "results": results,
         "route_dispositions": route_dispositions,
         "full_settlement_inventory": settlement.build_settlement_inventory(),
-        "settlement_scope": "IMMUTABLE_FORWARD_EVIDENCE_ONLY",
-        "ordinary_prediction_rows_excluded": True,
+        **scope_guard.settlement_scope(predictions),
         "calibration_performed": False,
         "certification_performed": False,
         "promotion_performed": False,

@@ -75,7 +75,8 @@ class TestRunnerIntegration(TestCase):
             build_settlement_inventory=lambda:[], settle_nba_scalar=unexpected,
         )
         env=dict(datetime=datetime,timezone=timezone,httpx=httpx,propline=propline,
-                 NBA_SUPPORTED=sut.NBA_SUPPORTED,settlement=sut,scope_guard=SimpleNamespace(_eligible_forward_predictions=eligible),
+                 NBA_SUPPORTED=sut.NBA_SUPPORTED,settlement=sut,scope_guard=SimpleNamespace(
+                     _eligible_predictions=eligible,settlement_scope=lambda rows:{}),
                  nba_final_boxscore_ready=lambda:False, _GAME_ID_RE=__import__("re").compile(r"[0-9]{10}"),
                  BOX_BASE="blocked://",_final_boxscore_url_allowed=lambda url:False,
                  NBA_SOURCE_UNAVAILABLE_BLOCKER="BLOCKED",OFFICIAL_SOURCE="DIRECT",
