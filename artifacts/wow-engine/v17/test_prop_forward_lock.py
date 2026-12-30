@@ -103,6 +103,13 @@ def _break_lock(db):
     return [dict(row) for row in db.tables["wow_predictions"]]
 
 
+def _break_capture(db):
+    """Each row's own clocks stay in order; only the snapshot shows the problem."""
+    for row in db.tables["wow_predictions"]:
+        row["model_timestamp"] = (NOW - timedelta(days=1)).isoformat()
+    return [dict(row) for row in db.tables["wow_predictions"]]
+
+
 def test_upcoming_thesis_with_only_quarantined_rows_is_scored_again_once(clock):
     db = _nfl_db(_nfl(1))
     _run(db, clock)
@@ -121,6 +128,20 @@ def test_upcoming_thesis_with_only_quarantined_rows_is_scored_again_once(clock):
     assert len(db.tables["wow_predictions"]) == 4
 
 
+def test_thesis_scored_before_its_evidence_was_captured_is_scored_again(clock):
+    db = _nfl_db(_nfl(1))
+    _run(db, clock)
+    rows = db.tables["wow_predictions"]
+    broken = _break_capture(db)
+    assert set(quarantine_reasons(db, rows).values()) == {"MODEL_SCORED_BEFORE_EVIDENCE_CAPTURE"}
+
+    again = _run(db, clock)
+    assert again["routes"][0]["skipped_captured_for_active_artifact"] == 0
+    assert again["captured_forward_predictions"] == 2
+    assert rows[:2] == broken and len(rows) == 4
+    assert set(quarantine_reasons(db, rows)) == {r["prediction_id"] for r in broken}
+
+
 def test_rescore_id_is_stable_when_the_thesis_is_not_skipped(clock):
     db = _nfl_db(_nfl(1))
     _run(db, clock)
@@ -131,7 +152,8 @@ def test_rescore_id_is_stable_when_the_thesis_is_not_skipped(clock):
     assert len(db.tables["wow_predictions"]) == 4
 
 
-def test_strikeout_collector_locks_after_scoring_and_reopens_quarantined_rows(clock):
+@pytest.mark.parametrize("break_rows", [_break_lock, _break_capture])
+def test_strikeout_collector_locks_after_scoring_and_reopens_quarantined_rows(clock, break_rows):
     snapshot = {**_nfl(1), "sport": "MLB", "event_id": "MLB:1", "stat_type": "PITCHER_STRIKEOUTS", "line": 5.5}
     db = _Db({"wow_prop_evidence_snapshots": [snapshot], "wow_predictions": [], "wow_outcomes": [],
               "wow_runtime_capabilities": []})
@@ -143,7 +165,7 @@ def test_strikeout_collector_locks_after_scoring_and_reopens_quarantined_rows(cl
     assert run()["captured_forward_predictions"] == 2
     assert quarantine_reasons(db, db.tables["wow_predictions"]) == {}
     assert run()["captured_forward_predictions"] == 0
-    broken = _break_lock(db)
+    broken = break_rows(db)
     assert run()["captured_forward_predictions"] == 2
     rows = db.tables["wow_predictions"]
     assert rows[:2] == broken and len(rows) == 4

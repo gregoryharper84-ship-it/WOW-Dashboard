@@ -37,6 +37,11 @@ def stamp_lock(payload: dict[str, Any], snapshot: Mapping[str, Any]) -> str | No
     return None
 
 
+def rescored_id(prediction_id: str) -> str:
+    """The one other id a forward row may have: a new score for a quarantined row."""
+    return str(uuid5(NAMESPACE_URL, f"wow-v17-forward-rescore:{prediction_id}"))
+
+
 def avoid_quarantined_id(db: Any, payload: dict[str, Any]) -> None:
     """Keep a quarantined row from swallowing this new pregame score.
 
@@ -51,7 +56,7 @@ def avoid_quarantined_id(db: Any, payload: dict[str, Any]) -> None:
         .eq("prediction_id", prediction_id).limit(1).execute().data or []
     )
     if quarantine_reasons(db, stored):
-        payload["prediction_id"] = str(uuid5(NAMESPACE_URL, f"wow-v17-forward-rescore:{prediction_id}"))
+        payload["prediction_id"] = rescored_id(prediction_id)
 
 
-__all__ = ["avoid_quarantined_id", "lock_clock", "stamp_lock"]
+__all__ = ["avoid_quarantined_id", "lock_clock", "rescored_id", "stamp_lock"]

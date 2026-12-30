@@ -30,11 +30,11 @@ from v17.fantasy_score_forward_cohort_runtime import (
     run_fantasy_score_forward_cohort,
 )
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
-from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_evidence_chronology import lock_order_blocker, pregame_evidence
 from v17.prop_forward_cohort_identity import is_forward_evidence
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
 from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
-from v17.prop_forward_lock import avoid_quarantined_id, stamp_lock
+from v17.prop_forward_lock import avoid_quarantined_id, rescored_id, stamp_lock
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION
 
 CAN_EXECUTE = False
@@ -253,17 +253,21 @@ def _existing_thesis_directions(db: Any, sport: str, stat_type: str) -> set[tupl
     rows = _paginate(
         f"wow_predictions.select_universal_existing_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_predictions")
-        .select("prediction_id,event_id,player,stat_type,line,direction,event_start_time,model_timestamp,locked_at")
+        .select("prediction_id,source_snapshot_id,event_id,player,stat_type,line,direction,"
+                "event_start_time,model_timestamp,locked_at")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER),
     )
+    evidence = _db_call(
+        "wow_prop_evidence_snapshots.select_existing_captured_at",
+        lambda: pregame_evidence(db, rows),
+    )
     return {
         (key, str(row.get("direction") or "").upper())
-        for row in rows
+        for row in evidence
         if (key := thesis_key(row)) is not None
         if str(row.get("direction") or "").upper() in DIRECTIONS
-        if lock_order_blocker(row) is None
     }
 
 
@@ -488,7 +492,8 @@ def _persisted_forward_receipt(
     )
     if not all(artifact):
         return None
-    if prediction_id != _artifact_pinned_prediction_id(sport, stat_type, thesis, direction, artifact):
+    pinned_id = _artifact_pinned_prediction_id(sport, stat_type, thesis, direction, artifact)
+    if prediction_id not in (pinned_id, rescored_id(pinned_id)):
         return None
     captured_at = _aware(snapshot.get("captured_at"))
     event_start = _aware(snapshot.get("event_start_time"))
