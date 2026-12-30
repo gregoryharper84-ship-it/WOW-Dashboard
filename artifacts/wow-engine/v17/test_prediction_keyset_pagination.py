@@ -130,7 +130,7 @@ def test_high_timeout_prediction_readers_use_the_shared_keyset_helper():
         ),
         "prop_certification_runtime.py": ("def _prediction_rows",),
         "prop_calibrator_candidate_runtime.py": ("def _prediction_rows",),
-        "prop_exact_route_settlement_scope_guard.py": ("def _eligible_forward_predictions",),
+        "prop_exact_route_settlement_scope_guard.py": ("def _eligible_predictions",),
     }
     for filename, functions in cases.items():
         source = (root / filename).read_text(encoding="utf-8")

@@ -26,6 +26,7 @@ from v17.prop_evidence_chronology import (
     lock_order_blocker,
     quarantine_reasons,
 )
+from v17.prop_forward_cohort_identity import FORWARD_EVIDENCE_KIND
 
 NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
 START = NOW - timedelta(hours=6)
@@ -109,7 +110,7 @@ def _row(prediction_id="valid", **changes):
         "model_family": "FAMILY", "model_artifact_version": "V1", "model_artifact_checksum": "a" * 64,
         "feature_schema_version": "S1", "calibration_version": "C1", "raw_model_probability": 0.6,
         "calibrated_probability": 0.6, "calibrated_probability_lower_bound": 0.5, "probability_publishable": True,
-        "evidence_source_kind": guard.EVIDENCE_SOURCE_KIND, **changes,
+        "evidence_source_kind": FORWARD_EVIDENCE_KIND, **changes,
     }
     return {key: value.isoformat() if isinstance(value, datetime) else value for key, value in row.items()}
 
@@ -189,7 +190,7 @@ def test_legacy_strikeout_selector_applies_the_same_rule():
         wow_predictions=[_row("ok", **change), _row("late", **change, **INVALID[SCORED_AFTER_LOCK])],
         wow_prop_evidence_snapshots=[{"source_snapshot_id": "snapshot", "captured_at": CAPTURED.isoformat()}],
     )
-    rows = guard._eligible_forward_predictions(db, requested_routes={guard.LEGACY_STRIKEOUT_ROUTE}, now=NOW)
+    rows = guard._eligible_predictions(db, requested_routes={guard.LEGACY_STRIKEOUT_ROUTE}, now=NOW)
     assert [row["prediction_id"] for row in rows] == ["ok"]
 
 
@@ -204,7 +205,7 @@ def test_capture_read_failure_is_a_typed_persistence_error():
 
     db.table = table
     with pytest.raises(settlement.SettlementPersistenceError) as failure:
-        guard._eligible_forward_predictions(db, requested_routes={("NFL", "RECEIVING_YARDS")}, now=NOW)
+        guard._eligible_predictions(db, requested_routes={("NFL", "RECEIVING_YARDS")}, now=NOW)
     assert failure.value.boundary == guard.CAPTURE_READ_BOUNDARY
 
 

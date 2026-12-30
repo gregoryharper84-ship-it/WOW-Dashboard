@@ -99,7 +99,7 @@ def test_void_counts_as_settled_or_voided_in_the_batch(monkeypatch):
 
     prediction = {**_prediction("RECEIVING_YARDS", line=0.5), "source_snapshot_id": "snap-1"}
     written = []
-    monkeypatch.setattr(scope_guard, "_eligible_forward_predictions", lambda db, **kw: [prediction])
+    monkeypatch.setattr(scope_guard, "_eligible_predictions", lambda db, **kw: [prediction])
     monkeypatch.setattr(settlement, "_existing_outcomes", lambda db, ids: set())
     monkeypatch.setattr(settlement, "_snapshots", lambda db, ids: {"snap-1": _snapshot()})
     monkeypatch.setattr(settlement, "_persist_outcome", lambda db, outcome: written.append(outcome))
@@ -174,7 +174,7 @@ def test_positive_dnp_no_longer_starved_by_earlier_holds(monkeypatch):
         snap["role_status"] = dict(snap["role_status"], player=row["player"])
         snapshots[row["prediction_id"]] = snap
     written = []
-    monkeypatch.setattr(scope_guard, "_eligible_forward_predictions", lambda db, **kw: rows)
+    monkeypatch.setattr(scope_guard, "_eligible_predictions", lambda db, **kw: rows)
     monkeypatch.setattr(settlement, "_existing_outcomes", lambda db, ids: set())
     monkeypatch.setattr(settlement, "_snapshots", lambda db, ids: {i: snapshots[i] for i in ids})
     monkeypatch.setattr(settlement, "_persist_outcome", lambda db, outcome: written.append(outcome))
