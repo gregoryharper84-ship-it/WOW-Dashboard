@@ -63,7 +63,8 @@ def inspect_execution_file(path: str, *, runner_temp: str) -> str:
         records = _entries(candidate.read_text(encoding="utf-8"))
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return "EXECUTION_FILE_UNREADABLE"
-    for obj in reversed(records):
+    for index in range(len(records) - 1, -1, -1):
+        obj = records[index]
         if obj.get("type") != "result":
             continue
         if obj.get("is_error") is not True:
@@ -71,6 +72,22 @@ def inspect_execution_file(path: str, *, runner_temp: str) -> str:
         status = obj.get("api_error_status")
         # Per SDK this is an integer or null, NEVER coerce a model string.
         if type(status) is int and 400 <= status <= 599:
+            if status == 400:
+                # Only trust an allowlisted SDK envelope tag from this turn.
+                # Do not inspect assistant content or provider response strings.
+                for event in reversed(records[:index]):
+                    if event.get("type") in ("result", "user", "system"):
+                        break
+                    if event.get("type") == "assistant":
+                        session = obj.get("session_id")
+                        if (not isinstance(session, str) or not session
+                                or event.get("session_id") != session
+                                or event.get("parent_tool_use_id") is not None):
+                            break
+                        tag = event.get("error")
+                        if tag in ("billing_error", "invalid_request", "authentication_failed"):
+                            return f"PROVIDER_HTTP_400_REQUEST_REJECTED_SDK_{tag.upper()}"
+                        break
             return f"PROVIDER_HTTP_{status}_{HTTP_CLASS.get(status, 'HTTP_REJECTED')}"
         return "SDK_RESULT_IS_ERROR_HTTP_UNAVAILABLE"
     return "SDK_RESULT_EVENT_MISSING"
