@@ -1,0 +1,70 @@
+{
+ "can_execute": false,
+ "dataset": "SCHEDULES",
+ "event_manifest": {
+  "path": "data/nba_nonstandings_event_ids_2024_2026.json",
+  "schema": "WOW_NBA_NONSTANDINGS_EVENT_IDS_V1",
+  "sha256": "fea72c8bc149d4703a1cdf760dbb39d7e13b190fa80bb746120e314c43a31127"
+ },
+ "excluded_nonstandings_count": 280,
+ "excluded_nonstandings_event_ids_sha256": "63d914e8f8048b5e4b475af4f705115bb177d11493c4be6ce19b78b0c9ad873b",
+ "expected_completed_game_count": 3970,
+ "expected_standings_game_count": 3690,
+ "extractor_code_sha256": "be2e1d2f27e0733ff605af0a6027e2fc8a88d144d4ff5e7b982d44fbf9452e73",
+ "extractor_version": "SPORTSDATAVERSE_CSV_V1",
+ "fixed_window_corpus_manifest": {
+  "dataset_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+  "path": "v17/datasets/nba_team_event_fixed_window_2024_2026_MANIFEST.json",
+  "row_count": 3970,
+  "sha256": "f4be186836bddd37705090ee03dae602a3a5add4e11b4cecef1516a6b1c2b44d"
+ },
+ "hash_scope": "SPORTSDATAVERSE_CSV_ROW_CANONICAL_JSON_V1",
+ "kind": "NBA_W3STD_HISTORICAL_SOURCE_MANIFEST",
+ "probability_publishable": false,
+ "provider": "SPORTSDATAVERSE_ESPN",
+ "regime": "W3STD_2024_2026",
+ "schema_version": "WOW_NBA_W3STD_HISTORICAL_SOURCE_MANIFEST_V1",
+ "seasons": {
+  "2024": {
+   "completed_game_count": 1320,
+   "completed_games_sha256": "012c0f1c668b0491143b080b77a931004441864f5b5af8ab17b72af65f19c5bf",
+   "excluded_event_ids_sha256": "33f653bc7a5377599eaaf2c850cab0d7a28f16ba8f4423f6becc47aa1874361d",
+   "nonstandings_count": 90,
+   "raw_byte_count": 1813321,
+   "source_file": "nba_schedule_2024.csv",
+   "source_raw_sha256": "ae89a6e51dec1817b41e457d02ffc4cfc26d25b411d318906c1ec5f39a6c5527",
+   "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2024.csv",
+   "standings_event_ids_sha256": "97e9a73a59244fce4f151021f4e6e35b7db65b9627674c80fe5fe824f26a6219",
+   "standings_game_count": 1230,
+   "standings_games_sha256": "0b12c1527b00e24920e9fac96e53a49c502ba827969efb595e8543b5d8200037"
+  },
+  "2025": {
+   "completed_game_count": 1324,
+   "completed_games_sha256": "8b91b117102d5c81df2f70a02b2a5082084e526e615501fff751b747f7bdfcd7",
+   "excluded_event_ids_sha256": "45b155099f2f51b5b162397e5f00ee18fbd503d71c920768f117ab070a699109",
+   "nonstandings_count": 94,
+   "raw_byte_count": 2216279,
+   "source_file": "nba_schedule_2025.csv",
+   "source_raw_sha256": "a7a5b6607a256c84a324f819e4461248bdff90a78b1ddb675a5a117a9a94e74f",
+   "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2025.csv",
+   "standings_event_ids_sha256": "ddfcbf402d371613c39d67f62aecbb8c68a87972a60c285f08a655947e5c1e8b",
+   "standings_game_count": 1230,
+   "standings_games_sha256": "98221fea5eb050093a0d74aa4c019b5b4d3649b20918861a43092cdfc6fa7678"
+  },
+  "2026": {
+   "completed_game_count": 1326,
+   "completed_games_sha256": "665b98c775a2fd8286faac2052f9e94e96d144116484ab1b152d29c59767493b",
+   "excluded_event_ids_sha256": "2835121757ffa002f56c49a66eefeda9fed3c1a8b52382ea36cb3b62a3326652",
+   "nonstandings_count": 96,
+   "raw_byte_count": 9153001,
+   "source_file": "nba_schedule_2026.csv",
+   "source_raw_sha256": "5a4a7473fce1c49d56382211c5955ad405f421d59869143b1d501e997e79223e",
+   "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+   "standings_event_ids_sha256": "a1285464481288bb37050bad11f9fa7183240fa1cbcce05cf2d146caa123e594",
+   "standings_game_count": 1230,
+   "standings_games_sha256": "560f6bb44f49bc882b09a27d86bd615243de4eee5b75fec478619d1de9c236ca"
+  }
+ },
+ "sport": "NBA",
+ "terminal_authority": "V17_TERMINAL_REDUCER"
+}
