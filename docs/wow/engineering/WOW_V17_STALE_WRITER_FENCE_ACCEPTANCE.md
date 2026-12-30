@@ -125,21 +125,38 @@ attested cutover.
   until the complete attested cutover is complete.
 - `service_role` can still call the fenced RPCs directly. Keep that
   credential out of providers, worker agents and all untrusted code.
-- Worker agents (including ChatGPT and Claude) run with the runner UID.
-  No process holds the Supabase credential while an agent or its tests run:
-  the lease is renewed by a short trusted step before each of them, for at
-  most 1800 s, and a step that outlives it fails the next renewal or gate.
-  Agents can still read or replace the trusted files under `$RUNNER_TEMP`,
-  and a process they leave behind could observe a later trusted step. The
-  worker VM is therefore not a full isolation boundary. That needs the push
-  and PR steps in a separate job that never ran agent code.
+- **Claude worker: isolated.** It runs as three jobs on three machines:
+  `admit` (trusted: selection and lease claim), `multi-agent-engineering`
+  (agents and the code they write) and `deliver` (trusted: push, PR, release).
+  The agent job references no Supabase or App secret and has a read-only GitHub
+  token. It hands over one commit as a git bundle.
+  `engineering_trusted_delivery.py` accepts it only with the exact SHA, parent,
+  author and message, and refuses workflow, agent-instruction, ownership and
+  git-control paths, symlinks and nested repositories. Nothing from the bundle
+  is checked out or run. The lease is not renewed while agents run: an expired
+  but unclosed epoch still blocks takeover of the incident, and `resume` moves
+  the same run to the next epoch before the push. It never reclaims an epoch
+  that was closed, released or taken over.
+- What the agent job can still do: read its own model credentials, choose what
+  its review and QA answers say, and write Actions caches and artifacts. So its
+  answers are claims, not evidence (CI, QA and Release review the PR), and the
+  trusted jobs restore no cache. Other trusted workflows that restore a pip
+  cache on `main` were not reviewed for this.
+- **ChatGPT worker: not isolated yet.** It is still one job: agents run with the
+  runner UID and could read or replace the trusted files under `$RUNNER_TEMP`,
+  and a process they leave behind could observe a later trusted step. It needs
+  the same split before the fence can be called complete.
+- Readers of worker run evidence (dispatcher, worker admission, delivery ledger)
+  accept both the three-job and the older one-job runs.
 - The migration must be live before a worker runs this code: release calls
   `wow_engineering_close_writer_epoch`, which production does not have yet
   (read-only SQL, 2026-12-27). Apply the migration and merge in one window
   with no worker in flight.
 - A store failure after the claim commit can leave a HELD lease. Recovery
   requires exact-identity close and release, or lease expiry.
-- Durable owned re-entry after a runner crash is not implemented: a PENDING
+- If the agent job dies, the Claude delivery job still runs and releases the
+  lease. If the delivery job itself dies, durable owned re-entry is not
+  implemented: a PENDING
   intent left by a dead runner or an ambiguous no-proof response blocks
   takeover until exact-identity reconciliation and explicit governed
   resolution.

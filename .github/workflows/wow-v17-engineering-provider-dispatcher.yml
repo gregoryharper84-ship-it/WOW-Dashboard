@@ -502,6 +502,7 @@ jobs:
           admission_only_run() {
             local jobs
             jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" 2>/dev/null) || return 1
+            jobs=$(worker_logical_jobs <<<"$jobs" 2>/dev/null) || return 1
             jq -e --argjson id "$1" '
               .total_count == 1 and (.jobs | type == "array" and length == 1)
               and .jobs[0].run_id == $id
@@ -513,6 +514,38 @@ jobs:
               and ([.jobs[0].steps[] | select(.name == "Verify Anthropic authentication"
                     and .conclusion == "failure")] | length) == 0
             ' <<<"$jobs" >/dev/null 2>&1
+          }
+
+          # A worker run is three jobs (trusted admission, agents, trusted
+          # delivery); older runs are one. Join the three in execution order so
+          # every check below keeps one shape. Same rules as
+          # engineering_provider_worker_admission.logical_worker_job; any other
+          # shape passes through unchanged and fails those checks.
+          worker_logical_jobs() {
+            jq -c '
+              "WOW V17 Claude fallback engineering team" as $n
+              | [$n + " admission", $n, $n + " delivery"] as $order
+              | if .total_count == 3 and (.jobs | type == "array" and length == 3)
+                  and all(.jobs[]; type == "object" and .status == "completed" and (.steps | type == "array"))
+                  and ([.jobs[].name] | sort) == ($order | sort)
+                  and ([.jobs[].run_id] | unique | length) == 1
+                then
+                  .jobs as $jobs
+                  | [$order[] as $name | $jobs[] | select(.name == $name)] as $j
+                  | (if $j[1].conclusion == "skipped" and ($j[1].steps | length) == 0
+                      then ["Verify Anthropic authentication", "Engineering Lead agent"]
+                        | map({name: ., status: "completed", conclusion: "skipped"})
+                      else $j[1].steps end) as $agents
+                  | ([$j[0], $j[2]] + (if $j[1].conclusion == "skipped" then [] else [$j[1]] end)
+                      | map(.conclusion) | map(select(. != "success"))) as $bad
+                  | {total_count: 1, jobs: [{
+                      name: $n, run_id: $j[1].run_id, status: "completed",
+                      conclusion: (if ($bad | length) == 0 then "success"
+                        elif ($bad | index("failure")) != null then "failure" else $bad[0] end),
+                      completed_at: $j[2].completed_at,
+                      steps: ($j[0].steps + $agents + $j[2].steps)}]}
+                else . end
+            '
           }
 
           # The newest completed Claude run that did invoke Claude (last 20),
@@ -557,6 +590,7 @@ jobs:
           claude_free_run() {
             local jobs
             jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" 2>/dev/null) || return 1
+            jobs=$(worker_logical_jobs <<<"$jobs" 2>/dev/null) || return 1
             jq -e --argjson id "$1" '
               .total_count == 1 and (.jobs | type == "array" and length == 1)
               and .jobs[0].run_id == $id
@@ -740,6 +774,7 @@ jobs:
                   return 1
                 fi
                 if ! jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" 2>/dev/null) \
+                    || ! jobs=$(worker_logical_jobs <<<"$jobs" 2>/dev/null) \
                     || ! jq -e --argjson id "$run_id" '
                       .total_count == 1 and (.jobs | type == "array" and length == 1)
                       and .jobs[0].run_id == $id

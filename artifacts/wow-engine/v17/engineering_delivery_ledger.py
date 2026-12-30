@@ -22,6 +22,7 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from v17 import engineering_receipts as ledger
+from v17.engineering_provider_worker_admission import logical_worker_job
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 WORKFLOW_PATH = ".github/workflows/wow-v17-claude-engineering-worker.yml"
@@ -73,9 +74,9 @@ def find_receipt(read: Read, run_id: int) -> tuple[str, int] | None:
 
     payload = read(f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
-    _must(isinstance(jobs, list) and len(jobs) == 1 and jobs[0].get("name") == JOB_NAME,
-          "DELIVERY_JOB_EVIDENCE_INVALID")
-    outcomes = [s.get("conclusion") for s in jobs[0].get("steps") or []
+    job = logical_worker_job(jobs, JOB_NAME)
+    _must(job is not None and job.get("name") == JOB_NAME, "DELIVERY_JOB_EVIDENCE_INVALID")
+    outcomes = [s.get("conclusion") for s in job.get("steps") or []
                 if s.get("name") == RECEIPT_STEP]
     if outcomes == ["skipped"]:
         return None

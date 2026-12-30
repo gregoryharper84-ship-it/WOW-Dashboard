@@ -12,6 +12,7 @@ from textwrap import dedent
 
 import pytest
 
+from tests.worker_workflow_view import AGENT_JOB, job_steps, resolved_text
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/wow-v17-claude-engineering-worker.yml"
 STEP = "      - name: Enforce actionable repair delivery\n"
 SHA = "a" * 40
@@ -20,7 +21,7 @@ BRANCH = "wow-engineering/fenced-1021-1-claude-123456-1"
 
 def _step(name_line):
     """Return a step's body: every line until the next line indented at step level or less."""
-    source = WORKFLOW.read_text()
+    source = resolved_text(WORKFLOW)
     lines = []
     for line in source.split(name_line, 1)[1].splitlines():
         if line.strip() and len(line) - len(line.lstrip()) <= 6:
@@ -364,8 +365,13 @@ def test_incident_receipt_failures_are_typed(tmp_path, env, code):
 
 
 def test_receipt_cannot_be_built_by_agent_authored_code():
-    source = WORKFLOW.read_text()
-    assert source.index("      - name: Checkout implementation branch") < source.index(RECEIPT)
+    # The receipt is written on a machine that never ran or checked out agent code.
+    delivery = job_steps(WORKFLOW, "deliver")
+    assert RECEIPT.split("name: ")[1].strip() in delivery
+    assert RECEIPT.split("name: ")[1].strip() not in job_steps(WORKFLOW, AGENT_JOB)
+    assert not [s for s in delivery.values() if "wow-claude-agent" in str(s.get("uses"))]
+    assert not [s for s in delivery.values() if "git switch" in s.get("run", "")
+                or "git checkout" in s.get("run", "") or "pytest" in s.get("run", "")]
     script = _step(RECEIPT).split("run: |", 1)[1]
     for forbidden in ("${{", "python", "artifacts/", "./", "source "):
         assert forbidden not in script, forbidden

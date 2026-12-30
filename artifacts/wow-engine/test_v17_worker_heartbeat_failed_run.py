@@ -49,7 +49,14 @@ def _run(workflow: Path, job_status: str, tmp_path: Path) -> tuple[dict, str]:
     if shutil.which("jq") is None:
         pytest.skip("jq not installed")
     step = _step(workflow)
-    assert step["env"]["JOB_STATUS"] == "${{ job.status }}"
+    if "claude" in workflow.name:
+        # Three jobs: a failure in any of them is a failed run. The agent job is
+        # skipped, not failed, when there is nothing to do.
+        assert step["env"]["JOB_STATUS"] == (
+            "${{ needs.admit.result == 'success' && (needs.multi-agent-engineering.result == 'success'"
+            " || needs.multi-agent-engineering.result == 'skipped') && job.status || 'failure' }}")
+    else:
+        assert step["env"]["JOB_STATUS"] == "${{ job.status }}"
     bindir = tmp_path / "bin"
     bindir.mkdir()
     gh = bindir / "gh"

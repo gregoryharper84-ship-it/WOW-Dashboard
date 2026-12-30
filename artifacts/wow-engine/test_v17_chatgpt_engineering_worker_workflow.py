@@ -603,9 +603,14 @@ def test_partial_manual_repair_inputs_never_borrow_resolver_outputs(tmp_path, wo
     assert outputs["pr_number"] == "3300" and outputs["head_sha"] == HOLD_SHA
 
 
+def resolved_text(path):
+    from tests.worker_workflow_view import resolved_text as resolve
+    return resolve(path)
+
+
 def test_worker_evidence_gate_is_wired_before_worktree_and_agents():
     for path in (WORKFLOW, CLAUDE_WORKFLOW):
-        text = path.read_text()
+        text = resolved_text(path)
         assert EVIDENCE_GATE_STEP in text
         assert "amrt_repair_binding.py verify-evidence" in text
         assert "if: steps.repair_target.outputs.bound == 'true'" in text
@@ -623,8 +628,7 @@ def test_worker_evidence_gate_is_wired_before_worktree_and_agents():
         else:
             commit = text.index('git commit -m "Claude Engineering')
             recheck = text.index("amrt_repair_binding.py", commit)
-            assert ".wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_repair_binding.py" in text
-        push = text.index("engineering_fenced_mutation_cli.py", commit)
+        push = text.index('engineering_fenced_mutation_cli.py"', commit)  # the call, not the install
         assert commit < recheck < push
         assert "git push" not in text
         assert "--force-with-lease" not in text

@@ -600,3 +600,82 @@ def test_owner_id_null_does_not_match_begin_or_claim():
         assert db.execute(
             "SELECT public.wow_engineering_claim_writer_lease(%s,NULL,%s,'',NULL,900)",
             (1824, "GLOBAL")).fetchone()[0] == {"ok": False, "reason": "BAD_PROVENANCE"}
+
+
+class SqlStore:
+    """The admission module's store, bound to the real RPCs as service_role."""
+
+    def __init__(self, db):
+        self.db = db
+        db.execute("SET ROLE service_role")
+
+    def renew_writer_lease(self, incident, owner, epoch, ttl):
+        return self.db.execute("SELECT public.wow_engineering_renew_writer_lease(%s,%s,%s,%s)",
+                               (incident, owner, epoch, ttl)).fetchone()[0]
+
+    def lease_held_and_open(self, incident, owner, epoch):
+        # The two filters of SupabaseRpcStore.lease_held_and_open, as SQL.
+        return self.db.execute("""SELECT EXISTS (
+            SELECT 1 FROM public.wow_engineering_incident_writer_leases
+            WHERE incident_id=%s AND owner_id=%s AND epoch=%s AND state='HELD')
+          AND NOT EXISTS (SELECT 1 FROM public.wow_engineering_closed_writer_epochs
+            WHERE incident_id=%s AND epoch>=%s)""",
+            (incident, owner, epoch, incident, epoch)).fetchone()[0]
+
+    def close_epoch(self, incident, owner, epoch, group):
+        return close(self.db, incident, owner, epoch, group)
+
+    def release_writer_lease(self, incident, owner, epoch):
+        return release_rpc(self.db, incident, owner, epoch)
+
+    def claim_writer_lease(self, incident, owner, group):
+        from v17.engineering_fenced_writer import FencingHold
+        value = claim_rpc(self.db, incident, owner, group)
+        if value["ok"] is not True:
+            raise FencingHold(value["reason"])
+        return value
+
+
+def _expired_receipt(db, tmp_path):
+    import json
+    claim(db)
+    db.execute("""UPDATE public.wow_engineering_incident_writer_leases
+        SET expires_at=clock_timestamp()-interval '1 minute' WHERE incident_id=1739""")
+    path = tmp_path / "lease.json"
+    path.write_text(json.dumps([{"incident_id": 1739, "owner_id": OWNER, "epoch": 1,
+                                 "lease_group": "GLOBAL"}]))
+    return path
+
+
+def test_delivery_resumes_its_expired_lease_on_a_new_epoch(tmp_path):
+    import json
+    from v17 import engineering_writer_admission as admission
+    with connection() as db:
+        path = _expired_receipt(db, tmp_path)
+        # While the agents ran past expiry, no other writer could take the incident.
+        assert claim_rpc(db, 1739, "github-actions:other:9")["reason"] == "WRITER_EPOCH_NOT_CLOSED"
+        admission.resume(path, store=SqlStore(db), expected_owner=OWNER)
+        assert json.loads(path.read_text())[0]["epoch"] == 2
+        assert begin(db, epoch=1) == "DENIED"
+        assert begin(db, epoch=2) == "STARTED"
+
+
+def test_delivery_cannot_resume_an_epoch_somebody_closed(tmp_path):
+    from v17 import engineering_writer_admission as admission
+    with connection() as db:
+        path = _expired_receipt(db, tmp_path)
+        assert close(db) == "DRAINED"
+        with pytest.raises(admission.AdmissionError, match="LEASE_LOST:1739"):
+            admission.resume(path, store=SqlStore(db), expected_owner=OWNER)
+        assert begin(db, epoch=2) == "DENIED"
+
+
+def test_delivery_yields_when_another_incident_holds_the_group(tmp_path):
+    from v17 import engineering_writer_admission as admission
+    from v17.engineering_fenced_writer import FencingHold
+    with connection() as db:
+        path = _expired_receipt(db, tmp_path)
+        assert claim_rpc(db, 1800, "github-actions:other:9")["ok"] is True
+        with pytest.raises(FencingHold, match="WRITER_LEASE_GROUP_CONFLICT"):
+            admission.resume(path, store=SqlStore(db), expected_owner=OWNER)
+        assert not path.exists()

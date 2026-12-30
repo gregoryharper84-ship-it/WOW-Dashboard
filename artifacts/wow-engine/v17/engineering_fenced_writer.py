@@ -293,6 +293,41 @@ class SupabaseRpcStore:
             raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
         return value
 
+    def _select(self, table: str, query: dict):
+        import json
+        from urllib.parse import urlencode
+        from urllib.request import Request, build_opener, HTTPRedirectHandler
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        req = Request(f"{self.base_url}/rest/v1/{table}?{urlencode(query)}",
+                      headers={"apikey": self.key, "Authorization": "Bearer " + self.key,
+                               "Accept": "application/json"})
+        try:
+            with build_opener(NoRedirect).open(req, timeout=15) as response:
+                return json.load(response)
+        except (OSError, ValueError) as exc:
+            raise FencingHold("LEASE_STORE_UNAVAILABLE") from exc
+
+    def lease_held_and_open(self, incident_id: int, owner_id: str, epoch: int) -> bool:
+        """Read-only: this exact lease is HELD and its epoch was never closed.
+
+        Expiry is ignored on purpose. After a refused renewal this separates "my
+        lease only ran out" from "it was ended or taken over".
+        """
+        if (type(incident_id) is not int or incident_id <= 0
+                or not isinstance(owner_id, str) or not OWNER.fullmatch(owner_id)
+                or type(epoch) is not int or epoch <= 0):
+            return False
+        lease = self._select("wow_engineering_incident_writer_leases", {
+            "incident_id": f"eq.{incident_id}", "owner_id": f"eq.{owner_id}",
+            "epoch": f"eq.{epoch}", "state": "eq.HELD", "select": "incident_id"})
+        closed = self._select("wow_engineering_closed_writer_epochs", {
+            "incident_id": f"eq.{incident_id}", "epoch": f"gte.{epoch}", "select": "epoch"})
+        if not isinstance(lease, list) or not isinstance(closed, list):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return len(lease) == 1 and not closed
+
     def renew_writer_lease(self, incident_id: int, owner_id: str, epoch: int,
                            ttl_seconds: int = 900) -> bool:
         if (type(incident_id) is not int or incident_id <= 0

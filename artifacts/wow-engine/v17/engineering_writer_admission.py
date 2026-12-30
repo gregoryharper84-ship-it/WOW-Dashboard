@@ -161,6 +161,48 @@ def renew(path: Path, *, store=None, env: dict | None = None,
             raise AdmissionError(f"LEASE_LOST:{lease['incident_id']}")
 
 
+def resume(path: Path, *, store=None, env: dict | None = None,
+           expected_owner: str | None = None) -> None:
+    """Make every lease in the receipt usable for a write by the delivery job.
+
+    A live lease is extended. An agent run can outlast the longest lease; its
+    expired, unclosed epoch still blocks every other claim on the incident, so
+    the same run closes and releases it and claims the next epoch. An epoch that
+    was closed, released or taken over is never reclaimed.
+    """
+    store = store or store_from_env(env or dict(os.environ))
+    leases = _read_receipt(path, expected_owner)
+    for index, lease in enumerate(leases):
+        identity = (lease["incident_id"], lease["owner_id"], lease["epoch"])
+        if store.renew_writer_lease(*identity, LEASE_TTL_SECONDS) is True:
+            continue
+        if store.lease_held_and_open(*identity) is not True:
+            raise AdmissionError(f"LEASE_LOST:{lease['incident_id']}")
+        status = store.close_epoch(*identity, lease["lease_group"])
+        if status != "DRAINED":
+            raise AdmissionError(
+                f"WRITER_EPOCH_NOT_DRAINED:{lease['incident_id']}:{status}")
+        if store.release_writer_lease(*identity) is not True:
+            raise AdmissionError(f"LEASE_RELEASE_REJECTED:{lease['incident_id']}")
+        # From here this run holds nothing for the incident until the claim lands.
+        _write_receipt(path, leases[:index] + leases[index + 1:])
+        claimed = store.claim_writer_lease(
+            lease["incident_id"], lease["owner_id"], lease["lease_group"])
+        leases[index] = {**lease, "epoch": claimed["epoch"]}
+        _write_receipt(path, leases)
+
+
+def _write_receipt(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        path.unlink(missing_ok=True)
+        return
+    temporary = path.with_name(path.name + ".new")
+    temporary.unlink(missing_ok=True)
+    temporary.touch(mode=0o600)
+    temporary.write_text(json.dumps(rows, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
 def release(path: Path, *, store=None, env: dict | None = None,
             expected_owner: str | None = None) -> None:
     """Close every epoch first, then release only DRAINED exact leases."""
@@ -187,7 +229,7 @@ def release(path: Path, *, store=None, env: dict | None = None,
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["claim", "gate", "renew", "release"])
+    parser.add_argument("action", choices=["claim", "gate", "renew", "resume", "release"])
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--incidents", default="")
     parser.add_argument("--incident", type=int, default=None)
@@ -211,6 +253,10 @@ def main() -> int:
             if args.incident is not None:
                 raise AdmissionError("WRITER_ADMISSION_ARGUMENT_INVALID")
             renew(args.receipt, env=env, expected_owner=owner)
+        elif args.action == "resume":
+            if args.incident is not None:
+                raise AdmissionError("WRITER_ADMISSION_ARGUMENT_INVALID")
+            resume(args.receipt, env=env, expected_owner=owner)
         else:
             if args.incident is not None:
                 raise AdmissionError("WRITER_ADMISSION_ARGUMENT_INVALID")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -270,9 +271,8 @@ def test_release_without_receipt_is_a_noop(tmp_path):
     admission.release(tmp_path / "missing.json", store=Store())
 
 
-@pytest.mark.parametrize("workflow", ["wow-v17-chatgpt-engineering-worker.yml",
-                                       "wow-v17-claude-engineering-worker.yml"])
-def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
+def test_chatgpt_worker_admission_runs_trusted_copy_and_binds_incident():
+    workflow = "wow-v17-chatgpt-engineering-worker.yml"
     path = ROOT / ".github/workflows" / workflow
     text = path.read_text()
     steps = yaml.safe_load(text)["jobs"]["multi-agent-engineering"]["steps"]
@@ -347,6 +347,94 @@ def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
             assert "SUPABASE_SERVICE" not in json.dumps(step)
 
 
+def test_claude_worker_gives_the_agent_job_nothing_it_could_write_with():
+    """The boundary of #3376: agent code and write credentials never share a machine.
+
+    A step boundary is not enough. Agents can run Python, so they can read the
+    runner process, and that process holds every secret the job references.
+    """
+    path = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+    flow = yaml.safe_load(path.read_text())
+    jobs = flow["jobs"]
+    assert list(jobs) == ["admit", "multi-agent-engineering", "deliver"]
+    agents = jobs["multi-agent-engineering"]
+    text = json.dumps(agents)
+    assert set(re.findall(r"secrets[.\[]+['\"]?(\w+)", text)) == {
+        "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}
+    assert "wow-engineering-token" not in text and "eng_token" not in text
+    # Its own GitHub token is the workflow default, and that can only read.
+    assert "permissions" not in agents
+    assert flow["permissions"] and set(flow["permissions"].values()) == {"read"}
+    assert "secrets: inherit" not in path.read_text()
+    runs_agent_code = [(name, step["name"]) for name, job in jobs.items() for step in job["steps"]
+                       if str(step.get("uses", "")).endswith("-agent") or "pytest" in step.get("run", "")]
+    assert {job for job, _ in runs_agent_code} == {"multi-agent-engineering"}
+    assert len(runs_agent_code) == 9
+    for name in ("admit", "deliver"):
+        assert jobs[name]["permissions"] == {
+            "actions": "read", "checks": "read", "contents": "read",
+            "issues": "write", "pull-requests": "read"}
+        # A cache is writable by the agent job, so trusted jobs restore none.
+        assert '"cache' not in json.dumps(jobs[name]) and "actions/cache" not in json.dumps(jobs[name])
+
+
+def test_claude_delivery_job_treats_the_agent_job_as_data():
+    path = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+    deliver = yaml.safe_load(path.read_text())["jobs"]["deliver"]
+    steps = {step["name"]: step for step in deliver["steps"]}
+    names = list(steps)
+    # One reader of the raw answers; every other step sees the checked copies.
+    raw = [name for name, step in steps.items()
+           if "needs.multi-agent-engineering.outputs" in json.dumps(step)]
+    assert raw == ["Validate the agent job answers"]
+    assert names.index(raw[0]) < names.index("Mint wow-engineering App token")
+    for name, step in steps.items():
+        # Expressions are pasted into the script before the shell parses it.
+        assert "${{" not in step.get("run", ""), name
+    assert deliver["if"].startswith("always() && ")
+    push = steps["Deliver the exact implementation commit"]["run"]
+    order = [push.index(part) for part in (
+        "CLAUDE_REPAIR_HEAD_MOVED", "verify-evidence", "engineering_trusted_delivery.py import",
+        'engineering_writer_admission.py" resume', 'engineering_fenced_mutation_cli.py"')]
+    assert order == sorted(order)
+    for forbidden in ("git checkout", "git switch", "git merge", "git push", "PYTHONPATH"):
+        assert forbidden not in push
+    download = steps["Receive the implementation commit"]["with"]["path"]
+    assert download == "${{ runner.temp }}/wow-delivery"
+    for name in ("Deliver the exact implementation commit", "Open governed engineering PR"):
+        env = steps[name]["env"]
+        assert env["APP_TOKEN"] == "${{ steps.eng_token.outputs.token }}"
+        assert env["GH_TOKEN"] == "${{ github.token }}"
+        assert env["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+        assert (env["WOW_CAN_EXECUTE"], env["WOW_DRY_RUN_ONLY"]) == ("false", "true")
+        assert "--expected-incident " in steps[name]["run"]
+    release = steps["Release canonical writer admission lease"]
+    assert release["if"] == "always()"
+    assert names.index("Restore canonical writer lease receipt") < names.index(release["name"])
+    # An earlier failure in this job must not leave the lease held.
+    assert steps["Restore canonical writer lease receipt"]["if"] == (
+        "always() && needs.admit.outputs.writer_lease_receipt != ''")
+
+
+def test_claude_lease_receipt_travels_as_a_job_output():
+    path = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+    jobs = yaml.safe_load(path.read_text())["jobs"]
+    admit = {step["name"]: step for step in jobs["admit"]["steps"]}
+    claim = admit["Claim canonical writer admission lease"]
+    assert claim["if"] == "steps.dispatch.outputs.restoration != ''"
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in claim["run"]
+    assert '--incidents "$RESTORATION"' in claim["run"] and "--owner" not in claim["run"]
+    assert jobs["admit"]["outputs"]["writer_lease_receipt"] == "${{ steps.writer_lease.outputs.receipt }}"
+    restore = next(s for s in jobs["deliver"]["steps"]
+                   if s["name"] == "Restore canonical writer lease receipt")
+    assert restore["env"] == {"LEASE_RECEIPT": "${{ needs.admit.outputs.writer_lease_receipt }}"}
+    assert "umask 077" in restore["run"]
+    text = path.read_text()
+    for action in ("claim", "resume", "release"):
+        assert text.count(f'engineering_writer_admission.py" {action}') == 1
+    assert 'engineering_writer_admission.py" renew' not in text
+
+
 def test_adoption_workflow_passes_service_key_fallback_and_dry_run_env():
     workflow = yaml.safe_load((ROOT / ".github/workflows/wow-v17-engineering-auto-repair.yml").read_text())
     steps = workflow["jobs"]["adopt-reviewed-owner-source"]["steps"]
@@ -370,3 +458,100 @@ def test_canonical_owner_requires_exact_run_identity_and_trusted_workflow():
                 {**env, "GITHUB_WORKFLOW": "untrusted-workflow"}):
         with pytest.raises(admission.AdmissionError, match="IDENTITY_INVALID"):
             admission.canonical_owner(bad)
+
+
+class ExpiringStore(Store):
+    """Adds expiry: an expired lease cannot renew but still blocks takeover."""
+
+    def renew_writer_lease(self, incident_id, owner_id, epoch, ttl):
+        row = self._match(incident_id, owner_id, epoch)
+        return (super().renew_writer_lease(incident_id, owner_id, epoch, ttl)
+                and not row.get("expired"))
+
+    def lease_held_and_open(self, incident_id, owner_id, epoch):
+        return super().check_writer_lease(incident_id, owner_id, epoch)
+
+
+def _one(epoch=1):
+    return [{"incident_id": 1739, "owner_id": OWNER, "epoch": epoch, "lease_group": "GLOBAL"}]
+
+
+def test_resume_keeps_a_live_lease(tmp_path):
+    path, store = tmp_path / "lease.json", ExpiringStore({1739: _held_lease()})
+    _receipt(path, _one())
+    admission.resume(path, store=store, expected_owner=OWNER)
+    assert json.loads(path.read_text()) == _one()
+    assert store.calls == []
+
+
+def test_resume_replaces_its_own_expired_lease_with_a_new_epoch(tmp_path):
+    path = tmp_path / "lease.json"
+    store = ExpiringStore({1739: {**_held_lease(), "expired": True}})
+    _receipt(path, _one())
+    admission.resume(path, store=store, expected_owner=OWNER)
+    assert json.loads(path.read_text()) == _one(epoch=2)
+    assert [c[0] for c in store.calls] == ["close", "release", "claim"]
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("row", [
+    {**_held_lease(), "closed": True},                       # an operator ended this epoch
+    {**_held_lease(), "closed": True, "released": True},
+    _held_lease(owner="github-actions:9:1:wow-v17-claude-engineering-worker", epoch=2),
+])
+def test_resume_never_reclaims_a_lease_that_was_ended_or_taken(tmp_path, row):
+    path, store = tmp_path / "lease.json", ExpiringStore({1739: row})
+    _receipt(path, _one())
+    with pytest.raises(admission.AdmissionError, match="LEASE_LOST:1739"):
+        admission.resume(path, store=store, expected_owner=OWNER)
+    assert store.calls == []
+
+
+def test_resume_refuses_while_an_earlier_write_is_unresolved(tmp_path):
+    class Draining(ExpiringStore):
+        def close_epoch(self, *args):
+            super().close_epoch(*args)
+            return "DRAINING"
+    path = tmp_path / "lease.json"
+    store = Draining({1739: {**_held_lease(), "expired": True}})
+    _receipt(path, _one())
+    with pytest.raises(admission.AdmissionError, match="WRITER_EPOCH_NOT_DRAINED:1739:DRAINING"):
+        admission.resume(path, store=store, expected_owner=OWNER)
+    assert not any(c[0] == "claim" for c in store.calls)
+
+
+def test_resume_drops_the_receipt_when_another_writer_wins(tmp_path):
+    """Nothing is held afterwards, so the release step must have nothing to do."""
+    class Busy(ExpiringStore):
+        def claim_writer_lease(self, *args):
+            raise FencingHold("LEASE_BUSY")
+    path = tmp_path / "lease.json"
+    store = Busy({1739: {**_held_lease(), "expired": True}})
+    _receipt(path, _one())
+    with pytest.raises(FencingHold, match="LEASE_BUSY"):
+        admission.resume(path, store=store, expected_owner=OWNER)
+    assert store.leases[1739]["released"] is True
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("lease,closed,expected", [
+    ([{"incident_id": 1739}], [], True),
+    ([{"incident_id": 1739}], [{"epoch": 4}], False),
+    ([], [], False),
+])
+def test_store_reads_whether_an_exact_lease_is_still_open(monkeypatch, lease, closed, expected):
+    from v17.engineering_fenced_writer import SupabaseRpcStore
+    project = "a" * 20
+    store = SupabaseRpcStore(f"https://{project}.supabase.co", "k", project)
+    seen = []
+
+    def select(table, query):
+        seen.append((table, query))
+        return lease if table.endswith("writer_leases") else closed
+    monkeypatch.setattr(store, "_select", select)
+    assert store.lease_held_and_open(1739, OWNER, 4) is expected
+    assert seen[0][1] == {"incident_id": "eq.1739", "owner_id": f"eq.{OWNER}",
+                          "epoch": "eq.4", "state": "eq.HELD", "select": "incident_id"}
+    monkeypatch.setattr(store, "_select", lambda *a: {"message": "x"})
+    with pytest.raises(FencingHold, match="LEASE_STORE_INVALID_RESPONSE"):
+        store.lease_held_and_open(1739, OWNER, 4)
