@@ -73,6 +73,7 @@ jobs:
           set -euo pipefail
           test "$WOW_CAN_EXECUTE" = "false"
           test "$WOW_DRY_RUN_ONLY" = "true"
+          export PYTHONPATH="$PWD/artifacts/wow-engine"
           controller="artifacts/wow-engine/v17/terminal_closure_controller.py"
           failed_dispatch=0
 
@@ -97,10 +98,16 @@ jobs:
             acceptance=$(sed -n 's/^Morning-Green-Acceptance-Workflow:[[:space:]]*\([^[:space:]]\+\)[[:space:]]*$/\1/p' <<<"$body" | head -n1)
             acceptance=${acceptance:-none}
 
-            gh api "/repos/${GITHUB_REPOSITORY}/issues/$pr_number/comments?per_page=100" > "$work/pr-comments.json"
+            # Every page: the newest receipt is on the last one.
+            gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/issues/$pr_number/comments?per_page=100" \
+              | jq 'add // []' > "$work/pr-comments.json"
             printf '[]\n' > "$work/issue-comments.json"
+            printf '[]\n' > "$work/issue-labels.json"
             if [ -n "${issue_number:-}" ]; then
-              gh api "/repos/${GITHUB_REPOSITORY}/issues/$issue_number/comments?per_page=100" > "$work/issue-comments.json"
+              gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/issues/$issue_number/comments?per_page=100" \
+                | jq 'add // []' > "$work/issue-comments.json"
+              gh api "/repos/${GITHUB_REPOSITORY}/issues/$issue_number" \
+                | jq '[.labels[].name]' > "$work/issue-labels.json"
             fi
             gh api "/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=$merge_sha&per_page=100" \
               --jq '.workflow_runs' > "$work/runs.json"
@@ -110,12 +117,14 @@ jobs:
               --slurpfile pr "$work/pr.json" \
               --slurpfile pr_comments "$work/pr-comments.json" \
               --slurpfile issue_comments "$work/issue-comments.json" \
+              --slurpfile issue_labels "$work/issue-labels.json" \
               --slurpfile runs "$work/runs.json" \
               --arg current_main_sha "$current_main_sha" \
               '{
                 pr: $pr[0],
                 pr_comments: $pr_comments[0],
                 issue_comments: $issue_comments[0],
+                issue_labels: $issue_labels[0],
                 runs: $runs[0],
                 current_main_sha: $current_main_sha
               }' > "$work/state.json"

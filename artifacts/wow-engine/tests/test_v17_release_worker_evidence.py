@@ -175,7 +175,8 @@ def test_unchanged_pending_receipt_is_not_posted_again():
     (_result(blocker="DEPLOYED_SHA_DRIFT"), [_comment(_result())]),
     (_result(), [_comment(_result(), login="someone")]),
     (_result(), [_comment(_result(), merge=OTHER)]),
-    (_result(status="PRODUCTION_VERIFIED"), [_comment(_result(status="PRODUCTION_VERIFIED"))]),
+    (_result(status="PRODUCTION_VERIFIED"), [_comment(_result())]),
+    (_result(acceptance_reasons=["A"]), [_comment(_result(acceptance_reasons=["B"]))]),
     # A -> B -> A must be published: only the latest receipt counts.
     (_result(), [_comment(_result(blocker="B"), at="2026-12-30T01:00:00Z"), _comment(_result())]),
 ])
