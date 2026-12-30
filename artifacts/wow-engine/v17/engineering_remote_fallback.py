@@ -120,8 +120,12 @@ def assert_no_remote_writer(comments, get_run=None):
 
 
 LOCAL_HEARTBEAT_MARKER = "<!-- WOW_DUAL_STREAM_HEARTBEAT:"
+# Any GitHub-verified completed conclusion proves the owning run is no longer
+# executing, including success: a finished run cannot still hold the writer
+# lease even if its heartbeat expiry is in the future.
 ABANDONED_RUN_CONCLUSIONS = frozenset({
-    "failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale",
+    "success", "failure", "neutral", "cancelled", "timed_out",
+    "startup_failure", "action_required", "stale",
 })
 
 
@@ -158,9 +162,9 @@ def local_heartbeat_state(comments, *, get_run=None, now=None):
     """Classify RUNNING local heartbeat leases without mutating GitHub.
 
     EXPIRED leases are already past lease_expires_at. ABANDONED executions have
-    a future expiry but GitHub proves the owning workflow run ended in a terminal
-    failure/cancellation, so it cannot still be writing. Everything unverifiable
-    stays ACTIVE (fail closed).
+    a future expiry but GitHub proves the owning workflow run completed (failed,
+    cancelled or successful), so it cannot still be writing. Everything
+    unverifiable stays ACTIVE (fail closed).
     """
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
