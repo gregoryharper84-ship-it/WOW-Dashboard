@@ -298,10 +298,12 @@ def audit_registration_for_artifact(
     }
 
 
-def run_prop_production_registration_audit(req: PropProductionRegistrationAuditRequest, *, db: Any) -> dict[str, Any]:
-    certification = run_prop_certification_audit(
-        PropCertificationAuditRequest(routes=req.routes, include_inactive=True), db=db
-    )
+def _run_prop_production_registration_audit_from_cert(
+    req: PropProductionRegistrationAuditRequest,
+    certification: Mapping[str, Any],
+    *,
+    db: Any,
+) -> dict[str, Any]:
     cert_by_identity = {
         _release_key(
             str(row.get("sport")), str(row.get("stat_type")),
@@ -364,9 +366,17 @@ def run_prop_production_registration_audit(req: PropProductionRegistrationAuditR
     }
 
 
+def run_prop_production_registration_audit(req: PropProductionRegistrationAuditRequest, *, db: Any) -> dict[str, Any]:
+    certification = run_prop_certification_audit(
+        PropCertificationAuditRequest(routes=req.routes, include_inactive=True), db=db
+    )
+    return _run_prop_production_registration_audit_from_cert(req, certification, db=db)
+
+
 __all__ = [
     "CAN_EXECUTE", "CANARY_TABLE", "REVIEWED_CERTIFICATION_RELEASES",
     "PropProductionRegistrationAuditRequest", "ReviewedCertificationRelease",
+    "_run_prop_production_registration_audit_from_cert",
     "audit_registration_for_artifact", "run_prop_production_registration_audit",
     "validate_action_canary_receipt",
 ]
