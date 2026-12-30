@@ -5,6 +5,7 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -132,19 +133,23 @@ def test_committed_freeze_is_intact_pregame_and_research_only(path):
 
 
 def test_the_real_test_cannot_be_graded_while_a_required_week_is_missing():
-    if len(FILES) == len(MANIFEST["weeks"]):
+    assert P.REQUIRED_WEEKS == ("16", "17", "18")
+    if len(FILES) == 3:
         pytest.skip("all weeks are frozen")
     with pytest.raises(SystemExit, match="exactly the weeks"):
-        P.load_freezes([], pd.DataFrame())
+        P.load_freezes(pd.DataFrame(), fetch=lambda _: pytest.fail("no receipt should be read"))
 
 
 def _complete(tmp_path):
-    """The committed week 16 as a one-week test that is complete."""
+    """The committed week 16 as a one-week test that is complete, with a fake GitHub."""
     record = json.loads(FILES[0].read_text())
     manifest = {"weeks": {"16": dict(MANIFEST["weeks"]["16"])}}
     kick = {r["game_id"]: P._utc(r["kickoff_utc"]) for r in record["rows"]}
     schedule = pd.DataFrame([{"game_id": g, "week": 16, "away_team": a, "home_team": h, "kickoff": kick[g]}
                              for g, (a, h) in manifest["weeks"]["16"]["games"].items()])
+    comment = {"id": manifest["weeks"]["16"]["receipt_comment_id"], "user": {"login": P.RECEIPT_AUTHOR},
+               "issue_url": f"https://api.github.com/repos/{P.REPOSITORY}/issues/{P.RECEIPT_ISSUE}",
+               "created_at": "2026-12-25T00:51:06Z", "updated_at": "2026-12-25T00:51:06Z"}
 
     def write(rehash=True):
         path = tmp_path / FILES[0].name
@@ -153,16 +158,18 @@ def _complete(tmp_path):
         if rehash:
             manifest["weeks"]["16"]["file_sha256"] = Z._sha(path)
         (tmp_path / P.MANIFEST_NAME).write_text(json.dumps(manifest))
-        receipt = {"id": manifest["weeks"]["16"]["receipt_comment_id"], "body": f"sha256 {manifest['weeks']['16']['file_sha256']}",
-                   "created_at": "2026-12-25T00:51:06Z", "updated_at": "2026-12-25T00:51:06Z"}
-        return [receipt], schedule
+        comment["body"] = f"sha256 {manifest['weeks']['16']['file_sha256']}"
+        return comment, schedule
     return record, write
+
+
+def _load(tmp_path, comment, schedule):
+    return P.load_freezes(schedule, tmp_path, fetch=lambda _: comment, required=("16",))
 
 
 def test_complete_published_freeze_loads(tmp_path):
     record, write = _complete(tmp_path)
-    receipts, schedule = write(rehash=False)  # the committed file, byte for byte
-    assert len(P.load_freezes(receipts, schedule, tmp_path)) == record["row_count"] == 293
+    assert len(_load(tmp_path, *write(rehash=False))) == record["row_count"] == 293  # the committed file, byte for byte
 
 
 def _drop_game(record):
@@ -178,31 +185,66 @@ def _drop_game(record):
 def test_changed_or_partial_freeze_is_refused_even_when_rehashed(tmp_path, edit, rehash, message):
     record, write = _complete(tmp_path)
     edit(record)
-    receipts, schedule = write(rehash)
     with pytest.raises(SystemExit, match=message):
-        P.load_freezes(receipts, schedule, tmp_path)
+        _load(tmp_path, *write(rehash))
+
+
+ISSUE = "https://api.github.com/repos/{}/issues/{}"
 
 
 @pytest.mark.parametrize("change,message", [
-    ({"body": "no digest"}, "no GitHub receipt"),
-    ({"id": 1}, "no GitHub receipt"),
+    ({"id": 1}, "expected comment"),
+    ({"user": {"login": "someone-else"}}, "expected comment"),
+    ({"issue_url": ISSUE.format("other/repo", P.RECEIPT_ISSUE)}, "expected comment"),
+    ({"issue_url": ISSUE.format(P.REPOSITORY, 1)}, "expected comment"),
+    ({"user": None}, "missing a required field"),
+    ({"body": "no digest"}, "does not publish"),
     ({"updated_at": "2026-12-28T00:00:00Z"}, "edited"),
     ({"created_at": "2026-12-27T18:30:00Z", "updated_at": "2026-12-27T18:30:00Z"}, "published after"),
 ])
-def test_github_receipt_must_exist_be_unedited_and_precede_kickoff(tmp_path, change, message):
+def test_github_receipt_must_be_genuine_unedited_and_before_kickoff(tmp_path, change, message):
     _, write = _complete(tmp_path)
-    receipts, schedule = write(rehash=False)
-    receipts[0].update(change)
+    comment, schedule = write(rehash=False)
     with pytest.raises(SystemExit, match=message):
-        P.load_freezes(receipts, schedule, tmp_path)
+        _load(tmp_path, {**comment, **change}, schedule)
+
+
+@pytest.mark.parametrize("status", ["HTTP 403", "HTTP 404", "HTTP 429"])
+def test_receipts_come_from_github_and_an_api_failure_stops_grading(tmp_path, monkeypatch, status):
+    _, write = _complete(tmp_path)
+    comment, schedule = write(rehash=False)
+    calls = []
+
+    def run(command, **_):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(comment), stderr="")
+    monkeypatch.setattr(P.subprocess, "run", run)
+    assert len(P.load_freezes(schedule, tmp_path, required=("16",))) == 293
+    assert calls == [["gh", "api", f"repos/{P.REPOSITORY}/issues/comments/{comment['id']}"]]
+    monkeypatch.setattr(P.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=1, stdout=json.dumps(comment), stderr=status))
+    with pytest.raises(SystemExit, match="did not return"):
+        P.load_freezes(schedule, tmp_path, required=("16",))
 
 
 def test_a_game_moved_before_publication_is_refused(tmp_path):
     _, write = _complete(tmp_path)
-    receipts, schedule = write(rehash=False)
-    schedule.loc[0, "kickoff"] = P._utc("2026-12-25T00:00:00Z")
+    comment, schedule = write(rehash=False)
+    comment = {**comment, "created_at": "2026-12-27T12:00:00Z", "updated_at": "2026-12-27T12:00:00Z"}
     with pytest.raises(SystemExit, match="published after"):
-        P.load_freezes(receipts, schedule, tmp_path)
+        _load(tmp_path, comment, schedule)  # WAS@MIN started at 01:00Z
+
+
+def test_inventory_must_match_the_required_weeks_and_the_official_schedule():
+    weeks = {w: {"games": {f"g{w}": ["A", "B"]}, "receipt_comment_id": int(w)} for w in P.REQUIRED_WEEKS}
+    schedule = pd.DataFrame([{"game_id": f"g{w}", "week": int(w), "kickoff": SUNDAY} for w in P.REQUIRED_WEEKS])
+    P.require_inventory(weeks, schedule)
+    with pytest.raises(SystemExit, match="required weeks"):  # a week removed from the manifest and from disk
+        P.require_inventory({w: weeks[w] for w in ("16", "17")}, schedule)
+    extra = pd.concat([schedule, pd.DataFrame([{"game_id": "g18b", "week": 18, "kickoff": SUNDAY}])])
+    with pytest.raises(SystemExit, match="official games"):
+        P.require_inventory(weeks, extra)
+    with pytest.raises(SystemExit, match="share one"):
+        P.require_inventory({w: {**v, "receipt_comment_id": 1} for w, v in weeks.items()}, schedule)
 
 
 def test_only_a_proven_non_participant_is_void():

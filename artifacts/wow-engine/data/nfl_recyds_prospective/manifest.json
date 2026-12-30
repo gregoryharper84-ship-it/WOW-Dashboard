@@ -59,7 +59,7 @@
    "receipt_comment_id": 8051356859
   },
   "17": {
-   "file_sha256": null,
+   "file_sha256": "fc44365a69da4f0cf994fac832985e62e4350fd0be92a87c845d33b61bfb627d",
    "games": {
     "2026_17_BAL_CIN": [
      "BAL",
@@ -126,7 +126,7 @@
      "JAX"
     ]
    },
-   "receipt_comment_id": null
+   "receipt_comment_id": 8226646874
   },
   "18": {
    "file_sha256": null,

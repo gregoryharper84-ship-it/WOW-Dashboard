@@ -7,11 +7,11 @@ grade:  one look, after the last week is final. The rules are PROSPECTIVE_TEST
 Forecasts go to a file in the repository, never to production tables. The
 file's own clock is not proof. manifest.json lists every week and game that must
 be frozen, each file's sha256, and the GitHub comment that published that sha256
-before kickoff. Grading stops if any of them is missing or does not match.
-RECEIPTS is a JSON list of those comments as the GitHub API returns them.
+before kickoff. Grading reads those comments from the GitHub API itself (`gh`)
+and stops if any of them is missing or does not match.
 
     python -I scripts/nfl_recyds_prospective_test.py freeze --data-dir DIR --week 16
-    python -I scripts/nfl_recyds_prospective_test.py grade --data-dir DIR --receipts RECEIPTS
+    python -I scripts/nfl_recyds_prospective_test.py grade --data-dir DIR
 can_execute=false
 """
 from __future__ import annotations
@@ -19,10 +19,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,6 +35,10 @@ import nfl_recyds_zero_target_challenger as Z  # noqa: E402
 
 FREEZE_DIR = Z.DATA / "nfl_recyds_prospective"
 MANIFEST_NAME = "manifest.json"
+REPOSITORY = "gregoryharper84-ship-it/WOW-Dashboard"
+RECEIPT_ISSUE = 3356
+RECEIPT_AUTHOR = "gregoryharper84-ship-it"
+REQUIRED_WEEKS = ("16", "17", "18")
 SEASON = 2026
 PINNED = {"incumbent": Z.INCUMBENT_PATH, "challenger": Z.CHALLENGER_PATH}
 Z95_ONE_SIDED = 1.644854
@@ -165,23 +170,56 @@ def freeze(data_dir: Path, week: int, now: datetime, out_dir: Path = FREEZE_DIR)
 
 # --- grade --------------------------------------------------------------------
 
-def published_at(week: dict[str, Any], receipts: list[dict[str, Any]]) -> datetime:
+def github_comment(comment_id: int) -> dict[str, Any]:
+    """The comment as GitHub serves it now. Any failure (403, 404, 429, offline) stops the grading."""
+    done = subprocess.run(["gh", "api", f"repos/{REPOSITORY}/issues/comments/{int(comment_id)}"],
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode != 0:
+        raise SystemExit(f"GitHub did not return receipt comment {comment_id}; nothing is graded")
+    return json.loads(done.stdout)
+
+
+def published_at(week: dict[str, Any], fetch: Callable[[int], dict[str, Any]]) -> datetime:
     """GitHub's own time for the comment that published this file's sha256."""
-    found = [r for r in receipts if r["id"] == week["receipt_comment_id"]]
-    if len(found) != 1 or week["file_sha256"] not in found[0]["body"]:
-        raise SystemExit("no GitHub receipt publishes this freeze's sha256")
-    if found[0]["created_at"] != found[0]["updated_at"]:
+    wanted = week["receipt_comment_id"]
+    try:
+        got = fetch(wanted)
+        same = (got["id"] == wanted and got["user"]["login"] == RECEIPT_AUTHOR
+                and got["issue_url"] == f"https://api.github.com/repos/{REPOSITORY}/issues/{RECEIPT_ISSUE}")
+        body, created, updated = got["body"], got["created_at"], got["updated_at"]
+    except (KeyError, TypeError) as exc:
+        raise SystemExit("the GitHub receipt is missing a required field") from exc
+    if not same:
+        raise SystemExit("the GitHub receipt is not the expected comment, author and pull request")
+    if not week["file_sha256"] or week["file_sha256"] not in body:
+        raise SystemExit("the GitHub receipt does not publish this freeze's sha256")
+    if created != updated:
         raise SystemExit("the GitHub receipt was edited after it was posted")
-    return _utc(found[0]["created_at"])
+    return _utc(created)
 
 
-def load_freezes(receipts: list[dict[str, Any]], schedule: pd.DataFrame, out_dir: Path = FREEZE_DIR) -> pd.DataFrame:
+def require_inventory(weeks: dict[str, Any], schedule: pd.DataFrame, required=REQUIRED_WEEKS) -> None:
+    """The manifest must list every test-window game of every required week on the official schedule."""
+    if set(weeks) != set(required):
+        raise SystemExit("the manifest does not list exactly the required weeks")
+    start = _utc(Z.PROSPECTIVE_TEST["kickoff_at_or_after"])
+    for key in required:
+        official = {str(g.game_id) for g in schedule.itertuples(index=False) if int(g.week) == int(key) and g.kickoff >= start}
+        if set(weeks[key]["games"]) != official:
+            raise SystemExit(f"week {key}: the manifest games are not exactly the official games")
+    ids = [w["receipt_comment_id"] for w in weeks.values()]
+    if len(set(ids)) != len(ids):
+        raise SystemExit("two weeks share one GitHub receipt")
+
+
+def load_freezes(schedule: pd.DataFrame, out_dir: Path = FREEZE_DIR, *, fetch=github_comment, required=REQUIRED_WEEKS) -> pd.DataFrame:
     """All required weeks, or nothing."""
     official = {str(g.game_id): g for g in schedule.itertuples(index=False)}
     weeks = load_manifest(out_dir)["weeks"]
-    names = {f"{SEASON}_{int(w):02d}.json" for w in weeks}
+    names = {f"{SEASON}_{int(w):02d}.json" for w in required}
     if {p.name for p in out_dir.glob(f"{SEASON}_*.json")} != names:
-        raise SystemExit("the frozen weeks are not exactly the weeks the manifest requires")
+        raise SystemExit("the frozen weeks are not exactly the weeks the test requires")
+    require_inventory(weeks, schedule, required)
     rows = []
     for key, week in weeks.items():
         path = out_dir / f"{SEASON}_{int(key):02d}.json"
@@ -198,7 +236,7 @@ def load_freezes(receipts: list[dict[str, Any]], schedule: pd.DataFrame, out_dir
             raise SystemExit(f"{path.name}: a calibrator changed after the freeze")
         if {r["game_id"] for r in record["rows"]} != set(week["games"]):
             raise SystemExit(f"{path.name}: frozen games are not exactly the required games")
-        published = published_at(week, receipts)
+        published = published_at(week, fetch)
         for r in record["rows"]:
             game = official.get(r["game_id"])
             if game is None or [game.away_team, game.home_team] != week["games"][r["game_id"]] \
@@ -280,7 +318,7 @@ def decide(graded: pd.DataFrame) -> dict[str, Any]:
     return out
 
 
-def grade(data_dir: Path, receipts: list[dict[str, Any]]) -> dict[str, Any]:
+def grade(data_dir: Path) -> dict[str, Any]:
     schedule = load_schedule(data_dir)
     if schedule.home_score.isna().any():
         raise SystemExit("ONE_LOOK: the regular season is not final; nothing is graded early")
@@ -289,7 +327,7 @@ def grade(data_dir: Path, receipts: list[dict[str, Any]]) -> dict[str, Any]:
     ids = pd.read_csv(data_dir / "players.csv", low_memory=False)[["gsis_id", "pfr_id"]].dropna().drop_duplicates()
     ids = ids[~ids.pfr_id.duplicated(keep=False) & ~ids.gsis_id.duplicated(keep=False)]
     snaps = snaps.merge(ids, left_on="pfr_player_id", right_on="pfr_id", how="left")
-    graded = attach_outcomes(load_freezes(receipts, schedule), stats, snaps, schedule)
+    graded = attach_outcomes(load_freezes(schedule), stats, snaps, schedule)
     graded = require_explained(graded, stats, set(ids.gsis_id.astype(str)))
     return {"can_execute": False, "probability_publishable": False, **decide(graded)}
 
@@ -299,12 +337,9 @@ def main() -> int:
     ap.add_argument("command", choices=("freeze", "grade"))
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--week", type=int)
-    ap.add_argument("--receipts", type=Path)
     args = ap.parse_args()
     if args.command == "grade":
-        if args.receipts is None:
-            ap.error("grade needs --receipts")
-        print(json.dumps(grade(args.data_dir, json.loads(args.receipts.read_text())), indent=1))
+        print(json.dumps(grade(args.data_dir), indent=1))
         return 0
     if args.week is None:
         ap.error("freeze needs --week")
