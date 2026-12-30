@@ -32,7 +32,7 @@ def test_durable_audit_counts_independent_theses_and_exact_artifact_identity():
     assert 'model_artifact_version' in runtime
     assert 'model_artifact_checksum' in runtime
     assert 'calibration_version' in runtime
-    assert 'model_ts >= start or locked >= start' in runtime
+    assert 'quarantined = quarantine_reasons(db, forward)' in runtime
     assert 'route_theses = {_thesis_key(row) for row in eligible}' in runtime
     assert 'artifact_cohorts' in runtime
     assert 'forward_unsettled_n' in runtime

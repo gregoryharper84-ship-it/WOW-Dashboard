@@ -103,6 +103,7 @@ def _fantasy_prediction(index, artifact):
         "event_id": f"NBA:{artifact}:{index}",
         "event_start_time": (NOW - timedelta(hours=1)).isoformat(),
         "model_timestamp": (NOW - timedelta(hours=4)).isoformat(),
+        "locked_at": (NOW - timedelta(hours=4)).isoformat(),
         "player": f"Player {index}",
         "stat_type": "FANTASY_SCORE",
         "line": 30.5,
@@ -150,6 +151,9 @@ def _generic_prediction(index, artifact):
     return {
         "prediction_id": f"g-{artifact}-{index}",
         "event_id": f"WNBA:{artifact}:{index}",
+        "event_start_time": (NOW - timedelta(hours=1)).isoformat(),
+        "model_timestamp": (NOW - timedelta(hours=4)).isoformat(),
+        "locked_at": (NOW - timedelta(hours=4)).isoformat(),
         "player": f"Player {index}",
         "sport": "WNBA",
         "stat_type": "POINTS",
