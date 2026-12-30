@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -110,7 +111,7 @@ def _outcome(result, actual, hit, *, push=False, void=False, **changes):
 def _source(sport="MLB", *, stat=4, team=None, other=None, final=True):
     """Fake official payloads. ``team`` and ``other`` replace the player's team and opponent."""
     def get(url, **_kwargs):
-        if "statsapi.mlb.com" in url:
+        if urlsplit(url).hostname == "statsapi.mlb.com":
             player = {"person": {"id": 1}, "stats": {"pitching": {"gamesStarted": 1, "strikeOuts": stat}}}
             return _Response({
                 "gameData": {
@@ -255,6 +256,21 @@ def test_nfl_teams_must_match_the_canonical_game_id():
 def test_unproven_receipt_holds(change, blocker):
     row, snapshot, outcome = _case()
     assert blocker in _verify(({**row, **change}, snapshot, outcome))["blockers"]
+
+
+def test_snapshot_role_naming_another_player_holds():
+    """The NFL adapter grades the role player, so it must be the frozen player."""
+    case = _case("NFL", line=9.5, outcome=_outcome("HIT", 23, True), role={"player": "Other Player"})
+    source = _source("NFL", stat=23)
+
+    def get(url, **kwargs):
+        response = source(url, **kwargs)
+        response.text = response.text.replace("Test Player", "Other Player")
+        return response
+
+    out = _verify(case, get)
+    assert out["official_recheck"]["official_result"] == "HIT"
+    assert (out["status"], out["blockers"]) == ("HOLD", ["SNAPSHOT_IDENTITY_MISMATCH"])
 
 
 def test_forward_marker_does_not_excuse_a_score_after_the_lock():

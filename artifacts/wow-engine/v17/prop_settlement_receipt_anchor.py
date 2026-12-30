@@ -106,9 +106,12 @@ def _snapshot_teams(sport: str, snapshot: Mapping[str, Any]) -> tuple[str, str] 
 
 
 def _identity_blockers(prediction: Mapping[str, Any], snapshot: Mapping[str, Any]) -> list[str]:
+    # The NFL adapter grades the role player when one is stored.
+    role_player = _mapping(snapshot.get("role_status")).get("player") or snapshot.get("player")
     same = (
         str(prediction.get("event_id") or "") == str(snapshot.get("event_id") or "") != ""
         and settlement._name_key(prediction.get("player")) == settlement._name_key(snapshot.get("player")) != ""
+        and settlement._name_key(prediction.get("player")) == settlement._name_key(role_player)
         and route_key(prediction.get("sport"), prediction.get("stat_type"))
         == route_key(snapshot.get("sport"), snapshot.get("stat_type"))
         and _decimal(prediction.get("line")) is not None
