@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -270,9 +271,8 @@ def test_release_without_receipt_is_a_noop(tmp_path):
     admission.release(tmp_path / "missing.json", store=Store())
 
 
-@pytest.mark.parametrize("workflow", ["wow-v17-chatgpt-engineering-worker.yml",
-                                       "wow-v17-claude-engineering-worker.yml"])
-def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
+def test_chatgpt_worker_admission_runs_trusted_copy_and_binds_incident():
+    workflow = "wow-v17-chatgpt-engineering-worker.yml"
     path = ROOT / ".github/workflows" / workflow
     text = path.read_text()
     steps = yaml.safe_load(text)["jobs"]["multi-agent-engineering"]["steps"]
@@ -345,6 +345,94 @@ def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
     for step in steps:
         if str(step.get("uses", "")).startswith("./.github/actions/"):
             assert "SUPABASE_SERVICE" not in json.dumps(step)
+
+
+def test_claude_worker_gives_the_agent_job_nothing_it_could_write_with():
+    """The boundary of #3376: agent code and write credentials never share a machine.
+
+    A step boundary is not enough. Agents can run Python, so they can read the
+    runner process, and that process holds every secret the job references.
+    """
+    path = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+    flow = yaml.safe_load(path.read_text())
+    jobs = flow["jobs"]
+    assert list(jobs) == ["admit", "multi-agent-engineering", "deliver"]
+    agents = jobs["multi-agent-engineering"]
+    text = json.dumps(agents)
+    assert set(re.findall(r"secrets[.\[]+['\"]?(\w+)", text)) == {
+        "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}
+    assert "wow-engineering-token" not in text and "eng_token" not in text
+    # Its own GitHub token is the workflow default, and that can only read.
+    assert "permissions" not in agents
+    assert flow["permissions"] and set(flow["permissions"].values()) == {"read"}
+    assert "secrets: inherit" not in path.read_text()
+    runs_agent_code = [(name, step["name"]) for name, job in jobs.items() for step in job["steps"]
+                       if str(step.get("uses", "")).endswith("-agent") or "pytest" in step.get("run", "")]
+    assert {job for job, _ in runs_agent_code} == {"multi-agent-engineering"}
+    assert len(runs_agent_code) == 9
+    for name in ("admit", "deliver"):
+        assert jobs[name]["permissions"] == {
+            "actions": "read", "checks": "read", "contents": "read",
+            "issues": "write", "pull-requests": "read"}
+        # A cache is writable by the agent job, so trusted jobs restore none.
+        assert '"cache' not in json.dumps(jobs[name]) and "actions/cache" not in json.dumps(jobs[name])
+
+
+def test_claude_delivery_job_treats_the_agent_job_as_data():
+    path = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+    deliver = yaml.safe_load(path.read_text())["jobs"]["deliver"]
+    steps = {step["name"]: step for step in deliver["steps"]}
+    names = list(steps)
+    # One reader of the raw answers; every other step sees the checked copies.
+    raw = [name for name, step in steps.items()
+           if "needs.multi-agent-engineering.outputs" in json.dumps(step)]
+    assert raw == ["Validate the agent job answers"]
+    assert names.index(raw[0]) < names.index("Mint wow-engineering App token")
+    for name, step in steps.items():
+        # Expressions are pasted into the script before the shell parses it.
+        assert "${{" not in step.get("run", ""), name
+    assert deliver["if"].startswith("always() && ")
+    push = steps["Deliver the exact implementation commit"]["run"]
+    order = [push.index(part) for part in (
+        "CLAUDE_REPAIR_HEAD_MOVED", "verify-evidence", "engineering_trusted_delivery.py import",
+        'engineering_writer_admission.py" resume', 'engineering_fenced_mutation_cli.py"')]
+    assert order == sorted(order)
+    for forbidden in ("git checkout", "git switch", "git merge", "git push", "PYTHONPATH"):
+        assert forbidden not in push
+    download = steps["Receive the implementation commit"]["with"]["path"]
+    assert download == "${{ runner.temp }}/wow-delivery"
+    for name in ("Deliver the exact implementation commit", "Open governed engineering PR"):
+        env = steps[name]["env"]
+        assert env["APP_TOKEN"] == "${{ steps.eng_token.outputs.token }}"
+        assert env["GH_TOKEN"] == "${{ github.token }}"
+        assert env["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+        assert (env["WOW_CAN_EXECUTE"], env["WOW_DRY_RUN_ONLY"]) == ("false", "true")
+        assert "--expected-incident " in steps[name]["run"]
+    release = steps["Release canonical writer admission lease"]
+    assert release["if"] == "always()"
+    assert names.index("Restore canonical writer lease receipt") < names.index(release["name"])
+    # An earlier failure in this job must not leave the lease held.
+    assert steps["Restore canonical writer lease receipt"]["if"] == (
+        "always() && needs.admit.outputs.writer_lease_receipt != ''")
+
+
+def test_claude_lease_receipt_travels_as_a_job_output():
+    path = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+    jobs = yaml.safe_load(path.read_text())["jobs"]
+    admit = {step["name"]: step for step in jobs["admit"]["steps"]}
+    claim = admit["Claim canonical writer admission lease"]
+    assert claim["if"] == "steps.dispatch.outputs.restoration != ''"
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in claim["run"]
+    assert '--incidents "$RESTORATION"' in claim["run"] and "--owner" not in claim["run"]
+    assert jobs["admit"]["outputs"]["writer_lease_receipt"] == "${{ steps.writer_lease.outputs.receipt }}"
+    restore = next(s for s in jobs["deliver"]["steps"]
+                   if s["name"] == "Restore canonical writer lease receipt")
+    assert restore["env"] == {"LEASE_RECEIPT": "${{ needs.admit.outputs.writer_lease_receipt }}"}
+    assert "umask 077" in restore["run"]
+    text = path.read_text()
+    for action in ("claim", "resume", "release"):
+        assert text.count(f'engineering_writer_admission.py" {action}') == 1
+    assert 'engineering_writer_admission.py" renew' not in text
 
 
 def test_adoption_workflow_passes_service_key_fallback_and_dry_run_env():

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.worker_workflow_view import job_steps, resolved_text
+
 ROOT = Path(__file__).resolve().parents[2]
 DISPATCHER = ROOT / ".github/workflows/wow-v17-engineering-provider-dispatcher.yml"
 REPO = "test/repo"
@@ -234,7 +236,7 @@ def test_worker_gates_anthropic_auth_after_provider_admission():
     # Non-invoked admission holds (provider_invoked=false, mode!=INFERENCE_AVAILABLE)
     # must skip Verify Anthropic authentication so claude_free_run excludes them
     # from the 2-run UTC daily cap without weakening genuine auth-failure evidence.
-    worker = (ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
+    worker = resolved_text(ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml")
     admission_pos = worker.index("- name: Recheck anthropic provider breaker under the global writer mutex")
     auth_pos = worker.index("- name: Verify Anthropic authentication")
     lead_pos = worker.index("- name: Engineering Lead agent")
@@ -260,24 +262,26 @@ def _worker_step_names():
 
 def _native_job(run_id, *, auth, agents, job_conclusion="failure"):
     """Build the authentic native jobs API payload for one worker outcome."""
-    steps = []
-    for name in _worker_step_names():
-        if name == "Verify Anthropic authentication":
-            conclusion = auth
-        elif name.endswith("agent"):
-            conclusion = agents
-        elif name == "Enforce actionable repair delivery":
-            conclusion = "success" if job_conclusion == "success" else "failure"
-        else:
-            conclusion = "success"
-        steps.append({"name": name, "status": "completed", "conclusion": conclusion})
-    return {"total_count": 1, "jobs": [{
-        "run_id": run_id,
-        "name": JOB_NAME,
-        "status": "completed",
-        "conclusion": job_conclusion,
-        "steps": steps,
-    }]}
+    stopped = auth == "skipped" and agents == "skipped"
+    rows = []
+    for job, suffix in (("admit", " admission"), ("multi-agent-engineering", ""), ("deliver", " delivery")):
+        steps = []
+        for name in job_steps(WORKER, job):
+            if name == "Verify Anthropic authentication":
+                conclusion = auth
+            elif name.endswith("agent"):
+                conclusion = agents
+            elif name == "Enforce actionable repair delivery":
+                conclusion = "success" if job_conclusion == "success" else "failure"
+            else:
+                conclusion = "success"
+            steps.append({"name": name, "status": "completed", "conclusion": conclusion})
+        outcome = ("failure" if any(s["conclusion"] == "failure" for s in steps) else "success")
+        if suffix == "" and stopped:
+            steps, outcome = [], "skipped"  # the agent job never started
+        rows.append({"run_id": run_id, "name": JOB_NAME + suffix, "status": "completed",
+                     "conclusion": outcome, "steps": steps})
+    return {"total_count": 3, "jobs": rows}
 
 
 def test_native_job_fixture_matches_worker_steps():
@@ -286,11 +290,12 @@ def test_native_job_fixture_matches_worker_steps():
     assert names.count("Verify Anthropic authentication") == 1
     assert names.count("Engineering Lead agent") == 1
     assert names.count("Enforce actionable repair delivery") == 1
-    hold = _native_job(951, auth="skipped", agents="skipped")["jobs"][0]
-    assert hold["name"] == JOB_NAME and hold["conclusion"] == "failure"
-    by_name = {s["name"]: s["conclusion"] for s in hold["steps"]}
-    assert by_name["Verify Anthropic authentication"] == "skipped"
-    assert all(by_name[n] == "skipped" for n in names if n.endswith("agent"))
+    hold = _native_job(951, auth="skipped", agents="skipped")["jobs"]
+    assert [(j["name"], j["conclusion"]) for j in hold] == [
+        (JOB_NAME + " admission", "success"), (JOB_NAME, "skipped"), (JOB_NAME + " delivery", "failure")]
+    # No step outside the agent job looks like an inference step to the dispatcher.
+    assert not [s["name"] for j in hold for s in j["steps"]
+                if s["name"].endswith("agent") or "Anthropic authentication" in s["name"]]
 
 
 def test_native_admission_hold_skips_auth_and_agents_and_does_not_consume_cap():
@@ -357,7 +362,7 @@ def test_combined_revision_proves_skip_auth_hold_and_multiline_triage_gate(tmp_p
        values while incident/schema violations still fail closed.
     """
     import sys
-    worker = WORKER.read_text(encoding="utf-8")
+    worker = resolved_text(WORKER)
     auth_block = worker.split("      - name: Verify Anthropic authentication\n", 1)[1].split(
         "      - name: Engineering Lead agent\n", 1)[0]
     assert "if: steps.selection.outputs.mode == 'CHECK_TARGET' && steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in auth_block
@@ -451,6 +456,7 @@ def test_combined_revision_proves_skip_auth_hold_and_multiline_triage_gate(tmp_p
 def _native_triage_job(run_id):
     """Native job shape of failed run 50420568744: auth + Lead ran, triage
     normalization failed, then the delivery gate failed."""
+    # That run predates the three-job split, so its evidence is one job.
     steps = []
     for name in _worker_step_names():
         if name == "Verify Anthropic authentication":

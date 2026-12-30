@@ -13,6 +13,8 @@ import json
 import sys
 from pathlib import Path
 
+from tests.worker_workflow_view import resolved_text
+
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "artifacts/wow-engine/v17/engineering_inference_independence.py"
 FAILOVER_PATH = ROOT / "artifacts/wow-engine/v17/engineering_provider_failover.py"
@@ -213,7 +215,7 @@ def test_every_inference_stage_is_gated_on_available_routing():
 
 
 def test_claude_fallback_worker_uses_the_same_inference_independence():
-    steps = _steps(CLAUDE_WORKFLOW.read_text())
+    steps = _steps(resolved_text(CLAUDE_WORKFLOW))
     gate = "steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'"
     for name in (
         "Engineering Lead agent",

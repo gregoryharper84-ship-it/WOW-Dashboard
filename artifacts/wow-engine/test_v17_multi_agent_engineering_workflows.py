@@ -3,6 +3,8 @@ from pathlib import Path
 import yaml
 
 
+from tests.worker_workflow_view import resolved_text
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / ".github/workflows/wow-v17-chatgpt-engineering-worker.yml"
 CLAUDE_WORKER = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
@@ -113,7 +115,7 @@ def test_both_engineering_providers_emit_exact_head_governance_receipts() -> Non
         CLAUDE_WORKER: "wow-v17-claude-engineering-worker",
     }
     for path, workflow_name in expected_names.items():
-        text = path.read_text()
+        text = resolved_text(path)
         assert "Write exact-head governance receipt" in text
         assert "Upload exact-head governance receipt" in text
         assert 'echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"' in text

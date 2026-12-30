@@ -109,19 +109,58 @@ def import_commit(*, source: Path, bundle: Path, dest: Path, head_sha: str,
     return paths
 
 
+# One line, no markup: these values end up in PR bodies, comments and receipts
+# that other automation parses line by line.
+ANSWER = re.compile(r"[A-Za-z0-9_.:/#-]{0,120}\Z")
+FREE_TEXT = frozenset({"acceleration_next_action", "acceleration_advancement"})
+
+
+def write_answers(raw: str, output: Path) -> bool:
+    """Copy the agent job's outputs to step outputs; blank whatever is not plain.
+
+    The two free-text fields are reduced to one plain line instead.
+
+    Returns False when an answer that steers delivery had to be blanked.
+    """
+    try:
+        answers = json.loads(raw or "null")
+        answers = {} if answers is None else answers
+    except ValueError:
+        return False
+    if (not isinstance(answers, dict)
+            or any(not re.fullmatch(r"[a-z][a-z_]{0,60}", key) or not isinstance(value, str)
+                   for key, value in answers.items())):
+        return False
+    for key in FREE_TEXT & answers.keys():
+        answers[key] = re.sub(r"[^A-Za-z0-9_.:/#,-]+", " ", answers[key]).strip()[:120]
+    bad = {key for key in answers.keys() - FREE_TEXT if not ANSWER.fullmatch(answers[key])}
+    with output.open("a", encoding="utf-8") as handle:
+        for key, value in answers.items():
+            handle.write(f"{key}={'' if key in bad else value}\n")
+    return not bad
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("answers")
+    importer = actions.add_parser("import")
     for name in ("source", "bundle", "dest"):
-        parser.add_argument(f"--{name}", required=True, type=Path)
+        importer.add_argument(f"--{name}", required=True, type=Path)
     for name in ("head-sha", "base-sha", "message"):
-        parser.add_argument(f"--{name}", required=True)
-    args = parser.parse_args()
+        importer.add_argument(f"--{name}", required=True)
+    args = vars(parser.parse_args())
+    if args.pop("action") == "answers":
+        if not write_answers(os.environ["AGENT_ANSWERS"], Path(os.environ["GITHUB_OUTPUT"])):
+            print("::error::DELIVERY_AGENT_ANSWERS_INVALID")
+            return 1
+        return 0
     try:
-        paths = import_commit(**vars(args))
+        paths = import_commit(**args)
     except DeliveryHold as error:
         print(f"::error::{error}")
         return 1
-    print(json.dumps({"status": "DELIVERY_COMMIT_ACCEPTED", "head_sha": args.head_sha,
+    print(json.dumps({"status": "DELIVERY_COMMIT_ACCEPTED", "head_sha": args["head_sha"],
                       "files": len(paths), "can_execute": False}, sort_keys=True))
     return 0
 

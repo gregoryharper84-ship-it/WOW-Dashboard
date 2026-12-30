@@ -111,7 +111,7 @@ def test_worker_route_shell_execution_is_fail_closed(
     if shutil.which("bash") is None or shutil.which("jq") is None:
         pytest.skip("Bash and JQ are required by protected GitHub runner")
     doc = yaml.safe_load((WORKFLOW_DIR / workflow).read_text())
-    job = doc["jobs"]["multi-agent-engineering"]
+    job = doc["jobs"].get("admit") or doc["jobs"]["multi-agent-engineering"]
     step = next(s for s in job["steps"] if s.get("name") == "Build live dual-stream dispatch plan")
     source = step["run"]
     begin = source.index('if [ -n "${TARGET_INCIDENT:-}" ]; then')
@@ -170,7 +170,7 @@ def test_controller_eligible_p0_token_controls_worker_standard_fence(workflow, t
     import subprocess
 
     doc = yaml.safe_load((WORKFLOW_DIR / workflow).read_text())
-    job = doc["jobs"]["multi-agent-engineering"]
+    job = doc["jobs"].get("admit") or doc["jobs"]["multi-agent-engineering"]
     step = next(s for s in job["steps"] if s.get("name") == "Build live dual-stream dispatch plan")
     source = step["run"]
     begin = source.index('if [ -n "${TARGET_INCIDENT:-}" ]; then')

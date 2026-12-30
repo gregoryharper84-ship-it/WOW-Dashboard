@@ -24,18 +24,20 @@ WORKFLOWS = {
     "anthropic": (ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml", "claude"),
 }
 STEP_NAME = "Normalize Implementation result"
+# The Claude worker commits in the agent job and pushes from the delivery job.
+DELIVERY_STEP = "Deliver the exact implementation commit"
 TOKEN = "test-token"
 REPO = "o/r"
 
 
-def _step_script(workflow: Path) -> str:
+def _step_script(workflow: Path, name: str = STEP_NAME) -> str:
     doc = yaml.safe_load(workflow.read_text())
     for job in doc["jobs"].values():
         for step in job.get("steps", []):
-            if step.get("name") == STEP_NAME:
+            if step.get("name") == name:
                 assert "${{" not in step["run"]
                 return step["run"]
-    raise AssertionError(f"{STEP_NAME} missing from {workflow.name}")
+    raise AssertionError(f"{name} missing from {workflow.name}")
 
 
 def _git(cwd: Path, *args: str, env: dict | None = None) -> str:
@@ -160,12 +162,51 @@ def _run(provider: str, work: Path, env: dict, changed: bool, *,
             "PATH": f"{bin_dir}:{env['PATH']}",
         }
     )
-    proc = subprocess.run(
-        ["bash", "-c", _step_script(workflow)],
-        cwd=work, env=step_env, capture_output=True, text=True,
-    )
+    if provider == "anthropic":
+        proc = _run_two_jobs(workflow, work, step_env, out)
+    else:
+        proc = subprocess.run(
+            ["bash", "-c", _step_script(workflow)],
+            cwd=work, env=step_env, capture_output=True, text=True,
+        )
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
     return proc, outputs, f"wow-engineering/fenced-823-1-{prefix}-99-1"
+
+
+def _run_two_jobs(workflow: Path, work: Path, step_env: dict, out: Path):
+    """Run the agent job's commit step, then the delivery job's push step.
+
+    The second step runs in a clean checkout of main on "another machine": the
+    only things carried over are the bundle and the first step's outputs.
+    """
+    secrets = ("APP_TOKEN", "GH_TOKEN")
+    agent_env = {k: v for k, v in step_env.items() if k not in secrets}
+    trusted = work.parent / "trusted"
+    subprocess.run(["git", "clone", "-q", str(work), str(trusted)], check=True, env=agent_env)
+    bare = _git(work, "remote", "get-url", "origin", env=agent_env).strip()
+    _git(trusted, "remote", "set-url", "origin", bare, env=agent_env)
+    lease = Path(step_env["RUNNER_TEMP"]) / "wow-writer-lease.json"
+    held = lease.read_text()
+    lease.unlink()  # the agent job never sees the lease receipt
+    proc = subprocess.run(["bash", "-c", _step_script(workflow)], cwd=work, env=agent_env,
+                          capture_output=True, text=True)
+    lease.write_text(held)
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+    if proc.returncode or outputs.get("changed") != "true":
+        return proc
+    engine = trusted / "artifacts/wow-engine/v17"
+    source = ROOT / "artifacts/wow-engine/v17/engineering_trusted_delivery.py"
+    # The real verifier; only the remote differs, so the push lands in the sandbox.
+    (engine / source.name).write_text(source.read_text().replace(
+        'f"https://github.com/{REPO}"', repr(bare)))
+    admission = Path(step_env["RUNNER_TEMP"]) / "wow-writer-admission"
+    (admission / "engineering_writer_admission.py").write_text(
+        "import sys\nassert sys.argv[1:3] == ['resume', '--receipt']\n")
+    return subprocess.run(
+        ["bash", "-c", _step_script(workflow, DELIVERY_STEP)], cwd=trusted,
+        env={**step_env, "INCIDENT": "823", "HEAD_SHA": outputs["head_sha"],
+             "GITHUB_WORKSPACE": str(trusted)},
+        capture_output=True, text=True)
 
 
 def _calls(work: Path):
@@ -204,7 +245,8 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
         "WOW_CAN_EXECUTE": "false", "WOW_DRY_RUN_ONLY": "true",
         "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
     }
-    assert call["cwd"] == str(work)
+    assert call["cwd"] == str(work if provider == "openai"
+                              else work.parent / "runner_temp/wow-delivery-repository")
     assert _verify_calls(work) == []
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
@@ -222,6 +264,8 @@ def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
         (target / "module.py").write_text("x = 3\n")
     else:
         target = work
+        # The PR branch exists; the delivery job reads its head again.
+        _git(work, "push", "-q", "origin", f"{repair_sha}:refs/heads/{branch}", env=env)
         (work / "module.py").write_text("x = 3\n")
     proc, outputs, _ = _run(
         provider, work, env, True,
@@ -239,7 +283,8 @@ def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
     assert call["args"]["repair_sha"] == repair_sha
     assert call["args"]["expected_incident"] == 823
     assert call["args"]["receipt"] == str(work.parent / "runner_temp" / "wow-writer-lease.json")
-    assert call["cwd"] == str(target)
+    assert call["cwd"] == str(target if provider == "openai"
+                              else work.parent / "runner_temp/wow-delivery-repository")
     verify_calls = _verify_calls(work)
     assert len(verify_calls) == 1
     assert "verify-evidence" in verify_calls[0]
@@ -300,6 +345,40 @@ def test_reported_no_change_does_not_push(provider, sandbox):
     proc, outputs, branch = _run(provider, work, env, changed=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert outputs["changed"] == "false"
-    assert outputs["branch"] == ""
+    assert outputs.get("branch", "") == ""
     assert _calls(work) == []
+    assert _git(bare, "branch", "--list", branch, env=env).strip() == ""
+
+
+def test_repair_stops_when_somebody_pushed_while_the_agents_ran(sandbox):
+    """Ported from #3379: the PR head moves between the claim and the delivery."""
+    work, bare, env = sandbox
+    old = _git(work, "rev-parse", "HEAD", env=env).strip()
+    branch = "wow-engineering/fenced-823-1-claude-99-1"
+    rival = work.parent / "rival"
+    subprocess.run(["git", "clone", "-q", str(work), str(rival)], check=True, env=env)
+    (rival / "rival.txt").write_text("rival\n")
+    _git(rival, "add", "-A", env=env)
+    _git(rival, "commit", "-qm", "rival", env=env)
+    moved = _git(rival, "rev-parse", "HEAD", env=env).strip()
+    _git(rival, "push", "-q", str(bare), f"HEAD:refs/heads/{branch}", env=env)
+    (work / "module.py").write_text("x = 3\n")
+    proc, outputs, _ = _run("anthropic", work, env, True, repair_branch=branch,
+                            repair_sha=old, repair_pr=2158)
+    assert proc.returncode != 0
+    assert "CLAUDE_REPAIR_HEAD_MOVED" in proc.stdout
+    assert _calls(work) == [] and _verify_calls(work) == []
+    assert "branch" not in outputs
+    assert _git(bare, "rev-parse", f"refs/heads/{branch}", env=env).strip() == moved
+
+
+def test_delivery_refuses_a_commit_that_touches_workflows(sandbox):
+    work, bare, env = sandbox
+    flow = work / ".github/workflows/x.yml"
+    flow.parent.mkdir(parents=True)
+    flow.write_text("on: push\n")
+    proc, outputs, branch = _run("anthropic", work, env, True)
+    assert proc.returncode != 0
+    assert "DELIVERY_PATH_DENIED" in proc.stdout
+    assert _calls(work) == [] and "branch" not in outputs
     assert _git(bare, "branch", "--list", branch, env=env).strip() == ""

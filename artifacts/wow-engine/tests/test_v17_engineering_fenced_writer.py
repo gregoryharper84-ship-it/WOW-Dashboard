@@ -706,3 +706,54 @@ def test_writer_migration_has_no_postgres_invalid_regex_repetition_count():
     assert "p_owner_id ~ '^[A-Za-z0-9:._/-]+$'" in sql
     assert "length(p_owner_id) BETWEEN 8 AND 256" in sql
     assert "{8,256}" not in sql
+
+
+def test_repair_push_loses_a_race_without_overwriting_the_other_push(tmp_path, monkeypatch):
+    """The branch moves after the last check and before the push reaches GitHub.
+
+    Real git against a local repository. The other push must survive, and the
+    unresolved intent must stay readback-only: a second try sends nothing.
+    """
+    def git(cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+                              cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    remote, ours, rival = (tmp_path / name for name in ("remote", "ours", "rival"))
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "clone", "-q", str(remote), str(ours)], check=True, capture_output=True)
+    branch = "wow-engineering/fenced-1739-1-claude-99-1"
+    git(ours, "commit", "-q", "--allow-empty", "-m", "old")
+    old = git(ours, "rev-parse", "HEAD")
+    git(ours, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    subprocess.run(["git", "clone", "-q", "-b", branch, str(remote), str(rival)], check=True)
+    git(rival, "commit", "-q", "--allow-empty", "-m", "rival")
+    moved = git(rival, "rev-parse", "HEAD")
+    git(ours, "commit", "-q", "--allow-empty", "-m", "repair")
+    new = git(ours, "rev-parse", "HEAD")
+    monkeypatch.chdir(ours)
+
+    def head():
+        return git(remote, "rev-parse", f"refs/heads/{branch}")
+
+    pushes = []
+
+    class Writer(GitHubAppWriter):
+        def preflight(self, intent):
+            assert head() in (old, moved)
+
+        def _assert_local_push_target(self, intent):
+            pushes.append(intent.sha)
+            git(rival, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+
+        def exact_readback(self, intent):
+            return head() == intent.sha
+
+    intent = replace(make(operation="PUSH_REF"), operation="REPAIR_REF", branch=branch,
+                     sha=new, repair_pr=2158, repair_sha=old, draft=True)
+    gateway = Gateway(Store(), Writer("token"))
+    with pytest.raises(FencingHold, match="GITHUB_MUTATION_OUTCOME_UNKNOWN"):
+        gateway.deliver(intent)
+    assert head() == moved
+    with pytest.raises(FencingHold, match="GITHUB_MUTATION_RECONCILIATION_REQUIRED"):
+        gateway.deliver(intent)
+    assert head() == moved and pushes == [new]

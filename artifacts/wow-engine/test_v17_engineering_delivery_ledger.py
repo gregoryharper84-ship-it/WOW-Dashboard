@@ -241,8 +241,9 @@ def test_every_code_the_worker_can_emit_is_accepted():
 def test_receipt_contract_matches_the_worker_that_writes_it():
     source = WORKER.read_text()
     jobs = yaml.safe_load(source)["jobs"]
-    assert [j["name"] for j in jobs.values()] == [dl.JOB_NAME]
-    step, = [s for s in jobs["multi-agent-engineering"]["steps"] if s.get("name") == dl.RECEIPT_STEP]
+    assert [j["name"] for j in jobs.values()] == [
+        dl.JOB_NAME + " admission", dl.JOB_NAME, dl.JOB_NAME + " delivery"]
+    step, = [s for s in jobs["deliver"]["steps"] if s.get("name") == dl.RECEIPT_STEP]
     assert set(re.findall(r"^- ([a-z_]+): ", step["run"], re.MULTILINE)) == set(BASE)
 
 

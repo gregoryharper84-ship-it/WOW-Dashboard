@@ -35,12 +35,14 @@ on:
         type: string
         default: UNVERIFIED
 
+# Source writes use only the Engineering App token, which exists only in the
+# trusted jobs. No job's own GitHub token can write source or pull requests.
 permissions:
   actions: read
   checks: read
-  contents: write
-  pull-requests: write
-  issues: write
+  contents: read
+  issues: read
+  pull-requests: read
 
 concurrency:
   # Same global writer mutex. queue: max is GitHub's native pending cap
@@ -49,13 +51,46 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
+# Three jobs, three machines (#3376):
+#   admit                    trusted. Selects the incident, claims the writer lease.
+#   multi-agent-engineering  runs agents and the code they write. No database key,
+#                            no App token, read-only GitHub token.
+#   deliver                  trusted. Never runs agent code: checks one commit, then
+#                            pushes, opens the PR, releases the lease and reports.
+# Everything the agent job hands over is untrusted data. The job names are read by
+# the dispatcher and by engineering_provider_worker_admission.logical_worker_job.
 jobs:
-  multi-agent-engineering:
-    name: WOW V17 Claude fallback engineering team
+  admit:
+    name: WOW V17 Claude fallback engineering team admission
     if: github.ref == 'refs/heads/main' && github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 25
     environment: wow-engineering
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+    outputs:
+      amrt_cycle_outcome: ${{ steps.amrt_cycle.outcome }}
+      deterministic_survival_lane: ${{ steps.deterministic_survival.outputs.lane }}
+      dispatch_acceleration: ${{ steps.dispatch.outputs.acceleration }}
+      dispatch_lease_group: ${{ steps.dispatch.outputs.lease_group }}
+      dispatch_queue_depth: ${{ steps.dispatch.outputs.queue_depth }}
+      dispatch_restoration: ${{ steps.dispatch.outputs.restoration }}
+      provider_admission_mode: ${{ steps.provider_admission.outputs.mode }}
+      repair_target_bound: ${{ steps.repair_target.outputs.bound }}
+      repair_target_branch: ${{ steps.repair_target.outputs.branch }}
+      repair_target_head_sha: ${{ steps.repair_target.outputs.head_sha }}
+      repair_target_pr_number: ${{ steps.repair_target.outputs.pr_number }}
+      safety_expires_at: ${{ steps.safety.outputs.expires_at }}
+      safety_lease_epoch: ${{ steps.safety.outputs.lease_epoch }}
+      safety_lease_json: ${{ steps.safety.outputs.lease_json }}
+      safety_worker_id: ${{ steps.safety.outputs.worker_id }}
+      safety_worker_mode: ${{ steps.safety.outputs.worker_mode }}
+      selection_mode: ${{ steps.selection.outputs.mode }}
+      writer_lease_receipt: ${{ steps.writer_lease.outputs.receipt }}
 
     steps:
       - name: Checkout exact dispatch SHA (no persisted credential)
@@ -99,12 +134,12 @@ jobs:
             exit 1
           fi
 
+      # No pip cache in the trusted jobs: any job on main, the agent job too, can
+      # write one.
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: artifacts/wow-engine/requirements.txt
 
       - name: Install validation dependencies
         run: |
@@ -325,6 +360,7 @@ jobs:
         run: python artifacts/wow-engine/v17/engineering_remote_fallback.py guard
 
       - name: Claim canonical writer admission lease
+        id: writer_lease
         if: steps.dispatch.outputs.restoration != ''
         shell: bash
         env:
@@ -353,21 +389,7 @@ jobs:
             --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
             --incidents "$RESTORATION" \
             --group "${LEASE_GROUP:-GLOBAL}"
-
-      - name: Checkout exact existing repair head under fence
-        if: steps.repair_target.outputs.bound == 'true'
-        shell: bash
-        env:
-          REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
-          REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
-        run: |
-          set -euo pipefail
-          git fetch origin "refs/heads/${REPAIR_BRANCH}:refs/remotes/origin/${REPAIR_BRANCH}"
-          test "$(git rev-parse "refs/remotes/origin/${REPAIR_BRANCH}")" = "$REPAIR_SHA" || {
-            echo "::error::CLAUDE_REPAIR_HEAD_MOVED"; exit 1;
-          }
-          git switch --detach "$REPAIR_SHA"
-          echo "Same-branch Claude repair bound to ${REPAIR_BRANCH}@${REPAIR_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          echo "receipt=$(jq -c . "$RUNNER_TEMP/wow-writer-lease.json")" >> "$GITHUB_OUTPUT"
 
       - name: Initialize persistent-worker safety state
         id: safety
@@ -478,6 +500,7 @@ jobs:
           echo "worker_id=$worker_id" >> "$GITHUB_OUTPUT"
           echo "expires_at=$expires_at" >> "$GITHUB_OUTPUT"
           echo "worker_mode=RUNNING" >> "$GITHUB_OUTPUT"
+          echo "lease_json=$(jq -c . artifacts/wow-engine/v17/.agent-handoff/lease.json)" >> "$GITHUB_OUTPUT"
 
       - name: Classify exact restoration selection before provider authentication
         id: selection
@@ -577,8 +600,115 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "lane=RAN" >> "$GITHUB_OUTPUT"
 
+      # Read-only half of the AMRT step: is this incident admitted, and what should
+      # the Implementation agent know? The ledger write happens in the delivery job.
+      # A refusal closes the mutation gate; diagnosis may still run.
+      - name: Check AMRT admission and publish agent guidance
+        id: amrt_cycle
+        if: steps.dispatch.outputs.restoration != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AMRT_PHASE: CYCLE
+          AMRT_SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
+          AMRT_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+          AMRT_WORKER_ID: ${{ steps.safety.outputs.worker_id }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: PYTHONPATH=artifacts/wow-engine python artifacts/wow-engine/v17/amrt_protected_worker_adoption.py
+
+      - name: Hand the dispatch packet to the agent job
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-v17-agent-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+          path: artifacts/wow-engine/v17/.agent-handoff/
+
+  multi-agent-engineering:
+    name: WOW V17 Claude fallback engineering team
+    needs: admit
+    if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    environment: wow-engineering
+    outputs:
+      acceleration_advancement: ${{ steps.acceleration.outputs.advancement }}
+      acceleration_next_action: ${{ steps.acceleration.outputs.next_action }}
+      architect_decision: ${{ steps.architect.outputs.decision }}
+      impl_changed: ${{ steps.impl.outputs.changed }}
+      impl_head_sha: ${{ steps.impl.outputs.head_sha }}
+      impl_incident: ${{ steps.impl.outputs.incident }}
+      impl_outcome: ${{ steps.impl.outcome }}
+      impl_risk: ${{ steps.impl.outputs.risk }}
+      implementation_agent_outcome: ${{ steps.implementation_agent.outcome }}
+      lead_action: ${{ steps.lead.outputs.action }}
+      lead_incident: ${{ steps.lead.outputs.incident }}
+      mutation_gate_allowed: ${{ steps.mutation_gate.outputs.allowed }}
+      mutation_gate_outcome: ${{ steps.mutation_gate.outcome }}
+      qa_decision: ${{ steps.qa.outputs.decision }}
+      regression_status: ${{ steps.regression.outputs.status }}
+      review_decision: ${{ steps.review.outputs.decision }}
+      specialist_hypothesis: ${{ steps.specialist.outputs.hypothesis }}
+      specialist_incident: ${{ steps.specialist.outputs.incident }}
+      specialist_subagent: ${{ steps.specialist.outputs.subagent }}
+      triage_incident: ${{ steps.triage.outputs.incident }}
+      triage_outcome: ${{ steps.triage.outcome }}
+      triage_repairable: ${{ steps.triage.outputs.repairable }}
+      triage_risk: ${{ steps.triage.outputs.risk }}
+
+    steps:
+      - name: Checkout exact dispatch SHA (no persisted credential)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: artifacts/wow-engine/requirements.txt
+
+      - name: Install validation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r artifacts/wow-engine/requirements.txt
+          pip install PyYAML openapi-spec-validator
+          python artifacts/wow-engine/v17/engineering_agent_team.py self-check
+          python artifacts/wow-engine/v17/engineering_dispatch_queue.py validate \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json
+
+      - name: Receive the dispatch packet
+        uses: actions/download-artifact@v4
+        with:
+          name: wow-v17-agent-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/wow-engine/v17/.agent-handoff/
+
+      - name: Checkout exact existing repair head under fence
+        if: needs.admit.outputs.repair_target_bound == 'true'
+        shell: bash
+        env:
+          REPAIR_SHA: ${{ needs.admit.outputs.repair_target_head_sha }}
+          REPAIR_BRANCH: ${{ needs.admit.outputs.repair_target_branch }}
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/${REPAIR_BRANCH}:refs/remotes/origin/${REPAIR_BRANCH}"
+          test "$(git rev-parse "refs/remotes/origin/${REPAIR_BRANCH}")" = "$REPAIR_SHA" || {
+            echo "::error::CLAUDE_REPAIR_HEAD_MOVED"; exit 1;
+          }
+          git switch --detach "$REPAIR_SHA"
+          echo "Same-branch Claude repair bound to ${REPAIR_BRANCH}@${REPAIR_SHA}" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify Anthropic authentication
-        if: steps.selection.outputs.mode == 'CHECK_TARGET' && steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
+        if: needs.admit.outputs.selection_mode == 'CHECK_TARGET' && needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -589,18 +719,9 @@ jobs:
             exit 1
           fi
 
-      - name: Renew canonical writer lease before Engineering Lead agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: Engineering Lead agent
         id: lead_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -625,7 +746,7 @@ jobs:
         shell: bash
         env:
           RESULT: ${{ steps.lead_agent.outputs.structured_output }}
-          EXPECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
+          EXPECTED_INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
         run: |
           set -euo pipefail
           action=$(jq -r '.action' <<<"$RESULT")
@@ -643,18 +764,9 @@ jobs:
           mkdir -p artifacts/wow-engine/v17/.agent-handoff
           printf '%s\n' "$RESULT" > artifacts/wow-engine/v17/.agent-handoff/lead.json
 
-      - name: Renew canonical writer lease before Acceleration evidence / triage agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: Acceleration evidence / triage agent
         id: acceleration_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.dispatch.outputs.acceleration != ''
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' && needs.admit.outputs.dispatch_acceleration != ''
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -677,7 +789,7 @@ jobs:
         shell: bash
         env:
           RESULT: ${{ steps.acceleration_agent.outputs.structured_output }}
-          EXPECTED_INCIDENT: ${{ steps.dispatch.outputs.acceleration }}
+          EXPECTED_INCIDENT: ${{ needs.admit.outputs.dispatch_acceleration }}
         run: |
           set -euo pipefail
           incident=$(jq -r '.incident_id' <<<"$RESULT")
@@ -694,18 +806,9 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$RESULT" > artifacts/wow-engine/v17/.agent-handoff/acceleration.json
 
-      - name: Renew canonical writer lease before Research / Root-Cause Triage agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: Research / Root-Cause Triage agent
         id: triage_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.lead.outputs.action == 'REPAIR'
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' && steps.lead.outputs.action == 'REPAIR'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -751,18 +854,9 @@ jobs:
           echo "subagent=$(jq -r '.subagent' <<<"$route")" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$route" > artifacts/wow-engine/v17/.agent-handoff/specialist-route.json
 
-      - name: Renew canonical writer lease before Specialist diagnostic subagent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: Specialist diagnostic subagent
         id: specialist_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.lead.outputs.action == 'REPAIR'
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' && steps.lead.outputs.action == 'REPAIR'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -812,6 +906,7 @@ jobs:
       - name: Enforce mutation safety gate
         id: mutation_gate
         if: >-
+          needs.admit.outputs.amrt_cycle_outcome != 'failure' &&
           steps.triage.outputs.repairable == 'true' &&
           (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
            steps.specialist.outputs.hypothesis == 'NARROWED') &&
@@ -821,10 +916,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
-          EXPECTED_EPOCH: ${{ steps.safety.outputs.lease_epoch }}
-          EXPECTED_WORKER: ${{ steps.safety.outputs.worker_id }}
-          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+          EXPECTED_INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
+          EXPECTED_EPOCH: ${{ needs.admit.outputs.safety_lease_epoch }}
+          EXPECTED_WORKER: ${{ needs.admit.outputs.safety_worker_id }}
+          LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group }}
         run: |
           set -euo pipefail
           marker="<!-- WOW_DUAL_STREAM_HEARTBEAT:${LEASE_GROUP:-GLOBAL} -->"
@@ -860,48 +955,10 @@ jobs:
           PY
           echo "allowed=true" >> "$GITHUB_OUTPUT"
 
-      # Use a separate authenticated protected-main checkout: Claude's repair
-      # worktree can be detached at an untrusted PR head at this point.
-      - name: Checkout protected AMRT integration source
-        if: steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main'
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          path: .wow-v17-protected-amrt
-          persist-credentials: false
-
-      - name: Record lease-fenced AMRT specialist decisions
-        if: steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ steps.eng_token.outputs.token }}
-          AMRT_SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
-          AMRT_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
-          AMRT_WORKER_ID: ${{ steps.safety.outputs.worker_id }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          # Same service-role credential under either name; only the second is set.
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_CAN_EXECUTE: "false"
-          WOW_DRY_RUN_ONLY: "true"
-        run: |
-          set -euo pipefail
-          test "$(git -C .wow-v17-protected-amrt rev-parse HEAD)" = "$GITHUB_SHA"
-          PYTHONPATH=".wow-v17-protected-amrt/artifacts/wow-engine" \
-            python .wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_protected_worker_adoption.py
-
-      - name: Renew canonical writer lease before Implementation agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: Implementation agent
         id: implementation_agent
         if: >-
-          steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' &&
+          needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' &&
           steps.mutation_gate.outputs.allowed == 'true' &&
           steps.triage.outputs.repairable == 'true' &&
           (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
@@ -916,7 +973,7 @@ jobs:
           permission_profile: ":workspace"
           prompt: |
             You are the WOW V17 ENGINEERING_AGENT running on Anthropic/Claude fallback tooling
-            and hold the single implementation lease for domain group ${{ steps.dispatch.outputs.lease_group }}.
+            and hold the single implementation lease for domain group ${{ needs.admit.outputs.dispatch_lease_group }}.
             Read .agents/skills/wow-engineering-implementation-agent/SKILL.md,
             .agents/skills/wow-replit-patch-governor/SKILL.md,
             artifacts/wow-engine/v17/.agent-handoff/triage.json, and
@@ -929,9 +986,9 @@ jobs:
             reason and required evidence instead of writing code.
             Implement only the proven root cause and acceptance criteria. Do not diagnose another
             incident, edit .github/workflows/**, or touch .agent-handoff/**.
-            If repair target is bound (${{ steps.repair_target.outputs.bound }}), edit the
-            existing original PR #${{ steps.repair_target.outputs.pr_number }} at exact
-            head ${{ steps.repair_target.outputs.head_sha }}. Keep its original branch;
+            If repair target is bound (${{ needs.admit.outputs.repair_target_bound }}), edit the
+            existing original PR #${{ needs.admit.outputs.repair_target_pr_number }} at exact
+            head ${{ needs.admit.outputs.repair_target_head_sha }}. Keep its original branch;
             never replace the PR, alter another incident, or delete/skip failing tests.
             Run the narrowest reproduction first and relevant regressions. Preserve can_execute=false,
             DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true, exact typed failures, exact-once
@@ -944,20 +1001,10 @@ jobs:
         shell: bash
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
-          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
-          GH_TOKEN: ${{ github.token }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-          WOW_CAN_EXECUTE: "false"
-          WOW_DRY_RUN_ONLY: "true"
-          WOW_ENGINEERING_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group || 'GLOBAL' }}
           EXPECTED_INCIDENT: ${{ steps.triage.outputs.incident }}
           EXPECTED_RISK: ${{ steps.triage.outputs.risk }}
-          REPAIR_BOUND: ${{ steps.repair_target.outputs.bound }}
-          REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}
-          REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
-          REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
+          REPAIR_BOUND: ${{ needs.admit.outputs.repair_target_bound }}
+          REPAIR_SHA: ${{ needs.admit.outputs.repair_target_head_sha }}
         run: |
           set -euo pipefail
           changed=$(jq -r '.changed' <<<"$RESULT")
@@ -971,7 +1018,6 @@ jobs:
             echo "::error::Engineering risk $risk does not match Triage risk ${EXPECTED_RISK:-MISSING}."
             exit 1
           fi
-          branch=""
           head_sha=""
           rm -f artifacts/wow-engine/v17/.agent-handoff/lead.json \
             artifacts/wow-engine/v17/.agent-handoff/triage.json \
@@ -982,82 +1028,38 @@ jobs:
             [ -z "$(git status --porcelain)" ] && { echo "::error::Claude reported changes but returned no working-tree diff."; exit 1; }
             git config user.name "wow-engineering[bot]"
             git config user.email "339932922+wow-engineering[bot]@users.noreply.github.com"
-            if [ "${REPAIR_BOUND:-false}" = "true" ]; then
-              branch="$REPAIR_BRANCH"
-              test "$(git rev-parse HEAD)" = "$REPAIR_SHA" || {
-                echo "::error::CLAUDE_REPAIR_CHECKOUT_STALE"; exit 1;
-              }
-              [[ "${REPAIR_PR:-}" =~ ^[1-9][0-9]*$ ]] || {
-                echo "::error::CLAUDE_REPAIR_PR_INVALID"; exit 1;
-              }
-            else
-              test -s "$RUNNER_TEMP/wow-writer-lease.json" || {
-                echo "::error::LEASE_RECEIPT_MISSING"; exit 1;
-              }
-              lease_identity=$(jq -er '.[0] | "\(.incident_id) \(.epoch)"' "$RUNNER_TEMP/wow-writer-lease.json") || {
-                echo "::error::LEASE_RECEIPT_INVALID"; exit 1;
-              }
-              read -r lease_incident lease_epoch <<<"$lease_identity"
-              [[ "$lease_incident" =~ ^[1-9][0-9]*$ ]] && [[ "$lease_epoch" =~ ^[1-9][0-9]*$ ]] || {
-                echo "::error::LEASE_RECEIPT_INVALID"; exit 1;
-              }
-              branch="wow-engineering/fenced-${lease_incident}-${lease_epoch}-claude-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-              git switch -c "$branch"
-            fi
+            base="$GITHUB_SHA"
+            if [ "${REPAIR_BOUND:-false}" = "true" ]; then base="$REPAIR_SHA"; fi
+            test "$(git rev-parse HEAD)" = "$base" || {
+              echo "::error::CLAUDE_REPAIR_CHECKOUT_STALE"; exit 1;
+            }
             git add --all
             git commit -m "Claude Engineering: ${incident:-fallback-repair}"
-            if [ "${REPAIR_BOUND:-false}" = "true" ]; then
-              # Re-check immediately before the remote write using the protected
-              # main checkout, never PR-controlled code. A long agent run must
-              # not push if the exact head no longer has a failed check.
-              PYTHONPATH=".wow-v17-protected-amrt/artifacts/wow-engine" \
-                python .wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_repair_binding.py \
-                  verify-evidence \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --pr "$REPAIR_PR" \
-                  --head-sha "$REPAIR_SHA"
-            fi
             head_sha=$(git rev-parse HEAD)
-            if [ "${REPAIR_BOUND:-false}" = "true" ]; then
-              [ "$(git rev-parse HEAD^)" = "$REPAIR_SHA" ] || {
-                echo "::error::CLAUDE_REPAIR_PARENT_SHA_MISMATCH"; exit 1;
-              }
-              fence_args=(--operation REPAIR_REF --repair-pr "$REPAIR_PR" --repair-sha "$REPAIR_SHA")
-            else
-              fence_args=(--operation PUSH_REF)
-            fi
-            # PENDING stays readback-only; the fenced intent binds branch and SHA.
-            python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" \
-              --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
-              --branch "$branch" \
-              --sha "$head_sha" \
-              --expected-incident "$EXPECTED_INCIDENT" \
-              "${fence_args[@]}"
+            # This job cannot push. The delivery job checks this one commit and
+            # sends it; the bundle is the only source that leaves this machine.
+            git update-ref refs/heads/wow-delivery "$head_sha"
+            mkdir -p "$RUNNER_TEMP/wow-delivery"
+            git bundle create "$RUNNER_TEMP/wow-delivery/source.bundle" \
+              "$base..refs/heads/wow-delivery"
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "risk=$risk" >> "$GITHUB_OUTPUT"
           echo "incident=$incident" >> "$GITHUB_OUTPUT"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout implementation branch
+      - name: Hand the implementation commit to the delivery job
         if: steps.impl.outputs.changed == 'true'
-        run: |
-          git fetch origin "${{ steps.impl.outputs.branch }}"
-          git switch "${{ steps.impl.outputs.branch }}"
-
-      - name: Renew canonical writer lease before Independent Review agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-v17-agent-commit-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: ${{ runner.temp }}/wow-delivery/source.bundle
 
       - name: Independent Review agent
         id: review_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true'
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -1081,18 +1083,9 @@ jobs:
           echo "decision=$(jq -r '.decision' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
           echo "architect=$(jq -r '.system_architect_required' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
 
-      - name: Renew canonical writer lease before System Architect agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: System Architect agent
         id: architect_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true'
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' && steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -1120,15 +1113,6 @@ jobs:
             echo "decision=NOT_APPLICABLE" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Renew canonical writer lease before Deterministic QA regression
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: Deterministic QA regression
         id: regression
         if: steps.review.outputs.decision == 'PASS' && (steps.architect.outputs.decision == 'PASS' || steps.architect.outputs.decision == 'NOT_APPLICABLE')
@@ -1141,18 +1125,9 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           exit 0
 
-      - name: Renew canonical writer lease before QA Verification agent
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
-
       - name: QA Verification agent
         id: qa_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
+        if: needs.admit.outputs.provider_admission_mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -1174,26 +1149,185 @@ jobs:
           RESULT: ${{ steps.qa_agent.outputs.structured_output }}
         run: echo "decision=$(jq -r '.decision' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
 
+  deliver:
+    name: WOW V17 Claude fallback engineering team delivery
+    needs: [admit, multi-agent-engineering]
+    # Also after a failure or cancellation: the lease must be released and the
+    # outcome recorded.
+    if: always() && github.ref == 'refs/heads/main' && github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: wow-engineering
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
 
-      - name: Write exact-head governance receipt
-        if: steps.impl.outputs.changed == 'true'
+    steps:
+      - name: Checkout exact dispatch SHA (no persisted credential)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No pip cache in the trusted jobs: any job on main, the agent job too, can
+      # write one, and this job needs only the standard library.
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # The agent job ran code that agents wrote. Every later step reads its
+      # answers from here, never from the job itself.
+      - name: Validate the agent job answers
+        id: answers
+        if: always()
         shell: bash
         env:
-          IMPLEMENTATION_BRANCH: ${{ steps.impl.outputs.branch }}
-          IMPLEMENTATION_HEAD_SHA: ${{ steps.impl.outputs.head_sha }}
-          INCIDENT: ${{ steps.impl.outputs.incident }}
-          RISK: ${{ steps.impl.outputs.risk }}
-          LEAD_ACTION: ${{ steps.lead.outputs.action || 'NOT_RUN' }}
-          LEAD_INCIDENT: ${{ steps.lead.outputs.incident }}
-          TRIAGE_REPAIRABLE: ${{ steps.triage.outputs.repairable }}
-          TRIAGE_INCIDENT: ${{ steps.triage.outputs.incident }}
-          SPECIALIST: ${{ steps.specialist.outputs.subagent }}
-          SPECIALIST_INCIDENT: ${{ steps.specialist.outputs.incident }}
-          SPECIALIST_HYPOTHESIS: ${{ steps.specialist.outputs.hypothesis }}
-          REVIEW_DECISION: ${{ steps.review.outputs.decision }}
-          ARCHITECT_DECISION: ${{ steps.architect.outputs.decision }}
-          REGRESSION_STATUS: ${{ steps.regression.outputs.status }}
-          QA_DECISION: ${{ steps.qa.outputs.decision }}
+          AGENT_ANSWERS: ${{ toJSON(needs.multi-agent-engineering.outputs) }}
+        run: python artifacts/wow-engine/v17/engineering_trusted_delivery.py answers
+
+      - name: Mint wow-engineering App token
+        id: eng_token
+        uses: ./.github/actions/wow-engineering-token
+        with:
+          app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
+          app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
+
+      - name: Restore canonical writer lease receipt
+        # always(): without the receipt the release step below cannot free the lease.
+        if: always() && needs.admit.outputs.writer_lease_receipt != ''
+        shell: bash
+        env:
+          LEASE_RECEIPT: ${{ needs.admit.outputs.writer_lease_receipt }}
+        run: |
+          set -euo pipefail
+          # Job outputs cannot be changed by another job; an artifact could be.
+          install -d -m 0700 "$RUNNER_TEMP/wow-writer-admission"
+          install -m 0444 artifacts/wow-engine/v17/engineering_writer_admission.py \
+            artifacts/wow-engine/v17/engineering_fenced_writer.py \
+            artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py \
+            artifacts/wow-engine/v17/engineering_incident_identity.py \
+            "$RUNNER_TEMP/wow-writer-admission/"
+          (umask 077; printf '%s\n' "$LEASE_RECEIPT" > "$RUNNER_TEMP/wow-writer-lease.json")
+
+      - name: Record lease-fenced AMRT specialist decisions
+        if: steps.answers.outputs.mutation_gate_allowed == 'true' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.eng_token.outputs.token }}
+          AMRT_PHASE: RECORD
+          LEASE_JSON: ${{ needs.admit.outputs.safety_lease_json }}
+          AMRT_SELECTED_INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
+          AMRT_LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group }}
+          AMRT_WORKER_ID: ${{ needs.admit.outputs.safety_worker_id }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          # Same service-role credential under either name; only the second is set.
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/wow-engine/v17/.agent-handoff
+          printf '%s\n' "$LEASE_JSON" > artifacts/wow-engine/v17/.agent-handoff/lease.json
+          PYTHONPATH=artifacts/wow-engine \
+            python artifacts/wow-engine/v17/amrt_protected_worker_adoption.py
+
+      - name: Receive the implementation commit
+        if: needs.multi-agent-engineering.result == 'success' && steps.answers.outputs.impl_changed == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: wow-v17-agent-commit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wow-delivery
+
+      - name: Deliver the exact implementation commit
+        id: push
+        # The ledger step above ran, and passed, whenever the gate was open.
+        if: >-
+          needs.multi-agent-engineering.result == 'success' && steps.answers.outputs.impl_changed == 'true' &&
+          steps.answers.outputs.mutation_gate_allowed == 'true' && needs.admit.outputs.amrt_cycle_outcome != 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group || 'GLOBAL' }}
+          INCIDENT: ${{ needs.admit.outputs.dispatch_restoration }}
+          HEAD_SHA: ${{ steps.answers.outputs.impl_head_sha }}
+          REPAIR_BOUND: ${{ needs.admit.outputs.repair_target_bound }}
+          REPAIR_PR: ${{ needs.admit.outputs.repair_target_pr_number }}
+          REPAIR_SHA: ${{ needs.admit.outputs.repair_target_head_sha }}
+          REPAIR_BRANCH: ${{ needs.admit.outputs.repair_target_branch }}
+        run: |
+          set -euo pipefail
+          admission="$RUNNER_TEMP/wow-writer-admission"
+          receipt="$RUNNER_TEMP/wow-writer-lease.json"
+          test -s "$receipt" || { echo "::error::LEASE_RECEIPT_MISSING"; exit 1; }
+          base="$GITHUB_SHA"
+          if [ "${REPAIR_BOUND:-false}" = "true" ]; then
+            base="$REPAIR_SHA"
+            git fetch -q origin "refs/heads/${REPAIR_BRANCH}:refs/remotes/origin/${REPAIR_BRANCH}"
+            test "$(git rev-parse "refs/remotes/origin/${REPAIR_BRANCH}")" = "$REPAIR_SHA" || {
+              echo "::error::CLAUDE_REPAIR_HEAD_MOVED"; exit 1;
+            }
+            # A long agent run must not push if the exact head no longer fails.
+            python artifacts/wow-engine/v17/amrt_repair_binding.py verify-evidence \
+              --repo "$GITHUB_REPOSITORY" --pr "$REPAIR_PR" --head-sha "$REPAIR_SHA"
+          fi
+          # Data only: nothing from the bundle is checked out or run here.
+          python artifacts/wow-engine/v17/engineering_trusted_delivery.py import \
+            --source "$GITHUB_WORKSPACE" \
+            --bundle "$RUNNER_TEMP/wow-delivery/source.bundle" \
+            --dest "$RUNNER_TEMP/wow-delivery-repository" \
+            --head-sha "$HEAD_SHA" --base-sha "$base" \
+            --message "Claude Engineering: $INCIDENT"
+          # The agents may have outlasted the lease; the branch carries the epoch
+          # this job actually holds.
+          python "$admission/engineering_writer_admission.py" resume --receipt "$receipt"
+          if [ "${REPAIR_BOUND:-false}" = "true" ]; then
+            branch="$REPAIR_BRANCH"
+            fence_args=(--operation REPAIR_REF --repair-pr "$REPAIR_PR" --repair-sha "$REPAIR_SHA")
+          else
+            lease_epoch=$(jq -er --argjson id "$INCIDENT" \
+              'map(select(.incident_id == $id)) | if length == 1 then .[0].epoch else error("x") end' "$receipt") || {
+              echo "::error::LEASE_RECEIPT_INVALID"; exit 1;
+            }
+            branch="wow-engineering/fenced-${INCIDENT}-${lease_epoch}-claude-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            fence_args=(--operation PUSH_REF)
+          fi
+          # PENDING stays readback-only; the fenced intent binds branch and SHA.
+          (cd "$RUNNER_TEMP/wow-delivery-repository" &&
+            python "$admission/engineering_fenced_mutation_cli.py" \
+              --receipt "$receipt" --branch "$branch" --sha "$HEAD_SHA" \
+              --expected-incident "$INCIDENT" "${fence_args[@]}")
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Write exact-head governance receipt
+        if: steps.push.outcome == 'success'
+        shell: bash
+        env:
+          IMPLEMENTATION_BRANCH: ${{ steps.push.outputs.branch }}
+          IMPLEMENTATION_HEAD_SHA: ${{ steps.answers.outputs.impl_head_sha }}
+          INCIDENT: ${{ steps.answers.outputs.impl_incident }}
+          RISK: ${{ steps.answers.outputs.impl_risk }}
+          LEAD_ACTION: ${{ steps.answers.outputs.lead_action || 'NOT_RUN' }}
+          LEAD_INCIDENT: ${{ steps.answers.outputs.lead_incident }}
+          TRIAGE_REPAIRABLE: ${{ steps.answers.outputs.triage_repairable }}
+          TRIAGE_INCIDENT: ${{ steps.answers.outputs.triage_incident }}
+          SPECIALIST: ${{ steps.answers.outputs.specialist_subagent }}
+          SPECIALIST_INCIDENT: ${{ steps.answers.outputs.specialist_incident }}
+          SPECIALIST_HYPOTHESIS: ${{ steps.answers.outputs.specialist_hypothesis }}
+          REVIEW_DECISION: ${{ steps.answers.outputs.review_decision }}
+          ARCHITECT_DECISION: ${{ steps.answers.outputs.architect_decision }}
+          REGRESSION_STATUS: ${{ steps.answers.outputs.regression_status }}
+          QA_DECISION: ${{ steps.answers.outputs.qa_decision }}
         run: |
           set -euo pipefail
           governance_complete=false
@@ -1272,10 +1406,10 @@ jobs:
           sha256sum "$receipt" | awk '{print $1}' > "$RUNNER_TEMP/wow-engineering-governance-receipt.sha256"
 
       - name: Upload exact-head governance receipt
-        if: steps.impl.outputs.changed == 'true'
+        if: steps.push.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: wow-v17-engineering-governance-${{ steps.impl.outputs.head_sha }}
+          name: wow-v17-engineering-governance-${{ steps.answers.outputs.impl_head_sha }}
           if-no-files-found: error
           retention-days: 30
           path: |
@@ -1283,7 +1417,7 @@ jobs:
             ${{ runner.temp }}/wow-engineering-governance-receipt.sha256
 
       - name: Open governed engineering PR
-        if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'
+        if: steps.push.outcome == 'success' && needs.admit.outputs.repair_target_bound != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1293,15 +1427,17 @@ jobs:
           WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
           WOW_CAN_EXECUTE: "false"
           WOW_DRY_RUN_ONLY: "true"
-          WOW_ENGINEERING_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group || 'GLOBAL' }}
-          BRANCH: ${{ steps.impl.outputs.branch }}
-          HEAD_SHA: ${{ steps.impl.outputs.head_sha }}
-          INCIDENT: ${{ steps.impl.outputs.incident }}
-          RISK: ${{ steps.impl.outputs.risk }}
-          REVIEW: ${{ steps.review.outputs.decision }}
-          ARCHITECT: ${{ steps.architect.outputs.decision }}
-          REGRESSION: ${{ steps.regression.outputs.status }}
-          QA: ${{ steps.qa.outputs.decision }}
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group || 'GLOBAL' }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          HEAD_SHA: ${{ steps.answers.outputs.impl_head_sha }}
+          INCIDENT: ${{ steps.answers.outputs.impl_incident }}
+          FALLBACK_REASON: ${{ inputs.fallback_reason }}
+          PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          RISK: ${{ steps.answers.outputs.impl_risk }}
+          REVIEW: ${{ steps.answers.outputs.review_decision }}
+          ARCHITECT: ${{ steps.answers.outputs.architect_decision }}
+          REGRESSION: ${{ steps.answers.outputs.regression_status }}
+          QA: ${{ steps.answers.outputs.qa_decision }}
         run: |
           set -euo pipefail
           compare=$(gh api "/repos/${GITHUB_REPOSITORY}/compare/main...${BRANCH}")
@@ -1318,8 +1454,8 @@ jobs:
             echo
             echo "Incident: \`$INCIDENT\`"
             echo "Risk: \`$RISK\`"
-            echo "Fallback reason: \`${{ inputs.fallback_reason }}\`"
-            echo "Parent run: \`${{ inputs.parent_run_id }}\`"
+            echo "Fallback reason: \`$FALLBACK_REASON\`"
+            echo "Parent run: \`$PARENT_RUN_ID\`"
             echo "Independent review: \`${REVIEW:-NOT_RUN}\`"
             echo "System architect: \`${ARCHITECT:-NOT_RUN}\`"
             echo "Deterministic regression: \`${REGRESSION:-NOT_RUN}\`"
@@ -1367,23 +1503,24 @@ jobs:
       # Runs before heartbeat persistence so the typed outcome reaches the durable record.
       - name: Enforce actionable repair delivery
         id: delivery
-        if: always() && steps.lead.outputs.action == 'REPAIR'
+        if: always() && steps.answers.outputs.lead_action == 'REPAIR'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          INCIDENT: ${{ steps.lead.outputs.incident }}
-          TRIAGE_OUTCOME: ${{ steps.triage.outcome }}
-          TRIAGE_REPAIRABLE: ${{ steps.triage.outputs.repairable }}
-          TRIAGE_RISK: ${{ steps.triage.outputs.risk }}
-          SPECIALIST_HYPOTHESIS: ${{ steps.specialist.outputs.hypothesis }}
-          MUTATION_GATE_OUTCOME: ${{ steps.mutation_gate.outcome }}
-          IMPLEMENTATION_OUTCOME: ${{ steps.implementation_agent.outcome }}
-          IMPL_OUTCOME: ${{ steps.impl.outcome }}
-          CHANGED: ${{ steps.impl.outputs.changed }}
-          BRANCH: ${{ steps.impl.outputs.branch }}
-          EXPECTED_HEAD: ${{ steps.impl.outputs.head_sha }}
-          REPAIR_BOUND: ${{ steps.repair_target.outputs.bound }}
-          REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}
+          INCIDENT: ${{ steps.answers.outputs.lead_incident }}
+          TRIAGE_OUTCOME: ${{ steps.answers.outputs.triage_outcome }}
+          TRIAGE_REPAIRABLE: ${{ steps.answers.outputs.triage_repairable }}
+          TRIAGE_RISK: ${{ steps.answers.outputs.triage_risk }}
+          SPECIALIST_HYPOTHESIS: ${{ steps.answers.outputs.specialist_hypothesis }}
+          MUTATION_GATE_OUTCOME: ${{ steps.answers.outputs.mutation_gate_outcome }}
+          IMPLEMENTATION_OUTCOME: ${{ steps.answers.outputs.implementation_agent_outcome }}
+          # Success needs the commit and, when there is one, its delivery.
+          IMPL_OUTCOME: ${{ steps.answers.outputs.impl_outcome == 'success' && (steps.answers.outputs.impl_changed != 'true' || steps.push.outcome == 'success') && 'success' || 'failure' }}
+          CHANGED: ${{ steps.answers.outputs.impl_changed }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          EXPECTED_HEAD: ${{ steps.answers.outputs.impl_head_sha }}
+          REPAIR_BOUND: ${{ needs.admit.outputs.repair_target_bound }}
+          REPAIR_PR: ${{ needs.admit.outputs.repair_target_pr_number }}
         run: |
           set -euo pipefail
           # Disposition per sole-owner ruling (2026-10-08): a governance policy boundary is
@@ -1536,23 +1673,24 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RESTORATION: ${{ steps.dispatch.outputs.restoration }}
-          ACCELERATION: ${{ steps.dispatch.outputs.acceleration }}
-          QUEUE_DEPTH: ${{ steps.dispatch.outputs.queue_depth }}
-          LEAD_ACTION: ${{ steps.lead.outputs.action || 'NOT_RUN' }}
+          RESTORATION: ${{ needs.admit.outputs.dispatch_restoration }}
+          ACCELERATION: ${{ needs.admit.outputs.dispatch_acceleration }}
+          QUEUE_DEPTH: ${{ needs.admit.outputs.dispatch_queue_depth }}
+          LEAD_ACTION: ${{ steps.answers.outputs.lead_action || 'NOT_RUN' }}
           DELIVERY: ${{ steps.delivery.outputs.delivery }}
           DELIVERY_CODE: ${{ steps.delivery.outputs.code }}
           DELIVERY_DISPOSITION: ${{ steps.delivery.outputs.disposition }}
           DELIVERY_OUTCOME: ${{ steps.delivery.outcome }}
-          ACCEL_ADVANCEMENT: ${{ steps.acceleration.outputs.advancement }}
-          ACCEL_NEXT: ${{ steps.acceleration.outputs.next_action }}
-          LEASE_EPOCH: ${{ steps.safety.outputs.lease_epoch }}
-          WORKER_ID: ${{ steps.safety.outputs.worker_id }}
-          LEASE_EXPIRES_AT: ${{ steps.safety.outputs.expires_at }}
-          WORKER_MODE: ${{ steps.safety.outputs.worker_mode }}
-          JOB_STATUS: ${{ job.status }}
-          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
-          INFERENCE_MODE: ${{ steps.provider_admission.outputs.mode }}
+          ACCEL_ADVANCEMENT: ${{ steps.answers.outputs.acceleration_advancement }}
+          ACCEL_NEXT: ${{ steps.answers.outputs.acceleration_next_action }}
+          LEASE_EPOCH: ${{ needs.admit.outputs.safety_lease_epoch }}
+          WORKER_ID: ${{ needs.admit.outputs.safety_worker_id }}
+          LEASE_EXPIRES_AT: ${{ needs.admit.outputs.safety_expires_at }}
+          WORKER_MODE: ${{ needs.admit.outputs.safety_worker_mode }}
+          # The run succeeded only if every job did; the agent job may be skipped.
+          JOB_STATUS: ${{ needs.admit.result == 'success' && (needs.multi-agent-engineering.result == 'success' || needs.multi-agent-engineering.result == 'skipped') && job.status || 'failure' }}
+          LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group }}
+          INFERENCE_MODE: ${{ needs.admit.outputs.provider_admission_mode }}
         run: |
           set -euo pipefail
           # A run that did not succeed must not leave a RUNNING heartbeat or hold
@@ -1691,11 +1829,11 @@ jobs:
       # the working tree is agent-authored after "Checkout implementation branch", so no repository
       # script may construct or influence this record. It is not QA or trust-root approval.
       - name: Append incident delivery receipt
-        if: always() && steps.lead.outputs.action == 'REPAIR'
+        if: always() && steps.answers.outputs.lead_action == 'REPAIR'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          INCIDENT: ${{ steps.lead.outputs.incident }}
+          INCIDENT: ${{ steps.answers.outputs.lead_incident }}
           DELIVERY: ${{ steps.delivery.outputs.delivery }}
           CODE: ${{ steps.delivery.outputs.code }}
           DISPOSITION: ${{ steps.delivery.outputs.disposition }}
@@ -1703,11 +1841,11 @@ jobs:
           REVISIT: ${{ steps.delivery.outputs.revisit_trigger }}
           DELIVERY_OUTCOME: ${{ steps.delivery.outcome }}
           PR: ${{ steps.delivery.outputs.pr }}
-          HEAD: ${{ steps.impl.outputs.head_sha }}
-          TRIAGE_RISK: ${{ steps.triage.outputs.risk }}
-          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
-          LEASE_EPOCH: ${{ steps.safety.outputs.lease_epoch }}
-          WORKER_ID: ${{ steps.safety.outputs.worker_id }}
+          HEAD: ${{ steps.answers.outputs.impl_head_sha }}
+          TRIAGE_RISK: ${{ steps.answers.outputs.triage_risk }}
+          LEASE_GROUP: ${{ needs.admit.outputs.dispatch_lease_group }}
+          LEASE_EPOCH: ${{ needs.admit.outputs.safety_lease_epoch }}
+          WORKER_ID: ${{ needs.admit.outputs.safety_worker_id }}
         run: |
           set -euo pipefail
           if [ -z "${CODE:-}" ]; then
@@ -1768,32 +1906,55 @@ jobs:
 
       - name: Record team receipt
         if: always()
+        shell: bash
+        env:
+          R_INPUTS_FALLBACK_REASON: ${{ inputs.fallback_reason }}
+          R_INPUTS_PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          R_DISPATCH_QUEUE_DEPTH: ${{ needs.admit.outputs.dispatch_queue_depth || '0' }}
+          R_DISPATCH_RESTORATION: ${{ needs.admit.outputs.dispatch_restoration || 'NONE' }}
+          R_DISPATCH_ACCELERATION: ${{ needs.admit.outputs.dispatch_acceleration || 'NONE' }}
+          R_LEAD_ACTION: ${{ steps.answers.outputs.lead_action || 'NOT_RUN' }}
+          R_LEAD_INCIDENT: ${{ steps.answers.outputs.lead_incident || 'NONE' }}
+          R_ACCELERATION_ADVANCEMENT: ${{ steps.answers.outputs.acceleration_advancement || 'NOT_RUN' }}
+          R_TRIAGE_REPAIRABLE: ${{ steps.answers.outputs.triage_repairable || 'NOT_RUN' }}
+          R_SPECIALIST_SUBAGENT: ${{ steps.answers.outputs.specialist_subagent || 'NOT_RUN' }}
+          R_SPECIALIST_HYPOTHESIS: ${{ steps.answers.outputs.specialist_hypothesis || 'NOT_RUN' }}
+          R_IMPL_CHANGED: ${{ steps.answers.outputs.impl_changed || 'false' }}
+          R_REVIEW_DECISION: ${{ steps.answers.outputs.review_decision || 'NOT_RUN' }}
+          R_ARCHITECT_DECISION: ${{ steps.answers.outputs.architect_decision || 'NOT_RUN' }}
+          R_REGRESSION_STATUS: ${{ steps.answers.outputs.regression_status || 'NOT_RUN' }}
+          R_QA_DECISION: ${{ steps.answers.outputs.qa_decision || 'NOT_RUN' }}
+          R_DELIVERY_DELIVERY: ${{ steps.delivery.outputs.delivery || 'NOT_APPLICABLE' }}
+          R_DELIVERY_CODE: ${{ steps.delivery.outputs.code || 'NONE' }}
+          R_DELIVERY_DISPOSITION: ${{ steps.delivery.outputs.disposition || 'NOT_APPLICABLE' }}
+          R_PROVIDER_ADMISSION_MODE: ${{ needs.admit.outputs.provider_admission_mode || 'NOT_ROUTED' }}
+          R_DETERMINISTIC_SURVIVAL_LANE: ${{ needs.admit.outputs.deterministic_survival_lane || 'NOT_RUN' }}
         run: |
           {
             echo "# WOW V17 Claude Fallback Engineering Team"
             echo "- UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "- fallback_reason: ${{ inputs.fallback_reason }}"
-            echo "- parent_run_id: ${{ inputs.parent_run_id }}"
-            echo "- Queue depth: ${{ steps.dispatch.outputs.queue_depth || '0' }}"
-            echo "- Restoration target: ${{ steps.dispatch.outputs.restoration || 'NONE' }}"
-            echo "- Acceleration target: ${{ steps.dispatch.outputs.acceleration || 'NONE' }}"
-            echo "- Lead: ${{ steps.lead.outputs.action || 'NOT_RUN' }}"
-            echo "- Incident: ${{ steps.lead.outputs.incident || 'NONE' }}"
-            echo "- Acceleration advancement: ${{ steps.acceleration.outputs.advancement || 'NOT_RUN' }}"
-            echo "- Triage repairable: ${{ steps.triage.outputs.repairable || 'NOT_RUN' }}"
-            echo "- Specialist: ${{ steps.specialist.outputs.subagent || 'NOT_RUN' }}"
-            echo "- Specialist hypothesis: ${{ steps.specialist.outputs.hypothesis || 'NOT_RUN' }}"
-            echo "- Implementation changed: ${{ steps.impl.outputs.changed || 'false' }}"
-            echo "- Review: ${{ steps.review.outputs.decision || 'NOT_RUN' }}"
-            echo "- Architect: ${{ steps.architect.outputs.decision || 'NOT_RUN' }}"
-            echo "- Regression: ${{ steps.regression.outputs.status || 'NOT_RUN' }}"
-            echo "- QA: ${{ steps.qa.outputs.decision || 'NOT_RUN' }}"
-            echo "- Repair delivery: ${{ steps.delivery.outputs.delivery || 'NOT_APPLICABLE' }}"
-            echo "- Repair delivery code: ${{ steps.delivery.outputs.code || 'NONE' }}"
-            echo "- Repair disposition: ${{ steps.delivery.outputs.disposition || 'NOT_APPLICABLE' }}"
+            echo "- fallback_reason: $R_INPUTS_FALLBACK_REASON"
+            echo "- parent_run_id: $R_INPUTS_PARENT_RUN_ID"
+            echo "- Queue depth: $R_DISPATCH_QUEUE_DEPTH"
+            echo "- Restoration target: $R_DISPATCH_RESTORATION"
+            echo "- Acceleration target: $R_DISPATCH_ACCELERATION"
+            echo "- Lead: $R_LEAD_ACTION"
+            echo "- Incident: $R_LEAD_INCIDENT"
+            echo "- Acceleration advancement: $R_ACCELERATION_ADVANCEMENT"
+            echo "- Triage repairable: $R_TRIAGE_REPAIRABLE"
+            echo "- Specialist: $R_SPECIALIST_SUBAGENT"
+            echo "- Specialist hypothesis: $R_SPECIALIST_HYPOTHESIS"
+            echo "- Implementation changed: $R_IMPL_CHANGED"
+            echo "- Review: $R_REVIEW_DECISION"
+            echo "- Architect: $R_ARCHITECT_DECISION"
+            echo "- Regression: $R_REGRESSION_STATUS"
+            echo "- QA: $R_QA_DECISION"
+            echo "- Repair delivery: $R_DELIVERY_DELIVERY"
+            echo "- Repair delivery code: $R_DELIVERY_CODE"
+            echo "- Repair disposition: $R_DELIVERY_DISPOSITION"
             echo "- provider: Anthropic/Claude"
-            echo "- inference mode: ${{ steps.provider_admission.outputs.mode || 'NOT_ROUTED' }}"
-            echo "- deterministic survival lane: ${{ steps.deterministic_survival.outputs.lane || 'NOT_RUN' }}"
+            echo "- inference mode: $R_PROVIDER_ADMISSION_MODE"
+            echo "- deterministic survival lane: $R_DETERMINISTIC_SURVIVAL_LANE"
             echo "- duplicate incident created: false"
             echo "- can_execute: false"
             echo "- terminal_authority: V17_TERMINAL_REDUCER"
