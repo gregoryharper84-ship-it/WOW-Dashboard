@@ -244,3 +244,39 @@ def test_denied_action_requests_are_not_logged_as_ok(caplog):
     assert "status_code=200" in allowed[0]
     assert "outcome=ok" in allowed[0]
     assert all("MODEL_UNAVAILABLE" not in message for message in messages)
+
+
+def test_private_scorer_stage_timers_feed_request_stage_record(caplog):
+    import api_prod_market
+    import prop_discrete_engine
+
+    app = FastAPI()
+    install_interactive_latency_middleware(app)
+
+    @app.post("/score-prop")
+    def score_prop():
+        with api_prod_market._score_stage_timer(
+            "prediction_persistence", sport="MLB", stat_type="HITS", direction="MORE"
+        ):
+            pass
+        with prop_discrete_engine._model_stage_timer("calibration_bounds"):
+            pass
+        # Nested/unmapped stages must not enter the shared record.
+        with prop_discrete_engine._model_stage_timer("fitted_inference"):
+            pass
+        with api_prod_market._score_stage_timer(
+            "route_preflight", sport="MLB", stat_type="HITS", direction="MORE"
+        ):
+            pass
+        return {"ok": True, "can_execute": False}
+
+    with caplog.at_level(logging.WARNING, logger="wow.v17.interactive_latency"):
+        assert TestClient(app).post("/score-prop").status_code == 200
+    message = next(
+        r.getMessage() for r in caplog.records if "route=/score-prop " in r.getMessage()
+    )
+    assert "persistence=" in message
+    assert "calibration_bounds=" in message
+    assert "fitted_scoring=" not in message
+    assert "route_preflight" not in message
+    assert "can_execute=false" in message
