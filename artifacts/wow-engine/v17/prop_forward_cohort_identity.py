@@ -4,8 +4,9 @@ Forward collectors mark their rows. A prediction made for a direct request has
 no marker: people choose which bets to ask about, so those rows are not a sample
 of the slate. They may be settled as receipts but never teach or certify a model.
 
-MLB strikeouts keep the exemption they already had. Their unmarked rows look like
-direct predictions too, so removing it is an open owner decision, not a cleanup.
+MLB strikeouts keep the exemption they already had, by owner decision
+(2026-12-30). Their unmarked rows look like direct predictions too, so do not
+extend it to another route.
 """
 from __future__ import annotations
 
