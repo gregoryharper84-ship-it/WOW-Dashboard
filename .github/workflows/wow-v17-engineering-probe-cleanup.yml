@@ -13,8 +13,10 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: wow-v17-engineering-probe-cleanup
-  cancel-in-progress: true
+  # Probe cleanup deletes remote refs; serialize it with all source writers.
+  group: wow-v17-engineering-implementation-single-writer
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   cleanup:
