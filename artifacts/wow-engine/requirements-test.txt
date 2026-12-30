@@ -1,0 +1,5 @@
+# Test-only dependencies. Not installed by the Render production build.
+# pgserver bundles a local PostgreSQL server for ephemeral database tests.
+-r requirements.txt
+
+pgserver>=0.1.4,<0.2

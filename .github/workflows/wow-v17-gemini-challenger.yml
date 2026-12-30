@@ -73,7 +73,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: artifacts/wow-engine/requirements.txt
+          cache-dependency-path: |
+            artifacts/wow-engine/requirements.txt
+            artifacts/wow-engine/requirements-test.txt
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -84,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install -r artifacts/wow-engine/requirements.txt
+          pip install -r artifacts/wow-engine/requirements-test.txt
           pip install PyYAML
           npm install --global @google/gemini-cli@0.64.0 --no-audit --no-fund
           [ "$(gemini --version)" = "0.64.0" ] || { echo "::error::GEMINI_PINNED_CLI_VERSION_MISMATCH"; exit 1; }
