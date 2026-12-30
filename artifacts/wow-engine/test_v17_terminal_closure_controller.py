@@ -17,7 +17,7 @@ TRUSTED_USER = {"login": "github-actions[bot]"}
 
 def _release_comment(*, production_sha: str = "later-main", author: str = "github-actions[bot]",
                      merge_sha: str = MERGE, policy: str = POLICY, runs: str = "[901]",
-                     status: str = "PRODUCTION_VERIFIED"):
+                     status: str = "PRODUCTION_VERIFIED", incident: str = "1250"):
     return {
         "user": {"login": author},
         "body": (
@@ -26,7 +26,7 @@ def _release_comment(*, production_sha: str = "later-main", author: str = "githu
             f"- protected_main_merge_sha: `{MERGE}`\n\n"
             "~~~json\n"
             f'{{"status":"{status}","production_sha":"{production_sha}",'
-            f'"merge_sha":"{merge_sha}","acceptance_policy":"{policy}","acceptance_runs":{runs},'
+            f'"merge_sha":"{merge_sha}","acceptance_policy":"{policy}","acceptance_runs":{runs},"incident":{incident},'
             f'"main_sha":"{MERGE}","acceptance":"PASS","reconciliation":"PASS",'
             '"blocker":"","next_action":""}'
             "\n~~~"
@@ -351,6 +351,9 @@ def test_multiscout_workflow_run_can_satisfy_terminal_acceptance():
     [_release_comment(production_sha="")],
     [_release_comment(policy="")],
     [_release_comment(runs="[]")],
+    # The PR body was pointed at another incident after the decision.
+    [_release_comment(incident="1251")],
+    [_release_comment(incident="null")],
     # A later receipt withdraws an earlier one.
     [_release_comment(), _release_comment(status="PENDING")],
 ])

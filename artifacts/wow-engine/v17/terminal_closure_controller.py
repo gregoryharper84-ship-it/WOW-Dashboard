@@ -134,17 +134,20 @@ def _release_payloads(
 def _release_verified(
     comments: list[dict[str, Any]],
     merge_sha: str,
+    issue_number: int | None,
 ) -> tuple[bool, dict[str, Any] | None]:
     """Only the newest receipt counts, and only under the owner's acceptance rule.
 
     Production may already run a later main commit that contains this merge, so
     the receipt is bound by ``merge_sha`` and names the live ``production_sha``.
+    It closes only the incident it was decided for, not one named afterwards.
     """
     payloads = _release_payloads(comments, merge_sha)
     latest = payloads[-1] if payloads else {}
     if (latest.get("status") == "PRODUCTION_VERIFIED"
             and latest.get("acceptance_policy") == POLICY
             and latest.get("merge_sha") == merge_sha
+            and issue_number is not None and latest.get("incident") == issue_number
             and str(latest.get("production_sha") or "").strip()
             and latest.get("acceptance_runs")):
         return True, latest
@@ -270,7 +273,7 @@ def evaluate(state: dict[str, Any], *, now: datetime | None = None) -> dict[str,
     if _has_terminal_receipt(issue_comments, merge_sha) or _has_terminal_receipt(pr_comments, merge_sha):
         return {**base, "status": "FIXED_AND_VERIFIED", "reason": "TERMINAL_RECEIPT_ALREADY_PRESENT"}
 
-    release_ok, release_payload = _release_verified(pr_comments, merge_sha)
+    release_ok, release_payload = _release_verified(pr_comments, merge_sha, meta["issue_number"])
     acceptance = _exact_acceptance_run(runs, meta["acceptance_workflow"], merge_sha)
 
     release_run = None

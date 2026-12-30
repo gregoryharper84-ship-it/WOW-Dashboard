@@ -102,6 +102,7 @@ def test_complete_evidence_is_verified_and_names_its_proof():
     assert result["status"] == "PRODUCTION_VERIFIED"
     assert result["acceptance_policy"] == ra.POLICY
     assert result["merge_sha"] == MERGE
+    assert result["incident"] == 77
     assert result["acceptance_runs"] == [100]
     assert result["acceptance_reasons"] == []
     assert result["can_execute"] is False
@@ -128,6 +129,8 @@ def _body(text):
     (lambda w: w.manifest["restoration"].append({"issue_number": 77, "work_type": "PROGRAM"}), "INCIDENT_NOT_ONE_REPAIR"),
     (lambda w: w.manifest["restoration"].append({"issue_number": 77, "work_type": "VERIFY"}), "INCIDENT_NOT_ONE_REPAIR"),
     (lambda w: w.open_prs.append({"number": 9, "body": "Incident: #77"}), "OTHER_OPEN_REPAIR"),
+    (lambda w: w.open_prs.append({"number": 9, "body": "Fixes #77"}), "OTHER_OPEN_REPAIR"),
+    (lambda w: w.open_prs.append({"number": 9, "body": "- Incident: #77"}), "OTHER_OPEN_REPAIR"),
     (_body(BODY.replace(PROOF, "")), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
     (_body(BODY + PROOF), "ACCEPTANCE_PROOF_NOT_NAMED_ONCE"),
     (_body(BODY.replace("canary.yml", "wow-v17-nightly-engineering-scan.yml")), "ACCEPTANCE_PROOF_INVALID"),
@@ -169,6 +172,14 @@ def test_missing_or_failed_evidence_holds(change, reason):
     assert result["status"] == "PENDING"
     assert result["acceptance_reasons"] == [reason]
     assert result["blocker"] != ""
+
+
+def test_late_deployment_is_still_observed_after_many_failed_readbacks():
+    world = World()
+    world.observers = [World.observer(i, 8, i) for i in range(1, 41)]
+    world.logs.update({i: World.readback(worker_deploy_id="") for i in range(1, 40)})
+    world.logs[40] = World.readback()
+    assert world.decide()["status"] == "PRODUCTION_VERIFIED"
 
 
 def test_newest_failure_beats_an_older_pass():

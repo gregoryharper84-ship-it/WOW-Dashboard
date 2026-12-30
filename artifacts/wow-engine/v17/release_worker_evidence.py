@@ -27,7 +27,8 @@ RECEIPT_HEADING = "## Release / Production Verification Agent"
 RECEIPT_AUTHOR = "github-actions[bot]"
 DEPLOY_ID = re.compile(r"^dep-[a-z0-9]+$")
 _JSON_BLOCK = re.compile(r"~~~json\s*(\{.*?\})\s*~~~", re.S)
-_MATERIAL = ("status", "blocker", "acceptance", "reconciliation", "acceptance_reasons", "merge_sha")
+_MATERIAL = ("status", "blocker", "acceptance", "reconciliation", "acceptance_reasons", "merge_sha",
+             "incident")
 
 
 class WorkerEvidenceHold(ValueError):

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from v17.agent_identity_policy import governance_trust_roots, trust_root_paths
+from v17.engineering_24x7_selector import related_incidents
 from v17.engineering_dispatch_queue import AUTOMATION_HOLD_LABELS
 from v17.engineering_incident_verification import (
     MANIFEST, QA_APP_ID, REPO, VerificationError, _gh, _gh_log, _qa_pass, _time, judge_run)
@@ -115,10 +116,11 @@ def _scope_reasons(pr: dict[str, Any], *, read: Read, trust_roots: frozenset[str
     return reasons
 
 
-def _incident_reasons(pr: dict[str, Any], *, read: Read, manifest: dict[str, Any]) -> list[str]:
+def _incident_reasons(pr: dict[str, Any], *, read: Read,
+                      manifest: dict[str, Any]) -> tuple[int | None, list[str]]:
     named = set(_INCIDENT.findall(pr["body"] or ""))
     if len(named) != 1:
-        return ["INCIDENT_NOT_NAMED_ONCE"]
+        return None, ["INCIDENT_NOT_NAMED_ONCE"]
     number = named.pop()
     reasons = []
     labels = {str(row.get("name")).lower() for row in read(f"repos/{REPO}/issues/{number}")["labels"]}
@@ -128,10 +130,10 @@ def _incident_reasons(pr: dict[str, Any], *, read: Read, manifest: dict[str, Any
         if str(entry["issue_number"]) == number and entry.get("work_type") in {"PROGRAM", "VERIFY"}:
             reasons.append("INCIDENT_NOT_ONE_REPAIR")
     # Another open repair means the incident is not finished.
-    if any(number in _INCIDENT.findall(row.get("body") or "")
+    if any(int(number) in related_incidents(row)
            for row in _pages(read, f"repos/{REPO}/pulls?state=open&per_page=100")):
         reasons.append("OTHER_OPEN_REPAIR")
-    return reasons
+    return int(number), reasons
 
 
 def _live_since(pr: dict[str, Any], *, read: Read, read_log: Callable[[int], str]) -> dt.datetime | None:
@@ -140,7 +142,9 @@ def _live_since(pr: dict[str, Any], *, read: Read, read_log: Callable[[int], str
                 "?branch=main&status=completed&per_page=100")["workflow_runs"]
     merged = _time(pr["merged_at"])
     after = sorted((r for r in rows if _time(r["created_at"]) > merged), key=lambda r: r["id"])
-    for run in after[:MAX_OBSERVERS]:
+    # Oldest first, but a long failed stretch must not hide the newest readbacks.
+    half = MAX_OBSERVERS // 2
+    for run in after if len(after) <= MAX_OBSERVERS else after[:half] + after[-half:]:
         sha = run["head_sha"]
         try:
             validate_observer_run(run, target_sha=sha, source_run_id=str(run["id"]))
@@ -205,7 +209,9 @@ def decide(number: int, *, read: Read, read_log: Callable[[int], str], manifest:
 
     proof, invalid = _proof(pr["body"] or "")
     reasons = _scope_reasons(pr, read=read, trust_roots=trust_roots, protected=protected)
-    reasons += _incident_reasons(pr, read=read, manifest=manifest)
+    # The controller closes only this incident, whatever the PR body says later.
+    result["incident"], incident_reasons = _incident_reasons(pr, read=read, manifest=manifest)
+    reasons += incident_reasons
     if proof is None:
         reasons.append(invalid)
     if reasons or proof is None:
