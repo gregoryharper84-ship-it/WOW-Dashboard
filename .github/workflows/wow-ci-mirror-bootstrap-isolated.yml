@@ -1,0 +1,33 @@
+name: WOW isolated CI mirror bootstrap (never merge)
+on:
+  push:
+    branches: [bootstrap/dec16-ci-ghcr-only]
+permissions:
+  contents: read
+concurrency:
+  group: wow-ci-mirror-bootstrap-once
+  cancel-in-progress: false
+jobs:
+  publish-reviewed-images:
+    if: github.actor == 'gregoryharper84-ship-it' && github.event.head_commit.message == 'WOW-OWNER-APPROVED-GHCR-BOOTSTRAP-DEC16'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify reviewed bootstrap source
+        run: echo '79129571794f58f7f69ddd201c4e86c5caa734d1759ad1abec95a664f498d3bf  scripts/wow_ci_mirror_bootstrap.py' | sha256sum -c -
+      - name: Install official Ubuntu repository OCI transport
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+      - name: Copy only the reviewed public upstream images into private GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WOW_BOOTSTRAP_MARKER: ${{ github.event.head_commit.message }}
+        run: python scripts/wow_ci_mirror_bootstrap.py --publish
