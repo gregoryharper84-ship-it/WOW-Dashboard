@@ -344,6 +344,24 @@ BEGIN
  RETURN FOUND;
 END $$;
 
+-- Exact identities of external writes whose lease expired unresolved. Read-only:
+-- a later trusted run may confirm one only after exact GitHub readback. An
+-- intent without that proof stays PENDING for explicit governed resolution.
+CREATE OR REPLACE FUNCTION public.wow_engineering_orphaned_writer_mutations()
+ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
+ SET search_path=pg_catalog AS $$
+ SELECT coalesce(jsonb_agg(jsonb_build_object(
+   'mutation_id',m.mutation_id,'incident_id',m.incident_id,'owner_id',m.owner_id,
+   'epoch',m.epoch,'lease_group',m.lease_group,'operation',m.operation,
+   'branch',m.branch,'sha',m.sha,'payload_digest',m.payload_digest,
+   'source_pr',m.source_pr,'source_sha',m.source_sha,'draft',m.draft,
+   'repair_pr',m.repair_pr,'repair_sha',m.repair_sha) ORDER BY m.created_at,m.mutation_id),
+   '[]'::jsonb)
+ FROM public.wow_engineering_writer_mutation_intents m
+ JOIN public.wow_engineering_incident_writer_leases l ON l.incident_id=m.incident_id
+ WHERE m.state='PENDING' AND l.expires_at<=clock_timestamp()
+$$;
+
 -- Repair the existing legacy lease RPCs: they must not rely on caller table
 -- privileges or trust an unvalidated owner string. All four are SECURITY
 -- DEFINER and serialize on the same advisory lock as the mutation fence.
@@ -353,6 +371,7 @@ CREATE OR REPLACE FUNCTION public.wow_engineering_claim_writer_lease(
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
  SET search_path=pg_catalog AS $$
 DECLARE result_row public.wow_engineering_incident_writer_leases%rowtype;
+        prior public.wow_engineering_incident_writer_leases%rowtype;
 BEGIN
  IF (p_incident_id IS NOT NULL AND p_incident_id>0
      AND p_owner_id ~ '^[A-Za-z0-9:._/-]+$' AND length(p_owner_id) BETWEEN 8 AND 256
@@ -364,6 +383,21 @@ BEGIN
  END IF;
  PERFORM pg_catalog.pg_advisory_xact_lock(901734,1739);
  BEGIN
+   -- A runner that died holding a lease can never close its own epoch. Once
+   -- that lease has expired, tombstone the epoch in the same transaction as
+   -- the takeover: begin() is serialized on the advisory lock above, so the
+   -- dead owner is permanently denied before the next epoch exists. A PENDING
+   -- external write still blocks takeover until exact GitHub readback.
+   SELECT * INTO prior FROM public.wow_engineering_incident_writer_leases
+   WHERE incident_id=p_incident_id FOR UPDATE;
+   IF FOUND AND prior.state='HELD' AND prior.expires_at<=clock_timestamp()
+      AND NOT EXISTS (SELECT 1 FROM public.wow_engineering_writer_mutation_intents m
+                      WHERE m.incident_id=p_incident_id AND m.state='PENDING') THEN
+     INSERT INTO public.wow_engineering_closed_writer_epochs
+       (incident_id,epoch,owner_id,lease_group)
+     VALUES (prior.incident_id,prior.epoch,prior.owner_id,prior.lease_group)
+     ON CONFLICT (incident_id,epoch) DO NOTHING;
+   END IF;
    INSERT INTO public.wow_engineering_incident_writer_leases AS l
     (incident_id,owner_id,epoch,lease_group,branch,pr_number,state,acquired_at,expires_at,updated_at)
    VALUES (p_incident_id,p_owner_id,1,p_lease_group,p_branch,p_pr_number,
@@ -472,6 +506,8 @@ REVOKE ALL ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,big
 GRANT EXECUTE ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) TO service_role;
 REVOKE ALL ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
 REVOKE ALL ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION public.wow_engineering_orphaned_writer_mutations() FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_orphaned_writer_mutations() TO service_role;
 GRANT EXECUTE ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) TO service_role;
 -- Review production lease identity, full privilege inventory, legacy CLAIM
@@ -486,6 +522,7 @@ BEGIN
   'public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean,bigint,text)'::regprocedure,
   'public.wow_engineering_close_writer_epoch(bigint,text,bigint,text)'::regprocedure,
   'public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text)'::regprocedure,
+  'public.wow_engineering_orphaned_writer_mutations()'::regprocedure,
   'public.wow_engineering_claim_writer_lease(bigint,text,text,text,bigint,integer)'::regprocedure,
   'public.wow_engineering_check_writer_lease(bigint,text,bigint)'::regprocedure,
   'public.wow_engineering_renew_writer_lease(bigint,text,bigint,integer)'::regprocedure,

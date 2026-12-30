@@ -107,6 +107,36 @@ class Intent:
             raise FencingHold("CREATE_PR_BODY_REQUIRED")
 
 
+@dataclass(frozen=True)
+class OrphanedIntent(Intent):
+    """A dead run's PENDING intent. Only its stored digest survives, not the body."""
+    stored_digest: str = ""
+
+    @property
+    def digest(self) -> str:
+        return self.stored_digest
+
+    @classmethod
+    def from_row(cls, row: dict) -> "OrphanedIntent":
+        if (not isinstance(row, dict)
+                or not isinstance(row.get("payload_digest"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", row["payload_digest"])):
+            raise FencingHold("ORPHANED_INTENT_INVALID")
+        try:
+            intent = cls(
+                row["mutation_id"], row["incident_id"], row["owner_id"], row["epoch"],
+                row["lease_group"], row["operation"], row["branch"], row["sha"],
+                # Placeholder satisfies shape validation; readback uses the digest.
+                "UNAVAILABLE" if row["operation"] == "CREATE_PR" else "",
+                source_pr=row["source_pr"], source_sha=row["source_sha"],
+                draft=row["draft"], repair_pr=row["repair_pr"],
+                repair_sha=row["repair_sha"], stored_digest=row["payload_digest"])
+        except KeyError:
+            raise FencingHold("ORPHANED_INTENT_INVALID") from None
+        intent.validate()
+        return intent
+
+
 class LeaseStore(Protocol):
     def begin(self, intent: Intent) -> str:
         """Atomic DB RPC. STARTED, PENDING, CONFIRMED or DENIED.
@@ -243,6 +273,13 @@ class SupabaseRpcStore:
         })
         return value is True
 
+    def orphaned_mutations(self) -> list[OrphanedIntent]:
+        """PENDING intents whose lease expired. Never authorizes a write."""
+        value = self._rpc("wow_engineering_orphaned_writer_mutations", {})
+        if not isinstance(value, list):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return [OrphanedIntent.from_row(row) for row in value]
+
     def claim_writer_lease(self, incident_id: int, owner_id: str,
                            lease_group: str, *, branch: str = "",
                            pr_number: int | None = None,
@@ -269,7 +306,8 @@ class SupabaseRpcStore:
                           "WRITER_LEASE_TRANSITION_RETRY", "WRITER_MUTATION_IN_FLIGHT",
                           "WRITER_EPOCH_NOT_CLOSED", "WRITER_EPOCH_CLOSED",
                           "WRITER_EPOCH_NOT_MONOTONIC"}:
-                raise FencingHold("LEASE_BUSY")
+                raise FencingHold(
+                    reason if reason == "LEASE_BUSY" else f"LEASE_BUSY:{reason}")
             if reason == "BAD_PROVENANCE":
                 raise FencingHold("LEASE_CLAIM_IDENTITY_INVALID")
             raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
@@ -505,7 +543,8 @@ class GitHubAppWriter:
             pr = pulls[0]
             return (isinstance(pr, dict) and
                     pr.get("state") == "open" and
-                    pr.get("body") == intent.payload and
+                    isinstance(pr.get("body"), str) and
+                    hashlib.sha256(pr["body"].encode("utf-8")).hexdigest() == intent.digest and
                     pr.get("head", {}).get("sha") == intent.sha and
                     pr.get("head", {}).get("ref") == intent.branch and
                     pr.get("head", {}).get("repo", {}).get("full_name") == REPO and

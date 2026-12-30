@@ -112,8 +112,10 @@ Bound repairs use `REPAIR_REF`, bound to the exact existing Engineering App PR,
 expected old head SHA and matching `Incident:` marker. The worker CLI performs
 one bounded same-owner reconcile retry for ambiguous GitHub responses or lost
 confirmation; PENDING stays readback-only and a missing proof fails closed.
-Durable owned re-entry after a runner crash (and explicit governed resolution of
-unmatched PENDING intents) is still required and is not automatic. Do not apply
+After a runner crash, an expired lease with no PENDING intent is reclaimable:
+the claim RPC tombstones the dead epoch and takes over in one transaction.
+Explicit governed resolution of unmatched PENDING intents is still required and
+is not automatic. Do not apply
 SQL alone: legacy releases would now deliberately fail until their worker
 closes the canonical epoch. Preserve the Cursor hold until the complete
 attested cutover.
@@ -139,10 +141,12 @@ attested cutover.
   with no worker in flight.
 - A store failure after the claim commit can leave a HELD lease. Recovery
   requires exact-identity close and release, or lease expiry.
-- Durable owned re-entry after a runner crash is not implemented: a PENDING
-  intent left by a dead runner or an ambiguous no-proof response blocks
-  takeover until exact-identity reconciliation and explicit governed
-  resolution.
+- Every claim first runs `recover_orphans`. It confirms a dead run's PENDING
+  intent only from exact GitHub readback (ref SHA, and PR identity plus body
+  digest), under the original identity. It never resends or clears a write.
+  An intent without that proof, such as a crash between the reservation and
+  the GitHub call, stays PENDING and blocks its whole lease group. Resolving it
+  needs an explicit governed procedure, which does not exist yet.
 - Native multi-connection PostgreSQL tests need an isolated nonproduction
   DSN and attestation. Without them, those tests are skipped and are not
   concurrency evidence.

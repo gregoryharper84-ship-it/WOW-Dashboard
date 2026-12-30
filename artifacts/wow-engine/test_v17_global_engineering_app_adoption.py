@@ -684,6 +684,9 @@ def test_integrate_uses_claim_fenced_gateway_and_drained_release(monkeypatch, tm
     import v17.engineering_fenced_writer as fenced_writer
     class Store:
         def __init__(self, *a): pass
+        def orphaned_mutations(self):
+            events.append(("orphans",))
+            return []
         def close_epoch(self, *a):
             events.append(("close_epoch",) + a)
             return "DRAINED"
@@ -714,6 +717,7 @@ def test_integrate_uses_claim_fenced_gateway_and_drained_release(monkeypatch, tm
     ]
     claim_events = [e for e in events if e[0] == "claim"]
     assert len(claim_events) == 1 and claim_events[0][1] == [2136]
+    assert events.index(("orphans",)) < events.index(claim_events[0])
     assert events.index(claim_events[0]) < events.index(operations[0])
     assert events[-2][0] == "close_epoch" and events[-2][2] == "github-actions:401111:2:wow-v17-engineering-auto-repair"
     assert events[-1][0] == "release"

@@ -1,6 +1,7 @@
 """Fail-closed canonical writer admission and receipt tests."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -8,7 +9,9 @@ import pytest
 import yaml
 
 from v17 import engineering_writer_admission as admission
-from v17.engineering_fenced_writer import FencingHold
+from v17.engineering_fenced_writer import (
+    REPO, FencingHold, GitHubAppWriter, OrphanedIntent,
+)
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -370,3 +373,94 @@ def test_canonical_owner_requires_exact_run_identity_and_trusted_workflow():
                 {**env, "GITHUB_WORKFLOW": "untrusted-workflow"}):
         with pytest.raises(admission.AdmissionError, match="IDENTITY_INVALID"):
             admission.canonical_owner(bad)
+
+
+def _orphan_row(**changes):
+    row = {"mutation_id": "6f1f3a52-8f0b-4b6e-9a53-0f6f4f0f3a11", "incident_id": 1739,
+           "owner_id": OWNER, "epoch": 4, "lease_group": "GLOBAL", "operation": "PUSH_REF",
+           "branch": "wow-engineering/fenced-1739-4-abcdefgh", "sha": "a" * 40,
+           "payload_digest": hashlib.sha256(b"").hexdigest(), "source_pr": None,
+           "source_sha": "", "draft": True, "repair_pr": None, "repair_sha": ""}
+    return {**row, **changes}
+
+
+class OrphanStore:
+    def __init__(self, *rows):
+        self.rows, self.confirmed = rows, []
+
+    def orphaned_mutations(self):
+        return [OrphanedIntent.from_row(row) for row in self.rows]
+
+    def confirm(self, intent):
+        self.confirmed.append((intent.owner_id, intent.epoch, intent.digest))
+        return True
+
+
+class Reader:
+    """Exposes readback only, so any write attempt raises AttributeError."""
+
+    def __init__(self, proven):
+        self.proven = proven
+
+    def exact_readback(self, intent):
+        return self.proven
+
+
+def test_recover_confirms_dead_run_write_under_its_original_identity():
+    store = OrphanStore(_orphan_row())
+    result = admission.recover_orphans(store=store, reader=Reader(True), env={})
+    assert len(result["confirmed"]) == 1 and result["unresolved"] == []
+    assert store.confirmed == [(OWNER, 4, _orphan_row()["payload_digest"])]
+
+
+def test_recover_without_proof_leaves_intent_pending():
+    store = OrphanStore(_orphan_row())
+    result = admission.recover_orphans(store=store, reader=Reader(False), env={})
+    assert result["confirmed"] == [] and len(result["unresolved"]) == 1
+    assert store.confirmed == []
+
+
+def test_recover_needs_no_github_credential_when_nothing_is_orphaned():
+    assert admission.recover_orphans(store=OrphanStore(), env={}) == {
+        "confirmed": [], "unresolved": []}
+    with pytest.raises(FencingHold, match="GITHUB_WRITER_TOKEN_MISSING"):
+        admission.recover_orphans(store=OrphanStore(_orphan_row()), env={})
+
+
+@pytest.mark.parametrize("changes", [
+    {"payload_digest": "short"}, {"payload_digest": None}, {"sha": "main"},
+    {"branch": "main"}, {"operation": "DELETE_REF"}, {"epoch": 0},
+])
+def test_recover_rejects_malformed_store_rows(changes):
+    with pytest.raises(FencingHold):
+        admission.recover_orphans(
+            store=OrphanStore(_orphan_row(**changes)), reader=Reader(True), env={})
+
+
+@pytest.mark.parametrize("body,proven", [("exact body", True), ("edited body", False)])
+def test_orphaned_pr_readback_binds_the_stored_body_digest(monkeypatch, body, proven):
+    row = _orphan_row(operation="CREATE_PR",
+                      payload_digest=hashlib.sha256(b"exact body").hexdigest())
+    ref = {"ref": "refs/heads/" + row["branch"], "object": {"sha": row["sha"]}}
+    pr = {"state": "open", "body": body, "draft": True,
+          "user": {"login": "wow-engineering[bot]"},
+          "head": {"sha": row["sha"], "ref": row["branch"], "repo": {"full_name": REPO}},
+          "base": {"ref": "main"}}
+    writer = GitHubAppWriter("read-only")
+
+    def call(method, path, payload=None):
+        assert method == "GET" and payload is None
+        return ref if "/git/ref/" in path else [pr]
+
+    monkeypatch.setattr(writer, "_call", call)
+    assert writer.exact_readback(OrphanedIntent.from_row(row)) is proven
+
+
+@pytest.mark.parametrize("provider", ["chatgpt", "claude"])
+def test_worker_claim_step_can_read_github_for_orphan_recovery(provider):
+    text = (ROOT / f".github/workflows/wow-v17-{provider}-engineering-worker.yml").read_text()
+    steps = [step for job in yaml.safe_load(text)["jobs"].values()
+             for step in job.get("steps", [])
+             if step.get("name") == "Claim canonical writer admission lease"]
+    assert len(steps) == 1
+    assert steps[0]["env"]["GH_TOKEN"] == "$" + "{{ github.token }}"

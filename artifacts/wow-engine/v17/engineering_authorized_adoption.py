@@ -622,6 +622,10 @@ def integrate(pr_number: int, source_sha: str) -> None:
         receipt = Path(lease_temp) / "lease.json"
         claimed = False
         try:
+            recovery = admission.recover_orphans(store=store, env=fenced_env)
+            if recovery["confirmed"] or recovery["unresolved"]:
+                print("WRITER_ORPHAN_RECOVERY " + json.dumps(recovery, sort_keys=True),
+                      file=sys.stderr)
             held = admission.claim([int(incident)], owner, group, receipt,
                                    store=store, env=fenced_env)
             claimed = True
