@@ -879,3 +879,66 @@ def test_two_eligible_games_share_the_existing_provider_budget():
         "Home Player 1", "PROBABLE_STARTER", ["PLAYER_AVAILABILITY_RECHECK_REQUIRED"])
     assert db.snapshots.upserts == 1
     assert out["game_outcomes"][2]["reason"] == "PASS_REQUEST_BUDGET_EXHAUSTED"
+
+
+def test_simultaneous_same_tip_confirmed_games_do_not_starve_within_same_hour():
+    # Two same-tip confirmed games both become eligible only 5 minutes before the
+    # 20-minute pregame cutoff within the same UTC hour. Pass 1 captures the first
+    # confirmed game; Pass 2 (10 s later, same hour_index) must prioritize the
+    # unserved confirmed peer before the cutoff expires it.
+    if NOW.second >= 20:
+        pass1_clock = NOW - timedelta(seconds=15)
+        pass2_clock = NOW - timedelta(seconds=5)
+    else:
+        pass1_clock = NOW + timedelta(seconds=5)
+        pass2_clock = NOW + timedelta(seconds=15)
+    same_tip = pass2_clock + intake.MIN_LEAD + timedelta(minutes=5)
+    expiry_clock = same_tip - intake.MIN_LEAD
+    assert int(pass1_clock.timestamp() // intake.ROTATION_SECONDS) == int(
+        pass2_clock.timestamp() // intake.ROTATION_SECONDS
+    )
+    same_tip_date = probe._eastern_date(same_tip).isoformat()
+    events = [
+        {"id": "994001", "commence_time": _z(same_tip)},
+        {"id": "994002", "commence_time": _z(same_tip)},
+    ]
+    lineups = {"games": [
+        {"event_id": "994001", "game_date": same_tip_date, "source_game_id": "0022603001",
+         "teams": [{"team_abbr": "ATL", "home": True,
+                    "players": [_player("nba:1630700", "Confirmed One", status="confirmed")]},
+                   {"team_abbr": "BOS", "home": False,
+                    "players": [_player("nba:1630701", "Confirmed Two")]}]},
+        {"event_id": "994002", "game_date": same_tip_date, "source_game_id": "0022603002",
+         "teams": [{"team_abbr": "ATL", "home": True,
+                    "players": [_player("nba:1630702", "Confirmed Three", status="confirmed")]},
+                   {"team_abbr": "BOS", "home": False,
+                    "players": [_player("nba:1630703", "Confirmed Four")]}]},
+    ]}
+    odds = {
+        "994001": _slate_odds("994001", same_tip, [("Confirmed One", "nba:1630700", 31.5)], now=pass1_clock),
+        "994002": _slate_odds("994002", same_tip, [("Confirmed Three", "nba:1630702", 34.5)], now=pass1_clock),
+    }
+
+    shared_db = _DB()
+    calls1: list[tuple[str, str | None]] = []
+    _, out1 = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds, calls=calls1),
+                   clock_at=pass1_clock)
+    assert out1["status"] == "READBACK_VERIFIED"
+    first_event = out1["capture"]["propline_event_id"]
+    assert [key for kind, key in calls1 if kind == "ODDS"] == [first_event]
+
+    calls2: list[tuple[str, str | None]] = []
+    _, out2 = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds, calls=calls2),
+                   clock_at=pass2_clock)
+    assert out2["status"] == "READBACK_VERIFIED"
+    second_event = out2["capture"]["propline_event_id"]
+    assert {first_event, second_event} == {"994001", "994002"}
+    assert out2["rotation"]["visit_order"][0] == second_event
+    assert [key for kind, key in calls2 if kind == "ODDS"] == [second_event]
+    assert len(shared_db.snapshots.rows) == 2
+
+    # At the MIN_LEAD boundary both games expire cleanly after both were served.
+    _, expired = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds),
+                      clock_at=expiry_clock)
+    assert expired["status"] == "NO_UPCOMING_NBA_EVENT"
+    assert out1["can_execute"] is False and out2["can_execute"] is False
