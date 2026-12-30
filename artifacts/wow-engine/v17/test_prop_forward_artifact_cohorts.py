@@ -160,6 +160,7 @@ def _generic_prediction(index, artifact):
         "line": 20.5,
         "direction": "MORE",
         "model_provider_identity": universal.PROVIDER,
+        "evidence_source_kind": universal.EVIDENCE_SOURCE_KIND,
         "feature_schema_version": "PROP_FEATURES_V1",
         "model_family": "WNBA_PROP_POISSON_LOGGLM_V1",
         "model_artifact_version": f"WNBA_POINTS_{artifact}",

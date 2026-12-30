@@ -26,6 +26,7 @@ from v17.core_intelligence import (
 from v17.learning_capture_guard import capture_eligibility
 from v17.llp_v17_1_shadow_internal_routes import install_llp_v17_1_shadow_internal_routes
 from v17.prop_evidence_chronology import quarantine_reasons
+from v17.prop_forward_cohort_identity import DIRECT_PREDICTION, is_forward_evidence
 from v17.postmortem_learning_ledger import signed_distance_to_threshold
 
 PAGE_SIZE = 1000
@@ -154,6 +155,8 @@ def capture_settled_prop_observations(
             skip_reasons["SOURCE_PREDICTION_NOT_FOUND"] += 1
             continue
         reason = capture_eligibility(prediction, outcome, kind="PROP") or quarantined.get(prediction_id)
+        if reason is None and not is_forward_evidence(prediction):
+            reason = DIRECT_PREDICTION
         if reason is not None:
             skipped_n += 1
             skip_reasons[reason] += 1
@@ -201,7 +204,7 @@ def capture_settled_prop_observations(
 
 
 def _quarantined_prop_ids(db: Any, observations: list[dict[str, Any]]) -> set[str]:
-    """Prop sources whose stored clocks do not prove a pregame forecast.
+    """Prop sources that are direct predictions or do not prove a pregame forecast.
 
     The observation ledger is append-only and already holds rows copied from
     such predictions, so they are left out here instead of being removed.
@@ -214,7 +217,8 @@ def _quarantined_prop_ids(db: Any, observations: list[dict[str, Any]]) -> set[st
         sources.extend(_db_call(
             "wow_predictions.select_core_intelligence_chronology",
             lambda chunk=chunk: db.table("wow_predictions")
-            .select("prediction_id,source_snapshot_id,event_start_time,model_timestamp,locked_at")
+            .select("prediction_id,source_snapshot_id,event_start_time,model_timestamp,locked_at,"
+                    "sport,stat_type,evidence_source_kind")
             .in_("prediction_id", chunk)
             .execute().data or [],
         ))
@@ -222,7 +226,8 @@ def _quarantined_prop_ids(db: Any, observations: list[dict[str, Any]]) -> set[st
         "wow_prop_evidence_snapshots.select_core_intelligence_capture_times",
         lambda: quarantine_reasons(db, sources),
     )
-    return set(quarantined) | (set(ids) - {str(row.get("prediction_id")) for row in sources})
+    direct = {str(row.get("prediction_id")) for row in sources if not is_forward_evidence(row)}
+    return set(quarantined) | direct | (set(ids) - {str(row.get("prediction_id")) for row in sources})
 
 
 def load_observations(

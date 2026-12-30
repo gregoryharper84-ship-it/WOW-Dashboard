@@ -31,6 +31,7 @@ from v17.fantasy_score_forward_cohort_runtime import (
 )
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
 from v17.prop_evidence_chronology import lock_order_blocker, pregame_evidence
+from v17.prop_forward_cohort_identity import is_forward_evidence
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
 from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 from v17.prop_forward_lock import avoid_quarantined_id, rescored_id, stamp_lock
@@ -534,13 +535,13 @@ def _route_predictions(db: Any, sport: str, stat_type: str) -> list[dict[str, An
         lambda: db.table("wow_predictions")
         .select(
             "prediction_id,event_id,player,stat_type,line,direction,source_snapshot_id,"
-            "event_start_time,model_timestamp,locked_at"
+            "event_start_time,model_timestamp,locked_at,sport,evidence_source_kind"
         )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER),
     )
-    return [row for row in rows if lock_order_blocker(row) is None]
+    return [row for row in rows if is_forward_evidence(row) and lock_order_blocker(row) is None]
 
 
 def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:

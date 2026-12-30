@@ -185,7 +185,7 @@ def test_gated_packets_have_their_own_evidence_version():
     # V1 had no label-availability gate, V2 blocked instead of purging, and V3
     # still trained on forecasts scored after their lock.
     packet = runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
-    assert packet.evidence_version == "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V4"
+    assert packet.evidence_version == "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V5"
 
 
 def test_isotonic_and_platt_are_compared_on_the_same_as_of_windows():
