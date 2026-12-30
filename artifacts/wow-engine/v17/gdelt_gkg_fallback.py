@@ -108,6 +108,14 @@ SPORT_PATH_RE: dict[str, re.Pattern[str]] = {
 }
 
 
+# Host-plus-path allow-rules for hosts whose sport is only identifiable by a
+# path prefix (ncaa.com covers every NCAA sport, so the host alone is not
+# evidence). Prefixes are lowercase and boundary-anchored with a trailing "/".
+SPORT_HOST_PATH_PREFIXES: dict[str, tuple[tuple[str, str], ...]] = {
+    "basketball_ncaab": (("ncaa.com", "/news/basketball-men/"),),
+}
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -183,6 +191,12 @@ def _row_matches_sport(sport_key: str, url: str, title: str) -> bool:
         return False
     if _host_matches(host, SPORT_HOST_SUFFIXES.get(sport_key, ())):
         return True
+    lowered_path = path.lower()
+    for host_suffix, prefix in SPORT_HOST_PATH_PREFIXES.get(sport_key, ()):
+        if (_host_matches(host, (host_suffix,))
+                and lowered_path.startswith(prefix)
+                and len(lowered_path) > len(prefix)):
+            return True
     path_re = SPORT_PATH_RE.get(sport_key)
     return bool(path_re and path_re.search(path))
 
