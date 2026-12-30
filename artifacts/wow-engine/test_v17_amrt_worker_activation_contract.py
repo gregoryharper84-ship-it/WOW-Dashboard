@@ -19,22 +19,30 @@ MANIFEST = ENGINE / "v17/engineering_dispatch_manifest.json"
 
 def test_chatgpt_worker_records_amrt_decisions_under_the_mutation_lease():
     source = WORKFLOWS[0].read_text()
-    by_name = _by_name(WORKFLOWS[0], AGENT_JOB)
     assert source.count("- name: Record lease-fenced AMRT specialist decisions") == 1
-    init_idx, _ = by_name["Initialize persistent-worker safety state"]
-    gate_idx, _ = by_name["Enforce mutation safety gate"]
-    checkout_idx, checkout = by_name["Checkout protected AMRT integration source"]
-    handoff_idx, handoff = by_name["Record lease-fenced AMRT specialist decisions"]
-    impl_idx, _ = by_name["Implementation agent"]
-    assert init_idx < gate_idx < checkout_idx < handoff_idx < impl_idx
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["ref"] == "$" + "{{ github.sha }}"
-    assert checkout["with"]["persist-credentials"] is False
-    assert "github.ref == 'refs/heads/main'" in checkout["if"]
-    assert "steps.mutation_gate.outputs.allowed == 'true'" in handoff["if"]
-    assert "git -C .wow-v17-protected-amrt" in handoff["run"]
-    _assert_ledger_writer(handoff)
-    assert "steps.safety.outputs.worker_id" in handoff["env"]["AMRT_WORKER_ID"]
+    admit = _by_name(WORKFLOWS[0], "admit")
+    init_idx, _ = admit["Initialize persistent-worker safety state"]
+    check_idx, check = admit["Check AMRT admission and publish agent guidance"]
+    give_idx, _ = admit["Hand the dispatch packet to the agent job"]
+    assert init_idx < check_idx < give_idx
+    assert check["env"]["AMRT_PHASE"] == "CYCLE"
+    assert check["continue-on-error"] is True
+    gate = _by_name(WORKFLOWS[0], AGENT_JOB)["Enforce mutation safety gate"][1]
+    assert "needs.admit.outputs.amrt_cycle_outcome != 'failure' &&" in gate["if"]
+
+    deliver = _by_name(WORKFLOWS[0], "deliver")
+    record_idx, record = deliver["Record lease-fenced AMRT specialist decisions"]
+    push_idx, push = deliver["Deliver the exact implementation commit"]
+    assert record_idx < push_idx
+    assert record["env"]["AMRT_PHASE"] == "RECORD"
+    assert "steps.answers.outputs.mutation_gate_allowed == 'true'" in record["if"]
+    _assert_ledger_writer(record)
+    assert record["env"]["LEASE_JSON"] == "${{ needs.admit.outputs.safety_lease_json }}"
+    assert "needs.admit.outputs.safety_worker_id" in record["env"]["AMRT_WORKER_ID"]
+    for condition in ("steps.answers.outputs.mutation_gate_allowed == 'true'",
+                      "needs.admit.outputs.amrt_cycle_outcome != 'failure'"):
+        assert condition in push["if"]
+    assert "always()" not in push["if"] and "failure()" not in push["if"]
 
 
 def test_claude_worker_checks_amrt_before_agents_and_records_before_the_push():

@@ -86,6 +86,7 @@ p.add_argument("--sha", default="")
 p.add_argument("--repair-pr", type=int, default=0)
 p.add_argument("--repair-sha", default="")
 p.add_argument("--expected-incident", type=int, default=None)
+p.add_argument("--repo-dir", default="")
 args = p.parse_args()
 record = {"args": vars(args), "cwd": os.getcwd(),
           "env": {k: os.environ.get(k, "") for k in
@@ -93,7 +94,7 @@ record = {"args": vars(args), "cwd": os.getcwd(),
                    "WOW_ENGINEERING_LEASE_GROUP")}}
 open(CALLS, "a").write(json.dumps(record, sort_keys=True) + "\\n")
 if args.operation in {"PUSH_REF", "REPAIR_REF"}:
-    subprocess.run(["git", "push", "--porcelain", "origin",
+    subprocess.run(["git", "-C", args.repo_dir, "push", "--porcelain", "origin",
                     "HEAD:refs/heads/" + args.branch], check=True, capture_output=True, text=True)
 print(json.dumps({"status": "EXACT_GITHUB_WRITE_CONFIRMED", "can_execute": False}, sort_keys=True))
 '''
@@ -162,13 +163,7 @@ def _run(provider: str, work: Path, env: dict, changed: bool, *,
             "PATH": f"{bin_dir}:{env['PATH']}",
         }
     )
-    if provider == "anthropic":
-        proc = _run_two_jobs(workflow, work, step_env, out)
-    else:
-        proc = subprocess.run(
-            ["bash", "-c", _step_script(workflow)],
-            cwd=work, env=step_env, capture_output=True, text=True,
-        )
+    proc = _run_two_jobs(workflow, work, step_env, out)
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
     return proc, outputs, f"wow-engineering/fenced-823-1-{prefix}-99-1"
 
@@ -245,8 +240,8 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
         "WOW_CAN_EXECUTE": "false", "WOW_DRY_RUN_ONLY": "true",
         "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
     }
-    assert call["cwd"] == str(work if provider == "openai"
-                              else work.parent / "runner_temp/wow-delivery-repository")
+    assert call["cwd"] == str(work.parent / "runner_temp/wow-writer-admission")
+    assert call["args"]["repo_dir"] == str(work.parent / "runner_temp/wow-delivery-repository")
     assert _verify_calls(work) == []
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
@@ -264,9 +259,9 @@ def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
         (target / "module.py").write_text("x = 3\n")
     else:
         target = work
-        # The PR branch exists; the delivery job reads its head again.
-        _git(work, "push", "-q", "origin", f"{repair_sha}:refs/heads/{branch}", env=env)
         (work / "module.py").write_text("x = 3\n")
+    # The PR branch exists; the delivery job reads its head again.
+    _git(work, "push", "-q", "origin", f"{repair_sha}:refs/heads/{branch}", env=env)
     proc, outputs, _ = _run(
         provider, work, env, True,
         repair_branch=branch, repair_sha=repair_sha, repair_pr=2158,
@@ -283,8 +278,8 @@ def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
     assert call["args"]["repair_sha"] == repair_sha
     assert call["args"]["expected_incident"] == 823
     assert call["args"]["receipt"] == str(work.parent / "runner_temp" / "wow-writer-lease.json")
-    assert call["cwd"] == str(target if provider == "openai"
-                              else work.parent / "runner_temp/wow-delivery-repository")
+    assert call["cwd"] == str(work.parent / "runner_temp/wow-writer-admission")
+    assert call["args"]["repo_dir"] == str(work.parent / "runner_temp/wow-delivery-repository")
     verify_calls = _verify_calls(work)
     assert len(verify_calls) == 1
     assert "verify-evidence" in verify_calls[0]

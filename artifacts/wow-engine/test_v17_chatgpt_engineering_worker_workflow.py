@@ -31,7 +31,7 @@ VALID_HOLD_SUMMARY = (
 def test_worker_preserves_edits_when_openai_agent_returns_working_tree_changes():
     text = WORKFLOW.read_text()
     assert 'ENGINEERING_CHANGED_BUT_NO_DIFF' in text
-    assert 'branch="wow-engineering/fenced-${lease_incident}-${lease_epoch}-chatgpt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"' in text
+    assert 'branch="wow-engineering/fenced-${INCIDENT}-${lease_epoch}-chatgpt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"' in text
     assert 'git -C "$target" switch -c "$branch"' in text
     assert 'git -C "$target" add --all' in text
     assert 'git -C "$target" commit -m "ChatGPT Engineering: ${incident:-nightly-repair}"' in text
@@ -77,7 +77,7 @@ def test_exact_head_repair_target_is_fail_closed_and_branch_fenced():
         'REPAIR_HEAD_MOVED',
         'REPAIR_BRANCH_INVALID',
         '--repair-sha "$REPAIR_SHA"',
-        'steps.repair_target.outputs.bound != \'true\'',
+        'needs.admit.outputs.repair_target_bound != \'true\'',
     ):
         assert signal in text
 
@@ -138,7 +138,7 @@ def test_attempt_marker_has_authenticated_writer_and_invalid_state_fails_closed(
 def test_bound_repair_packet_is_source_pinned_and_excludes_untrusted_instructions():
     text = WORKFLOW.read_text()
     assert "Bind independent HOLD evidence to exact repair branch" in text
-    assert "if: steps.repair_target.outputs.bound == 'true'" in text
+    assert "if: needs.admit.outputs.repair_target_bound == 'true'" in text
     assert "REPAIR_INDEPENDENT_APP_IDENTITY_INVALID" in text
     assert 'QA_APP_ID: ${{ vars.WOW_QA_APP_ID }}' in text
     assert 'RELEASE_APP_ID: ${{ vars.WOW_RELEASE_APP_ID }}' in text
@@ -408,7 +408,7 @@ def test_bound_repair_context_reaches_independent_agents_and_same_branch_writer(
     assert '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"' not in text
     assert "          rm -f artifacts/wow-engine/v17/.agent-handoff/repair-context.json" in text
     assert text.index("rm -f artifacts/wow-engine/v17/.agent-handoff/repair-context.json") < text.index('git -C "$target" add --all')
-    assert "steps.repair_target.outputs.bound != 'true'" in text
+    assert "needs.admit.outputs.repair_target_bound != 'true'" in text
 
 
 @pytest.mark.parametrize("workflow", [WORKFLOW, CLAUDE_WORKFLOW])
@@ -638,7 +638,7 @@ def test_targeted_repair_keeps_protected_actions_and_uses_fast_forward():
     text = WORKFLOW.read_text()
     assert "git worktree add --detach" in text
     assert 'git switch --detach "$REPAIR_SHA"' not in text
-    assert "working_directory: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}" in text
+    assert "working_directory: ${{ needs.admit.outputs.repair_target_bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}" in text
     action = (WORKFLOW.parent.parent / "actions/wow-chatgpt-agent/action.yml").read_text()
     assert 'working-directory: ${{ inputs.working_directory }}' in action
     assert 'git -C "$target" push' not in text
@@ -667,7 +667,7 @@ def _trusted_staged_guard():
     """Extract the real production guard from workflow; do not duplicate logic."""
     import textwrap
     text = WORKFLOW.read_text()
-    marker = """WOW_PATCH_TARGET="$target" python - <<'PY'\n"""
+    marker = """WOW_PATCH_TARGET="$target" python -I - <<'PY'\n"""
     assert text.count(marker) == 1
     return textwrap.dedent(text.split(marker, 1)[1].split("\n          PY", 1)[0])
 

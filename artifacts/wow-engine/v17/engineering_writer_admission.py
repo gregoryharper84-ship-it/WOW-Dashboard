@@ -13,12 +13,19 @@ import json
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 
+# Safe under `python -I` on Python 3.11+: adds ONLY the trusted script directory,
+# never cwd or a candidate repository path.
+_TRUSTED_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_TRUSTED_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_TRUSTED_SCRIPT_DIR))
+
 try:
-    from .engineering_fenced_writer import FencingHold, store_from_env
+    from .engineering_fenced_writer import FencingHold, GitHubAppWriter, store_from_env
 except ImportError:  # trusted direct-script Actions invocation
-    from engineering_fenced_writer import FencingHold, store_from_env
+    from engineering_fenced_writer import FencingHold, GitHubAppWriter, store_from_env
 
 OWNER_PREFIX = "github-actions:"
 OWNER_RE = re.compile(r"[A-Za-z0-9:._/-]{8,256}\Z")
@@ -76,6 +83,26 @@ def _read_receipt(path: Path, expected_owner: str | None = None) -> list[dict]:
         return checked
     except (OSError, ValueError, TypeError):
         raise AdmissionError("WRITER_ADMISSION_RECEIPT_INVALID") from None
+
+
+def recover_orphans(*, store=None, reader=None, env: dict | None = None) -> dict:
+    """Confirm writes a dead run left PENDING, by exact GitHub readback only.
+
+    One orphaned PENDING intent blocks every claim in its lease group. This
+    never resends, clears or guesses: an intent without positive proof stays
+    PENDING, is reported, and keeps blocking until governed resolution.
+    """
+    env = env if env is not None else dict(os.environ)
+    store = store or store_from_env(env)
+    orphans = store.orphaned_mutations()
+    confirmed, unresolved = [], []
+    if orphans and reader is None:
+        reader = GitHubAppWriter(env.get("GH_TOKEN", ""))
+    for intent in orphans:
+        proven = reader.exact_readback(intent) and store.confirm(intent) is True
+        (confirmed if proven else unresolved).append(
+            f"{intent.incident_id}:{intent.epoch}:{intent.operation}:{intent.mutation_id}")
+    return {"confirmed": confirmed, "unresolved": unresolved}
 
 
 def claim(incident_ids: list[int], owner: str, lease_group: str, path: Path,
@@ -243,6 +270,11 @@ def main() -> int:
                 raise AdmissionError("WRITER_ADMISSION_ARGUMENT_INVALID")
             ids = [int(i) for i in args.incidents.split(",")
                    if i and i not in {"null", "NONE"}]
+            recovery = recover_orphans(env=env)
+            if recovery["confirmed"] or recovery["unresolved"]:
+                print("WRITER_ORPHAN_RECOVERY " + json.dumps(recovery, sort_keys=True))
+            if recovery["unresolved"]:
+                raise AdmissionError("LEASE_BUSY")
             claim(ids, owner, args.group, args.receipt, env=env)
         elif args.action == "gate":
             if args.incident is None:

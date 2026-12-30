@@ -14,7 +14,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+# Safe under `python -I` on Python 3.11+: adds ONLY the trusted script directory,
+# never cwd or a candidate repository path.
+_TRUSTED_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_TRUSTED_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_TRUSTED_SCRIPT_DIR))
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 BUNDLE_REF = "refs/heads/wow-delivery"

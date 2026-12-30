@@ -133,6 +133,8 @@ jobs:
       incident: ${{ steps.plan.outputs.incident }}
       pr: ${{ steps.plan.outputs.pr }}
       sha: ${{ steps.plan.outputs.sha }}
+      queue_exhaustion_disposition: ${{ steps.plan.outputs.queue_exhaustion_disposition }}
+      restoration_credit_earned: ${{ steps.plan.outputs.restoration_credit_earned }}
     steps:
       - name: Checkout protected main only
         uses: actions/checkout@v4
@@ -182,15 +184,26 @@ jobs:
           pr=$(jq -r '.pr // ""' "$RUNNER_TEMP/engineering-plan.json")
           sha=$(jq -r '.head_sha // ""' "$RUNNER_TEMP/engineering-plan.json")
           [[ "$action" == "IDLE" || "$action" == "BUILD" || "$action" == "RESUME_PR" ]] || exit 2
+          disposition=$(jq -r '.queue_exhaustion_receipt.disposition // ""' "$RUNNER_TEMP/engineering-plan.json")
+          credit=$(jq -r '.productive_cycle_accounting.restoration_credit_earned // false' "$RUNNER_TEMP/engineering-plan.json")
+          [[ "$credit" == "true" || "$credit" == "false" ]] || exit 2
+          if [ "$action" = "IDLE" ] && [ "$credit" != "false" ]; then
+            echo "::error::IDLE_RESTORATION_CREDIT_FORBIDDEN"
+            exit 2
+          fi
           {
             printf 'action=%s\nincident=%s\npr=%s\nsha=%s\n' "$action" "$incident" "$pr" "$sha"
+            printf 'queue_exhaustion_disposition=%s\nrestoration_credit_earned=%s\n' "$disposition" "$credit"
           } >> "$GITHUB_OUTPUT"
           {
             echo "## WOW Engineering — 24x7 execution intake"
             echo "- Action: $action"
             echo "- Canonical issue: ${incident:-none}"
             echo "- Existing PR: ${pr:-none}"
+            echo "- Queue exhaustion: ${disposition:-none}"
+            echo "- Restoration credit earned: $credit"
             jq -r '"- Reason: \(.reason)", (.resume_held[]? | "- Held PR #\(.pr) (#\(.incident)): \(.decision); re-entry \(.reentry_trigger)")' "$RUNNER_TEMP/engineering-plan.json"
+            jq -r '.queue_exhaustion_receipt.handoffs[]? | "- Handoff #\(.target): \(.code) -> \(.handoff)"' "$RUNNER_TEMP/engineering-plan.json"
             echo "- Protected main: $GITHUB_SHA"
             echo "- Cutover enabled: ${{ vars.WOW_24X7_ACTIVE == 'true' }}"
             echo "- Old writers retired: ${{ vars.WOW_24X7_LEGACY_ROUTES_OFF == 'true' }}"

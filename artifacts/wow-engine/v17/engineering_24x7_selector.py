@@ -375,7 +375,165 @@ def plan_with_resume_evidence(issues: list, prs: list, assess, **kwargs) -> dict
     if receipts and result["action"] == "IDLE":
         result["reason"] = ("RESUME_ASSESSMENT_LIMIT_REACHED" if truncated
                             else "ALL_RESUMABLE_PRS_HELD_BY_EVIDENCE")
-    return {**result, "resume_held": receipts}
+    attached = {**result, "resume_held": receipts}
+    attached["productive_cycle_accounting"] = _productive_cycle_accounting(result)
+    if result["action"] == "IDLE":
+        attached["queue_exhaustion_receipt"] = _queue_exhaustion_receipt(
+            issues, prs, runs=kwargs.get("runs") or [],
+            allowed_incidents=kwargs.get("allowed_incidents"),
+            resume_held=receipts, result=result)
+    return attached
+
+
+INELIGIBLE_MANIFEST_EXCLUSIONS = (718, 1391)
+SECURITY_HOLD_PR = 3411
+OWNER_LOGIN = "gregoryharper84-ship-it"
+APP_LOGIN = "wow-engineering[bot]"
+
+
+def _productive_cycle_accounting(result: dict) -> dict:
+    action = result.get("action")
+    return {
+        "cycle_outcome": action if action in {"IDLE", "BUILD", "RESUME_PR"} else "IDLE",
+        "controller_execution_succeeded": True,
+        "work_admitted": action in {"BUILD", "RESUME_PR"},
+        "implementation_delivered": False,
+        "tests_passed": False,
+        "independent_acceptance_passed": False,
+        "restoration_credit_earned": False,
+        "can_execute": False,
+    }
+
+
+def _author(pr: dict) -> str:
+    user = pr.get("user")
+    if isinstance(user, dict) and isinstance(user.get("login"), str):
+        return user["login"]
+    return user if isinstance(user, str) else ""
+
+
+def _security_held(pr: dict) -> bool:
+    if pr.get("number") == SECURITY_HOLD_PR:
+        return True
+    tags = labels(pr)
+    return bool(tags & {"security-hold", "do-not-automate"})
+
+
+def _handoffs(issues: list, prs: list, runs: list, allowed: set[int] | None) -> list[dict]:
+    handoffs = []
+    for pr in prs:
+        if not isinstance(pr, dict) or type(pr.get("number")) is not int:
+            continue
+        number = pr["number"]
+        head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+        sha = head.get("sha") if isinstance(head.get("sha"), str) else ""
+        if _security_held(pr):
+            handoffs.append({
+                "target": number, "code": "SECURITY_HOLD_NO_SYNC",
+                "handoff": "CANONICAL_WRITER_RECONCILIATION",
+                "workflow": None, "inputs": {},
+            })
+            continue
+        behind = pr.get("mergeable_state") == "behind"
+        if not behind or pr.get("state") != "open":
+            continue
+        author = _author(pr)
+        if author == APP_LOGIN and pr.get("draft") is not True:
+            handoffs.append({
+                "target": number, "code": "APP_PR_BEHIND_MAIN",
+                "handoff": "KEEP_CURRENT_APP_SWEEP",
+                "workflow": "wow-v17-engineering-pr-keep-current.yml",
+                "inputs": {"pr_number": str(number)},
+            })
+        elif author == OWNER_LOGIN and SHA.fullmatch(sha):
+            handoffs.append({
+                "target": number, "code": "OWNER_PR_BEHIND_MAIN",
+                "handoff": "KEEP_CURRENT_OWNER_SYNC",
+                "workflow": "wow-v17-engineering-pr-keep-current.yml",
+                "inputs": {"pr_number": str(number), "expected_head_sha": sha},
+                "actor": OWNER_LOGIN, "preserve_draft": True, "merge_authority": False,
+            })
+    for issue in issues:
+        if not isinstance(issue, dict) or type(issue.get("number")) is not int:
+            continue
+        number = issue["number"]
+        if allowed is not None and number in allowed and not labels(issue) & set(PRIORITY):
+            handoffs.append({
+                "target": number, "code": "MISSING_ISSUE_PRIORITY_LABEL",
+                "handoff": "GITHUB_ISSUE_PRIORITY_LABEL",
+                "labels": ["p0", "incident-p0"],
+            })
+        if eligible(issue) and prior_attempt_since_issue_update(issue, runs):
+            failed = _latest_failed_run(number, runs)
+            if failed is not None:
+                handoffs.append({
+                    "target": number, "code": "PRIOR_ATTEMPT_HOLD",
+                    "handoff": "OWNER_EXACT_RUN_RETRY",
+                    "failed_run_id": failed["databaseId"],
+                    "attempt_number": failed.get("attempt_number", 1),
+                })
+    return handoffs
+
+
+def _latest_failed_run(incident: int, runs: list) -> dict | None:
+    matching = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        title = run.get("displayTitle")
+        match = ATTEMPT_INCIDENT.search(title) if isinstance(title, str) else None
+        if match and int(match.group(1)) == incident and run.get("status") == "completed" \
+                and run.get("conclusion") in {"failure", "timed_out"} \
+                and type(run.get("databaseId")) is int:
+            matching.append(run)
+    if not matching:
+        return None
+    return max(matching, key=lambda run: (
+        _updated_timestamp({"updated_at": run.get("createdAt")}), run["databaseId"]))
+
+
+def _queue_exhaustion_receipt(issues, prs, *, runs, allowed_incidents, resume_held, result) -> dict:
+    eligible_issues = [issue for issue in issues if eligible(issue)]
+    claims = [pr for pr in prs if isinstance(pr, dict) and pr.get("state") == "open"
+              and related_incidents(pr)]
+    stale = [pr for pr in claims if isinstance(pr.get("head"), dict)
+             and any(row.get("head_sha") == pr["head"].get("sha") for row in resume_held)]
+    drafts = [pr for pr in claims if pr.get("draft") is True]
+    prior = [issue for issue in eligible_issues
+             if prior_attempt_since_issue_update(issue, runs)]
+    owner_holds = [issue for issue in issues if isinstance(issue, dict)
+                   and labels(issue) & STOP_LABELS]
+    unranked = []
+    if allowed_incidents is not None:
+        present = {issue.get("number") for issue in issues if isinstance(issue, dict)}
+        unranked = sorted(number for number in allowed_incidents
+                          if number in present and eligible(
+                              next(issue for issue in issues
+                                   if isinstance(issue, dict) and issue.get("number") == number)) is None)
+    advanceable_build = 0 if result.get("action") != "BUILD" else 1
+    advanceable_resume = 0 if result.get("action") != "RESUME_PR" else 1
+    handoffs = _handoffs(issues, prs, runs, allowed_incidents)
+    blocked = sorted({row["target"] for row in handoffs
+                      if row["code"] in {"SECURITY_HOLD_NO_SYNC", "PRIOR_ATTEMPT_HOLD",
+                                         "MISSING_ISSUE_PRIORITY_LABEL"}})
+    exhausted = advanceable_build == 0 and advanceable_resume == 0
+    return {
+        "disposition": ("QUEUE_EXHAUSTED_RECOVERY_REQUIRED" if exhausted
+                        else "QUEUE_NOT_EXHAUSTED"),
+        "advanceable_build_count": advanceable_build,
+        "advanceable_resume_pr_count": advanceable_resume,
+        "eligible_issues_count": len(eligible_issues),
+        "existing_pr_claims_count": len(claims),
+        "stale_heads_count": len(stale),
+        "draft_claims_count": len(drafts),
+        "prior_attempt_holds_count": len(prior),
+        "owner_holds_count": len(owner_holds),
+        "unranked_manifest_entries_count": len(unranked),
+        "ineligible_manifest_exclusions": list(INELIGIBLE_MANIFEST_EXCLUSIONS),
+        "blocked_targets": blocked,
+        "handoffs": handoffs,
+        "can_execute": False,
+    }
 
 
 def manifest_issue_allowlist(manifest: dict) -> set[int]:

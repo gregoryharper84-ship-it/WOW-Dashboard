@@ -169,7 +169,7 @@ def test_missing_independent_review_or_qa_fails_closed():
 
 
 def test_workflows_use_trusted_exact_head_artifact_not_pr_body_as_authority():
-    worker = WORKER.read_text(encoding="utf-8")
+    worker = resolved_text(WORKER)
     claude_worker = resolved_text(CLAUDE_WORKER)
     gate = GATE.read_text(encoding="utf-8")
     morning_green = MORNING_GREEN.read_text(encoding="utf-8")

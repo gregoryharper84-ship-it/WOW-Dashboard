@@ -112,8 +112,10 @@ Bound repairs use `REPAIR_REF`, bound to the exact existing Engineering App PR,
 expected old head SHA and matching `Incident:` marker. The worker CLI performs
 one bounded same-owner reconcile retry for ambiguous GitHub responses or lost
 confirmation; PENDING stays readback-only and a missing proof fails closed.
-Durable owned re-entry after a runner crash (and explicit governed resolution of
-unmatched PENDING intents) is still required and is not automatic. Do not apply
+After a runner crash, an expired lease with no PENDING intent is reclaimable:
+the claim RPC tombstones the dead epoch and takes over in one transaction.
+Explicit governed resolution of unmatched PENDING intents is still required and
+is not automatic. Do not apply
 SQL alone: legacy releases would now deliberately fail until their worker
 closes the canonical epoch. Preserve the Cursor hold until the complete
 attested cutover.
@@ -133,19 +135,21 @@ attested cutover.
   `engineering_trusted_delivery.py` accepts it only with the exact SHA, parent,
   author and message, and refuses workflow, agent-instruction, ownership and
   git-control paths, symlinks and nested repositories. Nothing from the bundle
-  is checked out or run. The lease is not renewed while agents run: an expired
-  but unclosed epoch still blocks takeover of the incident, and `resume` moves
-  the same run to the next epoch before the push. It never reclaims an epoch
-  that was closed, released or taken over.
+  is checked out or run. The lease is not renewed while agents run. If that
+  lease expires with no PENDING write, a later claim may tombstone the dead
+  epoch and take over. `resume` still moves the same run to the next epoch
+  before the push when no other writer has claimed it. It never reclaims an
+  epoch that was closed, released or taken over.
 - What the agent job can still do: read its own model credentials, choose what
   its review and QA answers say, and write Actions caches and artifacts. So its
   answers are claims, not evidence (CI, QA and Release review the PR), and the
   trusted jobs restore no cache. Other trusted workflows that restore a pip
   cache on `main` were not reviewed for this.
-- **ChatGPT worker: not isolated yet.** It is still one job: agents run with the
-  runner UID and could read or replace the trusted files under `$RUNNER_TEMP`,
-  and a process they leave behind could observe a later trusted step. It needs
-  the same split before the fence can be called complete.
+- **ChatGPT worker: isolated.** It uses the same three jobs as Claude:
+  `admit`, `multi-agent-engineering`, and `deliver`. The agent job holds only
+  model credentials. Delivery imports one commit bundle as data, runs the
+  fenced mutation CLI with `python -I` and `--repo-dir`, and never checks out
+  the candidate head in the privileged process.
 - Readers of worker run evidence (dispatcher, worker admission, delivery ledger)
   accept both the three-job and the older one-job runs.
 - The migration must be live before a worker runs this code: release calls
@@ -155,11 +159,13 @@ attested cutover.
 - A store failure after the claim commit can leave a HELD lease. Recovery
   requires exact-identity close and release, or lease expiry.
 - If the agent job dies, the Claude delivery job still runs and releases the
-  lease. If the delivery job itself dies, durable owned re-entry is not
-  implemented: a PENDING
-  intent left by a dead runner or an ambiguous no-proof response blocks
-  takeover until exact-identity reconciliation and explicit governed
-  resolution.
+  lease. If the delivery job itself dies, every later claim runs
+  `recover_orphans`. It confirms a dead run's PENDING intent only from exact
+  GitHub readback (ref SHA, and PR identity plus body digest), under the
+  original identity. It never resends or clears a write. An intent without
+  that proof, such as a crash between the reservation and the GitHub call,
+  stays PENDING and blocks its whole lease group. Resolving it needs an
+  explicit governed procedure, which does not exist yet.
 - Native multi-connection PostgreSQL tests need an isolated nonproduction
   DSN and attestation. Without them, those tests are skipped and are not
   concurrency evidence.

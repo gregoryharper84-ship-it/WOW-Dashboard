@@ -107,6 +107,36 @@ class Intent:
             raise FencingHold("CREATE_PR_BODY_REQUIRED")
 
 
+@dataclass(frozen=True)
+class OrphanedIntent(Intent):
+    """A dead run's PENDING intent. Only its stored digest survives, not the body."""
+    stored_digest: str = ""
+
+    @property
+    def digest(self) -> str:
+        return self.stored_digest
+
+    @classmethod
+    def from_row(cls, row: dict) -> "OrphanedIntent":
+        if (not isinstance(row, dict)
+                or not isinstance(row.get("payload_digest"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", row["payload_digest"])):
+            raise FencingHold("ORPHANED_INTENT_INVALID")
+        try:
+            intent = cls(
+                row["mutation_id"], row["incident_id"], row["owner_id"], row["epoch"],
+                row["lease_group"], row["operation"], row["branch"], row["sha"],
+                # Placeholder satisfies shape validation; readback uses the digest.
+                "UNAVAILABLE" if row["operation"] == "CREATE_PR" else "",
+                source_pr=row["source_pr"], source_sha=row["source_sha"],
+                draft=row["draft"], repair_pr=row["repair_pr"],
+                repair_sha=row["repair_sha"], stored_digest=row["payload_digest"])
+        except KeyError:
+            raise FencingHold("ORPHANED_INTENT_INVALID") from None
+        intent.validate()
+        return intent
+
+
 class LeaseStore(Protocol):
     def begin(self, intent: Intent) -> str:
         """Atomic DB RPC. STARTED, PENDING, CONFIRMED or DENIED.
@@ -243,6 +273,13 @@ class SupabaseRpcStore:
         })
         return value is True
 
+    def orphaned_mutations(self) -> list[OrphanedIntent]:
+        """PENDING intents whose lease expired. Never authorizes a write."""
+        value = self._rpc("wow_engineering_orphaned_writer_mutations", {})
+        if not isinstance(value, list):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return [OrphanedIntent.from_row(row) for row in value]
+
     def claim_writer_lease(self, incident_id: int, owner_id: str,
                            lease_group: str, *, branch: str = "",
                            pr_number: int | None = None,
@@ -269,7 +306,8 @@ class SupabaseRpcStore:
                           "WRITER_LEASE_TRANSITION_RETRY", "WRITER_MUTATION_IN_FLIGHT",
                           "WRITER_EPOCH_NOT_CLOSED", "WRITER_EPOCH_CLOSED",
                           "WRITER_EPOCH_NOT_MONOTONIC"}:
-                raise FencingHold("LEASE_BUSY")
+                raise FencingHold(
+                    reason if reason == "LEASE_BUSY" else f"LEASE_BUSY:{reason}")
             if reason == "BAD_PROVENANCE":
                 raise FencingHold("LEASE_CLAIM_IDENTITY_INVALID")
             raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
@@ -381,10 +419,37 @@ class SupabaseRpcStore:
 class GitHubAppWriter:
     """Single-purpose GitHub API writer in the protected runner, never an LLM tool."""
 
-    def __init__(self, app_token: str):
+    def __init__(self, app_token: str, repo_dir: Path | None = None):
         if not app_token:
             raise FencingHold("GITHUB_WRITER_TOKEN_MISSING")
         self.token = app_token
+        self.repo_dir = None if repo_dir is None else Path(repo_dir)
+
+    def _reject_candidate_cwd(self) -> Path | None:
+        if self.repo_dir is None:
+            return None
+        resolved = self.repo_dir.resolve()
+        cwd = Path.cwd().resolve()
+        if cwd == resolved or resolved in cwd.parents:
+            raise FencingHold("PRIVILEGED_CLI_CANDIDATE_CWD_FORBIDDEN")
+        return resolved
+
+    def _git(self, *git_args: str, code: str) -> str:
+        """Run git against the bound repository without executing repo hooks."""
+        resolved = self._reject_candidate_cwd()
+        if resolved is None:
+            try:
+                return subprocess.check_output(["git", *git_args], text=True)
+            except (OSError, subprocess.CalledProcessError):
+                raise FencingHold(code) from None
+        cmd = ["git", "-C", str(resolved), "-c", "core.hooksPath=/dev/null",
+               "-c", "protocol.ext.allow=never", *git_args]
+        try:
+            completed = subprocess.run(
+                cmd, check=True, text=True, capture_output=True, timeout=45)
+        except (OSError, subprocess.SubprocessError):
+            raise FencingHold(code) from None
+        return completed.stdout
 
     def _call(self, method: str, path: str, payload: dict | None = None):
         import json
@@ -416,16 +481,11 @@ class GitHubAppWriter:
             raise FencingHold("GITHUB_CREATE_BRANCH_ACK_INVALID")
 
     def _assert_local_push_target(self, intent: Intent) -> None:
-        try:
-            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        except (OSError, subprocess.CalledProcessError):
-            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED") from None
+        sha = self._git("rev-parse", "HEAD", code="PUSH_REF_LOCAL_PREFLIGHT_FAILED").strip()
         if sha != intent.sha:
             raise FencingHold("PUSH_REF_LOCAL_SHA_MISMATCH")
-        try:
-            origin = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip()
-        except (OSError, subprocess.CalledProcessError):
-            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED") from None
+        origin = self._git("remote", "get-url", "origin",
+                           code="PUSH_REF_LOCAL_PREFLIGHT_FAILED").strip()
         if origin not in {f"https://github.com/{REPO}", f"https://github.com/{REPO}.git"}:
             raise FencingHold("PUSH_REF_REMOTE_UNTRUSTED")
 
@@ -441,9 +501,14 @@ class GitHubAppWriter:
                    if not k.startswith(("GIT_CONFIG_", "GIT_ASKPASS", "GIT_SSH", "SSH_ASKPASS"))}
             env.update(GIT_ASKPASS=str(askpass), GIT_FENCED_TOKEN=self.token,
                        GIT_TERMINAL_PROMPT="0")
-            subprocess.run(["git", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "push",
-                            "--porcelain", "origin", f"HEAD:refs/heads/{intent.branch}"],
-                           check=True, capture_output=True, text=True, env=env, timeout=45)
+            resolved = self._reject_candidate_cwd()
+            cmd = ["git"]
+            if resolved is not None:
+                cmd.extend(["-C", str(resolved), "-c", "protocol.ext.allow=never"])
+            cmd.extend(["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null",
+                        "push", "--porcelain", "origin",
+                        f"HEAD:refs/heads/{intent.branch}"])
+            subprocess.run(cmd, check=True, capture_output=True, text=True, env=env, timeout=45)
 
     def push_ref(self, intent: Intent) -> None:
         self._push_exact(intent)
@@ -488,9 +553,14 @@ class GitHubAppWriter:
                                               incident_id=intent.incident_id):
             raise FencingHold("REPAIR_REF_PR_PROVENANCE_INVALID")
         try:
-            if subprocess.run(
-                    ["git", "merge-base", "--is-ancestor", intent.repair_sha, intent.sha],
-                    capture_output=True, timeout=15).returncode != 0:
+            resolved = self._reject_candidate_cwd()
+            command = ["git"]
+            if resolved is not None:
+                command.extend(["-C", str(resolved), "-c", "core.hooksPath=/dev/null",
+                                "-c", "protocol.ext.allow=never"])
+            command.extend(["merge-base", "--is-ancestor", intent.repair_sha, intent.sha])
+            history = subprocess.run(command, capture_output=True, timeout=15)
+            if history.returncode != 0:
                 raise FencingHold("REPAIR_REF_LOCAL_HISTORY_INVALID")
         except FencingHold:
             raise
@@ -540,7 +610,8 @@ class GitHubAppWriter:
             pr = pulls[0]
             return (isinstance(pr, dict) and
                     pr.get("state") == "open" and
-                    pr.get("body") == intent.payload and
+                    isinstance(pr.get("body"), str) and
+                    hashlib.sha256(pr["body"].encode("utf-8")).hexdigest() == intent.digest and
                     pr.get("head", {}).get("sha") == intent.sha and
                     pr.get("head", {}).get("ref") == intent.branch and
                     pr.get("head", {}).get("repo", {}).get("full_name") == REPO and

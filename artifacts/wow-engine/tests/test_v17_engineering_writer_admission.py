@@ -1,6 +1,7 @@
 """Fail-closed canonical writer admission and receipt tests."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -9,7 +10,9 @@ import pytest
 import yaml
 
 from v17 import engineering_writer_admission as admission
-from v17.engineering_fenced_writer import FencingHold
+from v17.engineering_fenced_writer import (
+    REPO, FencingHold, GitHubAppWriter, OrphanedIntent,
+)
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -272,79 +275,41 @@ def test_release_without_receipt_is_a_noop(tmp_path):
 
 
 def test_chatgpt_worker_admission_runs_trusted_copy_and_binds_incident():
-    workflow = "wow-v17-chatgpt-engineering-worker.yml"
-    path = ROOT / ".github/workflows" / workflow
+    path = ROOT / ".github/workflows/wow-v17-chatgpt-engineering-worker.yml"
+    flow = yaml.safe_load(path.read_text())
+    jobs = flow["jobs"]
+    assert list(jobs) == ["admit", "multi-agent-engineering", "deliver"]
     text = path.read_text()
-    steps = yaml.safe_load(text)["jobs"]["multi-agent-engineering"]["steps"]
-    by_name = {step.get("name"): step for step in steps}
-    names = [step.get("name") for step in steps]
-    claim = by_name["Claim canonical writer admission lease"]
+    admit = {step["name"]: step for step in jobs["admit"]["steps"]}
+    claim = admit["Claim canonical writer admission lease"]
     assert claim["if"] == "steps.dispatch.outputs.restoration != ''"
     assert "install -d -m 0700 \"$RUNNER_TEMP/wow-writer-admission\"" in claim["run"]
     assert "agent_identity_policy.py" in claim["run"]
     assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in claim["run"]
     assert '--incidents "$RESTORATION"' in claim["run"]
     assert "--owner" not in claim["run"]
-    assert (names.index("Claim canonical writer admission lease")
-            < names.index("Implementation agent"))
-    if "Checkout exact existing repair head under fence" in names:
-        assert (names.index("Claim canonical writer admission lease")
-                < names.index("Checkout exact existing repair head under fence"))
-    # Admission code runs only from the installed trusted copy, never workspace code.
     assert "python artifacts/wow-engine/v17/engineering_writer_admission.py" not in text
-    for action in ("claim", "release"):
-        assert text.count(f'engineering_writer_admission.py" {action}') == 1
-    assert "engineering_fenced_mutation_cli.py" in claim["run"]
-    assert "engineering_incident_identity.py" in claim["run"]
-    expected_fenced = ["Normalize Implementation result", "Open governed engineering PR"]
-    fenced_steps = [step for step in steps
-                    if "engineering_fenced_mutation_cli.py" in step.get("run", "")
-                    and step.get("name") in expected_fenced]
-    assert [step["name"] for step in fenced_steps] == expected_fenced
-    for step in fenced_steps:
-        assert '--receipt "$RUNNER_TEMP/wow-writer-lease.json"' in step["run"]
-        assert "--expected-incident " in step["run"]
+    assert text.count('engineering_writer_admission.py" claim') == 1
+    assert text.count('engineering_writer_admission.py" release') == 1
+    assert text.count('engineering_writer_admission.py" renew') == 0
+    agents = json.dumps(jobs["multi-agent-engineering"])
+    assert "SUPABASE" not in agents and "wow-engineering-token" not in agents
+    deliver = {step["name"]: step for step in jobs["deliver"]["steps"]}
+    for name in ("Deliver the exact implementation commit", "Open governed engineering PR"):
+        step = deliver[name]
+        assert "engineering_fenced_mutation_cli.py" in step["run"]
+        assert "python -I" in step["run"]
         assert step["env"]["WOW_CAN_EXECUTE"] == "false"
-        assert step["env"]["WOW_DRY_RUN_ONLY"] == "true"
-        assert step["env"]["WOW_ENGINEERING_LEASE_GROUP"]
         assert step["env"]["APP_TOKEN"] == "${{ steps.eng_token.outputs.token }}"
-        assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert 'engineering_writer_admission.py" gate' not in text
-    release = by_name["Release canonical writer admission lease"]
+    assert "--repo-dir" in deliver["Deliver the exact implementation commit"]["run"]
+    assert 'cd "$RUNNER_TEMP/wow-delivery-repository"' not in text
+    release = deliver["Release canonical writer admission lease"]
     assert release["if"] == "always()"
-    assert 'if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then' in release["run"]
-    # Agent-written code runs in these steps, so no process may outlive a trusted
-    # step while holding the credential, and each one starts with a fresh lease.
-    assert "nohup" not in text and "heartbeat.pid" not in text
-    for step in steps:
-        run = step.get("run", "")
-        if "SUPABASE_SERVICE" in json.dumps(step.get("env", {})):
-            assert not [line for line in run.splitlines()
-                        if line.rstrip().endswith(" &") or "disown" in line or "setsid" in line]
-    untrusted = [step for step in steps
-                 if str(step.get("uses", "")).endswith("-agent")
-                 or step.get("name") == "Deterministic QA regression"]
-    assert len(untrusted) == text.count('engineering_writer_admission.py" renew')
-    for step in untrusted:
-        renewal = steps[steps.index(step) - 1]
-        assert renewal["name"] == f"Renew canonical writer lease before {step['name']}"
-        assert renewal["if"] == claim["if"]
-        assert renewal["shell"] == "bash"
-        assert renewal["run"] == (
-            'python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" '
-            'renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"')
-        assert renewal["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
-    for name in ("Claim canonical writer admission lease",
-                 "Normalize Implementation result", "Open governed engineering PR",
-                 "Release canonical writer admission lease"):
-        assert by_name[name]["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
-    if workflow == "wow-v17-chatgpt-engineering-worker.yml":
-        guard = by_name["Normalize Implementation result"]["run"]
-        assert '(cd "$RUNNER_TEMP/wow-writer-admission"' in guard
-        assert "sys.path.insert" not in guard
-    for step in steps:
-        if str(step.get("uses", "")).startswith("./.github/actions/"):
-            assert "SUPABASE_SERVICE" not in json.dumps(step)
+    guard = next(step["run"] for step in jobs["multi-agent-engineering"]["steps"]
+                 if step["name"] == "Normalize Implementation result")
+    assert '(cd "$RUNNER_TEMP/wow-writer-admission"' in guard
+    assert "sys.path.insert" not in guard
+    assert "engineering_fenced_mutation_cli.py" not in guard
 
 
 def test_claude_worker_gives_the_agent_job_nothing_it_could_write_with():
@@ -394,7 +359,7 @@ def test_claude_delivery_job_treats_the_agent_job_as_data():
     assert deliver["if"].startswith("always() && ")
     push = steps["Deliver the exact implementation commit"]["run"]
     order = [push.index(part) for part in (
-        "CLAUDE_REPAIR_HEAD_MOVED", "verify-evidence", "engineering_trusted_delivery.py import",
+        "CLAUDE_REPAIR_HEAD_MOVED", "verify-evidence", 'engineering_trusted_delivery.py" import',
         'engineering_writer_admission.py" resume', 'engineering_fenced_mutation_cli.py"')]
     assert order == sorted(order)
     for forbidden in ("git checkout", "git switch", "git merge", "git push", "PYTHONPATH"):
@@ -555,3 +520,104 @@ def test_store_reads_whether_an_exact_lease_is_still_open(monkeypatch, lease, cl
     monkeypatch.setattr(store, "_select", lambda *a: {"message": "x"})
     with pytest.raises(FencingHold, match="LEASE_STORE_INVALID_RESPONSE"):
         store.lease_held_and_open(1739, OWNER, 4)
+
+
+def _orphan_row(**changes):
+    row = {"mutation_id": "6f1f3a52-8f0b-4b6e-9a53-0f6f4f0f3a11", "incident_id": 1739,
+           "owner_id": OWNER, "epoch": 4, "lease_group": "GLOBAL", "operation": "PUSH_REF",
+           "branch": "wow-engineering/fenced-1739-4-abcdefgh", "sha": "a" * 40,
+           "payload_digest": hashlib.sha256(b"").hexdigest(), "source_pr": None,
+           "source_sha": "", "draft": True, "repair_pr": None, "repair_sha": ""}
+    return {**row, **changes}
+
+
+class OrphanStore:
+    def __init__(self, *rows):
+        self.rows, self.confirmed = rows, []
+
+    def orphaned_mutations(self):
+        return [OrphanedIntent.from_row(row) for row in self.rows]
+
+    def confirm(self, intent):
+        self.confirmed.append((intent.owner_id, intent.epoch, intent.digest))
+        return True
+
+
+class Reader:
+    """Exposes readback only, so any write attempt raises AttributeError."""
+
+    def __init__(self, proven):
+        self.proven = proven
+
+    def exact_readback(self, intent):
+        return self.proven
+
+
+def test_recover_confirms_dead_run_write_under_its_original_identity():
+    store = OrphanStore(_orphan_row())
+    result = admission.recover_orphans(store=store, reader=Reader(True), env={})
+    assert len(result["confirmed"]) == 1 and result["unresolved"] == []
+    assert store.confirmed == [(OWNER, 4, _orphan_row()["payload_digest"])]
+
+
+def test_recover_without_proof_leaves_intent_pending():
+    store = OrphanStore(_orphan_row())
+    result = admission.recover_orphans(store=store, reader=Reader(False), env={})
+    assert result["confirmed"] == [] and len(result["unresolved"]) == 1
+    assert store.confirmed == []
+
+
+def test_recover_needs_no_github_credential_when_nothing_is_orphaned():
+    assert admission.recover_orphans(store=OrphanStore(), env={}) == {
+        "confirmed": [], "unresolved": []}
+    with pytest.raises(FencingHold, match="GITHUB_WRITER_TOKEN_MISSING"):
+        admission.recover_orphans(store=OrphanStore(_orphan_row()), env={})
+
+
+@pytest.mark.parametrize("changes", [
+    {"payload_digest": "short"}, {"payload_digest": None}, {"sha": "main"},
+    {"branch": "main"}, {"operation": "DELETE_REF"}, {"epoch": 0},
+])
+def test_recover_rejects_malformed_store_rows(changes):
+    with pytest.raises(FencingHold):
+        admission.recover_orphans(
+            store=OrphanStore(_orphan_row(**changes)), reader=Reader(True), env={})
+
+
+@pytest.mark.parametrize("body,proven", [("exact body", True), ("edited body", False)])
+def test_orphaned_pr_readback_binds_the_stored_body_digest(monkeypatch, body, proven):
+    row = _orphan_row(operation="CREATE_PR",
+                      payload_digest=hashlib.sha256(b"exact body").hexdigest())
+    ref = {"ref": "refs/heads/" + row["branch"], "object": {"sha": row["sha"]}}
+    pr = {"state": "open", "body": body, "draft": True,
+          "user": {"login": "wow-engineering[bot]"},
+          "head": {"sha": row["sha"], "ref": row["branch"], "repo": {"full_name": REPO}},
+          "base": {"ref": "main"}}
+    writer = GitHubAppWriter("read-only")
+
+    def call(method, path, payload=None):
+        assert method == "GET" and payload is None
+        return ref if "/git/ref/" in path else [pr]
+
+    monkeypatch.setattr(writer, "_call", call)
+    assert writer.exact_readback(OrphanedIntent.from_row(row)) is proven
+
+
+@pytest.mark.parametrize("provider", ["chatgpt", "claude"])
+def test_worker_claim_step_can_read_github_for_orphan_recovery(provider):
+    text = (ROOT / f".github/workflows/wow-v17-{provider}-engineering-worker.yml").read_text()
+    steps = [step for job in yaml.safe_load(text)["jobs"].values()
+             for step in job.get("steps", [])
+             if step.get("name") == "Claim canonical writer admission lease"]
+    assert len(steps) == 1
+    assert steps[0]["env"]["GH_TOKEN"] == "$" + "{{ github.token }}"
+
+
+def test_orphan_recovery_blocks_lease_group_until_exact_github_readback_confirms():
+    store = OrphanStore(_orphan_row())
+    blocked = admission.recover_orphans(store=store, reader=Reader(False), env={})
+    assert blocked["confirmed"] == [] and blocked["unresolved"]
+    assert store.confirmed == []
+    confirmed = admission.recover_orphans(store=store, reader=Reader(True), env={})
+    assert confirmed["unresolved"] == [] and len(confirmed["confirmed"]) == 1
+    assert store.confirmed == [(OWNER, 4, _orphan_row()["payload_digest"])]

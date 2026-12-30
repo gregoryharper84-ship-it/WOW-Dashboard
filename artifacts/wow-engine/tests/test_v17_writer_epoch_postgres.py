@@ -652,8 +652,9 @@ def test_delivery_resumes_its_expired_lease_on_a_new_epoch(tmp_path):
     from v17 import engineering_writer_admission as admission
     with connection() as db:
         path = _expired_receipt(db, tmp_path)
-        # While the agents ran past expiry, no other writer could take the incident.
-        assert claim_rpc(db, 1739, "github-actions:other:9")["reason"] == "WRITER_EPOCH_NOT_CLOSED"
+        # Expiry alone does not tombstone the epoch. The same run can still
+        # resume before any other claim; a competing claim after expiry is the
+        # orphan-recovery path and is proven separately.
         admission.resume(path, store=SqlStore(db), expected_owner=OWNER)
         assert json.loads(path.read_text())[0]["epoch"] == 2
         assert begin(db, epoch=1) == "DENIED"
@@ -679,3 +680,86 @@ def test_delivery_yields_when_another_incident_holds_the_group(tmp_path):
         with pytest.raises(FencingHold, match="WRITER_LEASE_GROUP_CONFLICT"):
             admission.resume(path, store=SqlStore(db), expected_owner=OWNER)
         assert not path.exists()
+
+
+def expire(db, incident):
+    db.execute("UPDATE public.wow_engineering_incident_writer_leases "
+               "SET expires_at=clock_timestamp()-interval '1 hour' WHERE incident_id=%s",
+               (incident,))
+
+
+def orphans(db):
+    return db.execute(
+        "SELECT public.wow_engineering_orphaned_writer_mutations()").fetchone()[0]
+
+
+def test_crashed_runner_lease_is_reclaimable_after_expiry_and_stays_fenced():
+    dead, fresh = "github-actions:1:1:dead", "github-actions:2:1:next"
+    with connection() as db:
+        assert claim_rpc(db, incident=1830, owner=dead)["epoch"] == 1
+        assert claim_rpc(db, incident=1830, owner=fresh)["ok"] is False
+        expire(db, 1830)
+        taken = claim_rpc(db, incident=1830, owner=fresh)
+        assert taken["ok"] is True and taken["epoch"] == 2
+        assert db.execute("SELECT owner_id FROM public.wow_engineering_closed_writer_epochs "
+                          "WHERE incident_id=1830 AND epoch=1").fetchone()[0] == dead
+        assert begin(db, incident=1830, owner=dead, epoch=1) == "DENIED"
+        assert renew_rpc(db, 1830, dead, 1) is False
+        assert release_rpc(db, 1830, dead, 1) is False
+        assert close(db, incident=1830, owner=dead, epoch=1) == "DENIED"
+        assert begin(db, incident=1830, owner=fresh, epoch=2) == "STARTED"
+
+
+def test_refused_takeover_does_not_close_the_expired_epoch():
+    with connection() as db:
+        assert claim_rpc(db, incident=1831, owner=OWNER)["ok"] is True
+        expire(db, 1831)
+        assert claim_rpc(db, incident=1832, owner="github-actions:other")["ok"] is True
+        assert claim_rpc(db, incident=1831, owner="github-actions:next") == {
+            "ok": False, "reason": "WRITER_LEASE_GROUP_CONFLICT"}
+        assert db.execute("SELECT count(*) FROM public.wow_engineering_closed_writer_epochs "
+                          "WHERE incident_id=1831").fetchone()[0] == 0
+
+
+def test_orphaned_pending_write_blocks_group_until_confirmed_then_recovers():
+    mutation = str(uuid4())
+    with connection() as db:
+        assert claim_rpc(db, incident=1833, owner=OWNER)["ok"] is True
+        assert begin(db, incident=1833, mutation=mutation) == "STARTED"
+        assert orphans(db) == []
+        expire(db, 1833)
+        for incident in (1833, 1834):
+            assert claim_rpc(db, incident=incident, owner="github-actions:next")["ok"] is False
+        assert [row["mutation_id"] for row in orphans(db)] == [mutation]
+        assert confirm_intent(db, mutation, incident=1833) is True
+        assert orphans(db) == []
+        assert claim_rpc(db, incident=1833, owner="github-actions:next")["epoch"] == 2
+
+
+def test_concurrent_takeover_of_a_dead_lease_has_one_winner():
+    with connection() as db:
+        assert claim_rpc(db, incident=1835, owner=OWNER)["ok"] is True
+        expire(db, 1835)
+    barrier = Barrier(2)
+
+    def race(owner):
+        with connection() as db:
+            barrier.wait(timeout=10)
+            return claim_rpc(db, incident=1835, owner=owner)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [f.result(timeout=15) for f in [
+            pool.submit(race, o) for o in ("github-actions:racer-a", "github-actions:racer-b")]]
+    assert sorted(bool(r["ok"]) for r in results) == [False, True]
+    assert [r["epoch"] for r in results if r["ok"]] == [2]
+
+
+def test_orphan_listing_is_service_role_only():
+    with connection() as db:
+        for role in ("anon", "authenticated"):
+            db.execute("SET ROLE " + role)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                orphans(db)
+            db.execute("RESET ROLE")
+        db.execute("SET ROLE service_role")
+        assert orphans(db) == []

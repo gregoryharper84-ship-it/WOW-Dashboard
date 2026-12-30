@@ -9,9 +9,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
+
+# Safe under `python -I` on Python 3.11+: adds ONLY the trusted script directory
+# ($RUNNER_TEMP/wow-writer-admission), never cwd or candidate repo paths.
+_TRUSTED_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_TRUSTED_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_TRUSTED_SCRIPT_DIR))
 
 try:
     from .engineering_fenced_writer import (
@@ -27,6 +35,21 @@ except ImportError:  # trusted direct-script Actions invocation
     from engineering_writer_admission import (
         AdmissionError, TRUSTED_WORKFLOWS, canonical_owner,
     )
+
+
+def _git_inert(repo_dir: Path, *git_args: str) -> subprocess.CompletedProcess[str]:
+    """Run git against candidate repo_dir without changing Python's cwd or executing repo hooks."""
+    resolved = repo_dir.resolve()
+    cwd = Path.cwd().resolve()
+    if cwd == resolved or resolved in cwd.parents:
+        raise RuntimeError("PRIVILEGED_CLI_CANDIDATE_CWD_FORBIDDEN")
+    cmd = [
+        "git", "-C", str(resolved),
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "protocol.ext.allow=never",
+        *git_args,
+    ]
+    return subprocess.run(cmd, check=True, text=True, capture_output=True)
 
 
 def receipt_identity(path: Path, env: dict) -> tuple[int, str, int, str]:
@@ -128,7 +151,7 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
     if store is None:
         store = store_from_env(env)
     if github is None:
-        github = GitHubAppWriter(app)
+        github = GitHubAppWriter(app, repo_dir=getattr(args, "repo_dir", None))
     return Gateway(store, github).deliver(intent)
 
 
@@ -171,8 +194,12 @@ def main() -> None:
     p.add_argument("--repair-pr", type=int, default=0)
     p.add_argument("--repair-sha", default="")
     p.add_argument("--expected-incident", type=int, default=None)
+    p.add_argument("--repo-dir", type=Path, default=None)
     p.add_argument("--non-draft", action="store_true")
     args = p.parse_args()
+    if args.operation in {"PUSH_REF", "REPAIR_REF"} and args.repo_dir is None:
+        print("::error::FENCED_MUTATION_REPO_DIR_REQUIRED")
+        raise SystemExit(1)
     try:
         status = deliver_with_recovery(args)
     except FencingHold as err:

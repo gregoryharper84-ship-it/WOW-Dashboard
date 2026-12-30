@@ -380,6 +380,7 @@ def test_protected_adoption_program_enforces_two_actual_principals():
     assert "operation=\"PUSH_REF\"" in text
     assert "operation=\"CREATE_PR\"" in text
     assert "admission.claim(" in text
+    assert "admission.recover_orphans(" in text
     assert "admission.release(" in text
     assert "engineering_fenced_mutation_cli" in text
     # Trusted gateway modules bind before any candidate checkout in integrate().
@@ -684,6 +685,9 @@ def test_integrate_uses_claim_fenced_gateway_and_drained_release(monkeypatch, tm
     import v17.engineering_fenced_writer as fenced_writer
     class Store:
         def __init__(self, *a): pass
+        def orphaned_mutations(self):
+            events.append(("recover_orphans",))
+            return []
         def close_epoch(self, *a):
             events.append(("close_epoch",) + a)
             return "DRAINED"

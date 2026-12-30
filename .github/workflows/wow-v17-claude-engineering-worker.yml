@@ -364,6 +364,7 @@ jobs:
         if: steps.dispatch.outputs.restoration != ''
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
           WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
@@ -1188,7 +1189,13 @@ jobs:
         shell: bash
         env:
           AGENT_ANSWERS: ${{ toJSON(needs.multi-agent-engineering.outputs) }}
-        run: python artifacts/wow-engine/v17/engineering_trusted_delivery.py answers
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$RUNNER_TEMP/wow-writer-admission"
+          install -m 0444 artifacts/wow-engine/v17/engineering_trusted_delivery.py \
+            "$RUNNER_TEMP/wow-writer-admission/"
+          cd "$RUNNER_TEMP/wow-writer-admission"
+          python -I "$RUNNER_TEMP/wow-writer-admission/engineering_trusted_delivery.py" answers
 
       - name: Mint wow-engineering App token
         id: eng_token
@@ -1211,6 +1218,7 @@ jobs:
             artifacts/wow-engine/v17/engineering_fenced_writer.py \
             artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py \
             artifacts/wow-engine/v17/engineering_incident_identity.py \
+            artifacts/wow-engine/v17/engineering_trusted_delivery.py \
             "$RUNNER_TEMP/wow-writer-admission/"
           (umask 077; printf '%s\n' "$LEASE_RECEIPT" > "$RUNNER_TEMP/wow-writer-lease.json")
 
@@ -1282,7 +1290,9 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --pr "$REPAIR_PR" --head-sha "$REPAIR_SHA"
           fi
           # Data only: nothing from the bundle is checked out or run here.
-          python artifacts/wow-engine/v17/engineering_trusted_delivery.py import \
+          install -m 0444 artifacts/wow-engine/v17/engineering_trusted_delivery.py "$admission/"
+          cd "$admission"
+          python -I "$admission/engineering_trusted_delivery.py" import \
             --source "$GITHUB_WORKSPACE" \
             --bundle "$RUNNER_TEMP/wow-delivery/source.bundle" \
             --dest "$RUNNER_TEMP/wow-delivery-repository" \
@@ -1290,7 +1300,7 @@ jobs:
             --message "Claude Engineering: $INCIDENT"
           # The agents may have outlasted the lease; the branch carries the epoch
           # this job actually holds.
-          python "$admission/engineering_writer_admission.py" resume --receipt "$receipt"
+          python -I "$admission/engineering_writer_admission.py" resume --receipt "$receipt"
           if [ "${REPAIR_BOUND:-false}" = "true" ]; then
             branch="$REPAIR_BRANCH"
             fence_args=(--operation REPAIR_REF --repair-pr "$REPAIR_PR" --repair-sha "$REPAIR_SHA")
@@ -1303,10 +1313,11 @@ jobs:
             fence_args=(--operation PUSH_REF)
           fi
           # PENDING stays readback-only; the fenced intent binds branch and SHA.
-          (cd "$RUNNER_TEMP/wow-delivery-repository" &&
-            python "$admission/engineering_fenced_mutation_cli.py" \
-              --receipt "$receipt" --branch "$branch" --sha "$HEAD_SHA" \
-              --expected-incident "$INCIDENT" "${fence_args[@]}")
+          # Privileged Python stays in the trusted admission directory.
+          python -I "$admission/engineering_fenced_mutation_cli.py" \
+            --repo-dir "$RUNNER_TEMP/wow-delivery-repository" \
+            --receipt "$receipt" --branch "$branch" --sha "$HEAD_SHA" \
+            --expected-incident "$INCIDENT" "${fence_args[@]}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Write exact-head governance receipt
@@ -1494,7 +1505,8 @@ jobs:
           if [ "$gates" = "PASS" ]; then
             args+=(--non-draft)
           fi
-          python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" "${args[@]}"
+          cd "$RUNNER_TEMP/wow-writer-admission"
+          python -I "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" "${args[@]}"
 
       # Do not let an actionable REPAIR run appear green if it produced no governed PR.
       # NO_ACTION and VERIFY_RELEASE are distinct legitimate no-PR outcomes and never enter this step.
@@ -1665,7 +1677,8 @@ jobs:
           if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then
             exit 0
           fi
-          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" release \
+          cd "$RUNNER_TEMP/wow-writer-admission"
+          python -I "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" release \
             --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: Persist dual-stream heartbeat and receipt
