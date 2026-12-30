@@ -78,3 +78,10 @@ def test_terminal_candidate_selector_jq_compiles_and_supports_both_markers():
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == ["1", "2"]
+
+
+def test_terminal_closure_reads_every_comment_page_and_the_hold_labels():
+    text = _text()
+    assert text.count("gh api --paginate --slurp") == 2
+    assert "issue_labels: $issue_labels[0]" in text
+    assert 'export PYTHONPATH="$PWD/artifacts/wow-engine"' in text
