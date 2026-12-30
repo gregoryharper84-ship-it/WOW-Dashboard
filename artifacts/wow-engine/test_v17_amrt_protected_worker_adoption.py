@@ -191,3 +191,63 @@ def test_lease_change_between_specialists_halts_the_sequence(monkeypatch):
             service_credential="fake-only", now=NOW,
         )
     assert len(called) == 1
+
+
+@pytest.fixture
+def worker_env(monkeypatch, tmp_path):
+    """main() as the workflow calls it, with every network edge replaced."""
+    import json
+    from v17 import amrt_protected_worker_adoption as adoption
+    handoff = tmp_path / adoption.CYCLE_PATH.parent
+    handoff.mkdir(parents=True)
+    (handoff / "lease.json").write_text(json.dumps(lease()))
+    monkeypatch.chdir(tmp_path)
+    for key, value in {
+            "GITHUB_REPOSITORY": adoption.REPO, "GITHUB_SHA": "a" * 40, "GH_TOKEN": "t",
+            "AMRT_SELECTED_INCIDENT": ISSUE, "AMRT_LEASE_GROUP": GROUP,
+            "AMRT_WORKER_ID": WORKER, "SUPABASE_URL": "https://ledger.invalid",
+            "SUPABASE_SERVICE_ROLE_KEY": "k"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    writes = []
+
+    def persist(**kwargs):
+        writes.append(kwargs["specialist"])
+        return {"receipt_id": "r", "disposition": "HELD"}
+    monkeypatch.setattr(adoption, "persist_authenticated_specialist_handoff", persist)
+    monkeypatch.setattr(adoption, "github_read", lambda path, token: fake_read(path))
+    monkeypatch.setattr(adoption, "source_pr_inventory", lambda *a, **k: ((), ()))
+    monkeypatch.setattr(adoption, "read_incident_receipts", lambda *a, **k: [])
+    return adoption, writes, monkeypatch
+
+
+def test_cycle_phase_publishes_guidance_and_writes_no_ledger_row(worker_env):
+    adoption, writes, monkeypatch = worker_env
+    monkeypatch.setenv("AMRT_PHASE", "CYCLE")
+    assert adoption.main() == 0
+    assert adoption.CYCLE_PATH.exists() and writes == []
+
+
+def test_record_phase_writes_the_ledger_and_leaves_guidance_alone(worker_env):
+    adoption, writes, monkeypatch = worker_env
+    monkeypatch.setenv("AMRT_PHASE", "RECORD")
+    assert adoption.main() == 0
+    assert writes == list(AGENT_TO_EXISTING_ROLE) and not adoption.CYCLE_PATH.exists()
+
+
+@pytest.mark.parametrize("phase", ["CYCLE", "RECORD"])
+def test_each_phase_refuses_an_incident_without_its_accountable_owner(worker_env, phase, capsys):
+    adoption, writes, monkeypatch = worker_env
+    monkeypatch.setenv("AMRT_PHASE", phase)
+    monkeypatch.setattr(adoption, "github_read", lambda path, token: (
+        {**issue(), "assignees": []} if path.endswith("/issues/" + ISSUE) else fake_read(path)))
+    assert adoption.main() == 1
+    assert "AMRT_ACCOUNTABLE_ISSUE_OWNER_UNVERIFIED" in capsys.readouterr().err
+    assert writes == []
+
+
+def test_unknown_phase_is_refused(worker_env, capsys):
+    adoption, writes, monkeypatch = worker_env
+    monkeypatch.setenv("AMRT_PHASE", "BOTH")
+    assert adoption.main() == 1 and writes == []
+    assert "AMRT_PHASE_INVALID" in capsys.readouterr().err

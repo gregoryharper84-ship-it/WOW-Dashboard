@@ -41,9 +41,13 @@ jobs:
             wow-v17-claude-engineering-worker) prefix=claude ;;
             *) echo "::error::UNRECOGNIZED_WORKER"; exit 1 ;;
           esac
-          branch="$prefix/engineering/$SOURCE_ID-$SOURCE_ATTEMPT"
-          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all \
-            --head "$branch" --json number,title,body,headRefOid,isDraft,state)
+          # Worker branches carry the incident and lease epoch, which this
+          # observer does not know: wow-engineering/fenced-<incident>-<epoch>-<worker>-<run>-<attempt>.
+          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --limit 200 \
+            --json number,title,body,headRefName,headRefOid,isDraft,state \
+            | jq -c --arg tail "-$prefix-$SOURCE_ID-$SOURCE_ATTEMPT" \
+              '[.[] | select((.headRefName | startswith("wow-engineering/fenced-"))
+                             and (.headRefName | endswith($tail)))]')
           count=$(jq 'length' <<<"$prs")
           if [ "$count" -eq 0 ]; then
             echo "found=false" >> "$GITHUB_OUTPUT"
