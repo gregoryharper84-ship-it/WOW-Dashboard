@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Lock
 
+import pytest
+
 from v17.cross_sport_certification_inventory import CERTIFICATION_SPORTS
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES
 from v17.prop_universal_forward_evidence import (
@@ -16,6 +18,11 @@ from v17.prop_universal_forward_evidence import (
 
 
 NOW = datetime(2026, 9, 16, 18, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _save_clock(monkeypatch):
+    monkeypatch.setattr("v17.prop_forward_lock.lock_clock", lambda: NOW)
 
 
 class _Result:

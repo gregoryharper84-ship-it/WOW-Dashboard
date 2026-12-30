@@ -25,6 +25,7 @@ from v17.core_intelligence import (
 )
 from v17.learning_capture_guard import capture_eligibility
 from v17.llp_v17_1_shadow_internal_routes import install_llp_v17_1_shadow_internal_routes
+from v17.prop_evidence_chronology import quarantine_reasons
 from v17.postmortem_learning_ledger import signed_distance_to_threshold
 
 PAGE_SIZE = 1000
@@ -139,6 +140,10 @@ def capture_settled_prop_observations(
             if row.get("prediction_id"):
                 prediction_by_id[str(row["prediction_id"])] = dict(row)
 
+    quarantined = _db_call(
+        "wow_prop_evidence_snapshots.select_core_intelligence_capture_times",
+        lambda: quarantine_reasons(db, prediction_by_id.values()),
+    )
     observations: list[dict[str, Any]] = []
     skipped_n = 0
     skip_reasons: dict[str, int] = defaultdict(int)
@@ -148,7 +153,7 @@ def capture_settled_prop_observations(
             skipped_n += 1
             skip_reasons["SOURCE_PREDICTION_NOT_FOUND"] += 1
             continue
-        reason = capture_eligibility(prediction, outcome, kind="PROP")
+        reason = capture_eligibility(prediction, outcome, kind="PROP") or quarantined.get(prediction_id)
         if reason is not None:
             skipped_n += 1
             skip_reasons[reason] += 1
@@ -195,6 +200,31 @@ def capture_settled_prop_observations(
     }
 
 
+def _quarantined_prop_ids(db: Any, observations: list[dict[str, Any]]) -> set[str]:
+    """Prop sources whose stored clocks do not prove a pregame forecast.
+
+    The observation ledger is append-only and already holds rows copied from
+    such predictions, so they are left out here instead of being removed.
+    """
+    ids = sorted({
+        str(row["source_prediction_id"]) for row in observations if row.get("source_prediction_kind") == "PROP"
+    })
+    sources: list[dict[str, Any]] = []
+    for chunk in _chunks(ids):
+        sources.extend(_db_call(
+            "wow_predictions.select_core_intelligence_chronology",
+            lambda chunk=chunk: db.table("wow_predictions")
+            .select("prediction_id,source_snapshot_id,event_start_time,model_timestamp,locked_at")
+            .in_("prediction_id", chunk)
+            .execute().data or [],
+        ))
+    quarantined = _db_call(
+        "wow_prop_evidence_snapshots.select_core_intelligence_capture_times",
+        lambda: quarantine_reasons(db, sources),
+    )
+    return set(quarantined) | (set(ids) - {str(row.get("prediction_id")) for row in sources})
+
+
 def load_observations(
     db: Any,
     *,
@@ -219,7 +249,11 @@ def load_observations(
         if len(batch) < (page_end - start + 1):
             break
         start = page_end + 1
-    return [_observation_from_row(row) for row in rows]
+    quarantined = _quarantined_prop_ids(db, rows)
+    return [
+        _observation_from_row(row) for row in rows
+        if row.get("source_prediction_kind") != "PROP" or str(row.get("source_prediction_id")) not in quarantined
+    ]
 
 
 def intelligence_summary(

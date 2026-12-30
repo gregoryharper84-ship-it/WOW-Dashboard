@@ -12,6 +12,7 @@ typed blocker ``CERTIFICATION_POLICY_REVIEW_REQUIRED``.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
@@ -30,6 +31,7 @@ from v17.prop_calibration_certification import (
 )
 from v17.prop_capability_manifest import DECLARED_PROP_LANES, normalize_prop_sport
 from v17.prediction_keyset_pagination import paginate_by_prediction_id
+from v17.prop_evidence_chronology import quarantine_reasons
 from v17.prop_route_lifecycle import (
     CALIBRATION_CERTIFIED_PASS,
     FEATURE_SCHEMA_VERSION,
@@ -368,7 +370,12 @@ def run_prop_certification_audit(req: PropCertificationAuditRequest, *, db: Any)
             continue
         predictions = _prediction_rows(db, artifact)
         outcomes = _outcome_map(db, [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")])
-        observations, counts = build_independent_observations(predictions, outcomes)
+        settled = [row for row in predictions if str(row.get("prediction_id")) in outcomes]
+        quarantined = quarantine_reasons(db, settled)
+        observations, counts = build_independent_observations(
+            [row for row in settled if str(row.get("prediction_id")) not in quarantined], outcomes
+        )
+        counts["chronology_quarantined"] = dict(Counter(quarantined.values()))
         audit = audit_artifact_certification(artifact, observations)
         audit.update({
             "artifact_registry_lifecycle_state": artifact.get("lifecycle_state"),
