@@ -478,7 +478,9 @@ def _load_ncaaf_persisted_game_rows(client: Any) -> list[dict[str, Any]]:
     )
 
 
-def _load_ncaaf_persisted_feature_rows(client: Any) -> list[dict[str, Any]]:
+def _load_ncaaf_persisted_feature_rows(
+    client: Any, *, created_since: datetime | None = None
+) -> list[dict[str, Any]]:
     """Load immutable dynamic-team-state rows using a stable composite cursor.
 
     This ledger grows by re-ingest, not by settled games, so an OFFSET page deep
@@ -486,15 +488,19 @@ def _load_ncaaf_persisted_feature_rows(client: Any) -> list[dict[str, Any]]:
     the same cancelled page (SQLSTATE 57014). The read now advances by
     ``(official_event_id, training_row_id)`` so duplicate-event runs can span
     any number of fixed-size pages without losing or repeating rows.
+
+    ``created_since`` limits the read to rows stored at or after that time, for a
+    caller that already holds the verified older rows of this append-only ledger.
     """
     return _paged_select(
         client,
         "wow_d1_training_rows",
-        "training_row_id,official_event_id,event_start_time,feature_as_of,feature_schema_version,model_family,features,source_manifest,market_features_used,can_execute",
+        "training_row_id,official_event_id,event_start_time,feature_as_of,feature_schema_version,model_family,features,source_manifest,market_features_used,can_execute,created_at",
         filters=(
             ("eq", "sport", "NCAAF"),
             ("eq", "model_family", NCAAF_PERSISTED_FEATURE_MODEL_FAMILY),
             ("eq", "feature_schema_version", NCAAF_PERSISTED_FEATURE_SCHEMA_VERSION),
+            *((("gte", "created_at", created_since.isoformat()),) if created_since else ()),
         ),
         order="official_event_id",
         read_timeout_retries=NCAAF_PERSISTED_READ_TIMEOUT_RETRIES,

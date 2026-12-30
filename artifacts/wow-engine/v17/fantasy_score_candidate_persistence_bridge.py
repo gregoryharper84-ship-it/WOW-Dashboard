@@ -19,6 +19,7 @@ from v17.fantasy_score_forward_cohort_runtime import (
     _build_prediction_payload,
     _persist_prediction,
 )
+from v17.prop_forward_lock import stamp_lock
 
 
 def _lane_for_request(req: Any) -> str | None:
@@ -120,6 +121,8 @@ def score_fantasy_candidate_research(
         scored=scored,
         now=now,
     )
+    if payload is not None and (lock_blocker := stamp_lock(payload, snapshot)) is not None:
+        payload, blockers = None, [lock_blocker]
     if payload is None:
         traversal["prediction_ledger_write"] = "HELD_INVALID_FORWARD_PACKAGE"
         scored["backend_traversal"] = traversal

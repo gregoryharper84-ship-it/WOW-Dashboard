@@ -15,13 +15,13 @@ needs ``row_key``, ``player``, ``stat_type``, ``line`` and
 
 Event identity
 --------------
-A probe row needs ``event_id`` and ``event_start_time``. The converter looks
+A probe row needs a timezone-aware kickoff. Event IDs are optional. The converter looks
 for them in this order:
 
 1. On the line itself: ``event_id`` (or ``provider_event_id``) and
    ``event_start_time`` (or ``scheduled_start_utc``).
 2. In an events list: the slate's own ``events`` key, or ``--events FILE``
-   holding a list (or ``{"events": [...]}``). Each event needs
+   holding a list (or ``{"events": [...]}``). Each event may supply
    ``provider_event_id`` (or ``official_event_id`` / ``canonical_event_id``),
    ``home_team``, ``away_team`` and ``scheduled_start_utc``. A line without an
    event id is matched to exactly one event by ``team`` and ``opponent``.
@@ -39,6 +39,7 @@ carries ``sport: "NFL"`` and only fields accepted by the governed
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import math
 import os
@@ -117,7 +118,7 @@ def resolve_event(
     line_time = _first_text(line, ("event_start_time", "scheduled_start_utc"))
     event = events_by_id.get(line_id) if line_id else None
 
-    if not line_id and events:
+    if event is None and events:
         team, opponent = team_token(line.get("team")), team_token(line.get("opponent"))
         matches = [
             item
@@ -136,31 +137,44 @@ def resolve_event(
                 "pass a per-line event_id",
                 3,
             )
-        if not matches:
+        if not matches and not line_time:
             raise TypedExit(
                 "EVENT_UNRESOLVED",
                 f"{where}: no event matches {line.get('team')} vs {line.get('opponent')} "
                 "(team values must match events after case/punctuation folding)",
                 3,
             )
-        event = matches[0]
+        if matches:
+            event = matches[0]
 
     event_id = line_id or (_first_text(event, EVENT_ID_KEYS) if event else "")
     start_time = line_time or (_first_text(event, EVENT_TIME_KEYS) if event else "")
-    if not event_id:
-        raise TypedExit(
-            "EVENT_ID_MISSING",
-            f"{where}: no event_id/provider_event_id on the line and no matching event; "
-            "supply per-line event fields or a saved events list",
-            3,
-        )
+    # Provider IDs are optional: the authenticated V17 identity resolver can
+    # bind player + exact kickoff + opponent to canonical identity. Never treat
+    # a PropsMadness game identifier as a canonical event ID.
     if not start_time:
         raise TypedExit(
             "EVENT_START_TIME_MISSING",
             f"{where}: no event_start_time/scheduled_start_utc on the line or event",
             3,
         )
-    return event_id, start_time
+    times = set()
+    for source in (line, event or {}):
+        for key in EVENT_TIME_KEYS:
+            value = _first_text(source, (key,))
+            if not value:
+                continue
+            try:
+                kickoff = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise TypedExit("EVENT_START_TIME_INVALID", f"{where}: invalid kickoff", 3) from exc
+            if kickoff.utcoffset() is None:
+                raise TypedExit("EVENT_START_TIME_INVALID", f"{where}: timezone required", 3)
+            times.add(kickoff)
+    if len(times) != 1:
+        raise TypedExit("EVENT_START_TIME_CONFLICT", f"{where}: conflicting kickoffs", 3)
+    parsed_start = times.pop()
+    return event_id, parsed_start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def build_rows(document: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -340,6 +354,30 @@ def self_test() -> int:
             "separate --events file converts the same slate",
         )
 
+        schedule_only = {
+            **slate,
+            "lines": [{**base, "row_key": "P-SCHEDULE", "event_start_time": "2026-12-27T18:00:00Z"}],
+            "events": [{"home_team": "CHI", "away_team": "SEA", "scheduled_start_utc": "2026-12-27T18:00:00Z"}],
+        }
+        schedule_path = write("schedule_only.json", schedule_only)
+        schedule_out = root / "rows_schedule_only.json"
+        schedule_result = convert(schedule_path, str(schedule_out))
+        schedule_rows = json.loads(schedule_out.read_text(encoding="utf-8"))["rows"]
+        check(
+            schedule_result["rows"] == 2 and all(row["event_id"] == "" and row["event_start_time"] == "2026-12-27T18:00:00Z" for row in schedule_rows),
+            "schedule-only event identity defers provider binding to authenticated resolver",
+        )
+
+        for supplied in ("", "401999001"):
+            try:
+                resolve_event(
+                    {**base, "event_id": supplied, "event_start_time": "2026-12-27T19:00:00Z"},
+                    where="test", events=[event], events_by_id=index_events([event]),
+                )
+                check(False, "reject conflicting kickoff")
+            except TypedExit as exc:
+                check(exc.code == "EVENT_START_TIME_CONFLICT", "line and schedule must agree")
+
         direct_path = write(
             "slate_direct.json",
             {
@@ -385,15 +423,11 @@ def self_test() -> int:
                     f"{label} stops {code} with exit 3 and no output",
                 )
 
-        expect_stop("missing", "EVENT_ID_MISSING")
+        expect_stop("missing_start", "EVENT_START_TIME_MISSING")
         expect_stop(
-            "start_time_missing",
-            "EVENT_START_TIME_MISSING",
-            {
-                "events": [
-                    {key: value for key, value in event.items() if key != "scheduled_start_utc"}
-                ]
-            },
+            "timezone_missing",
+            "EVENT_START_TIME_INVALID",
+            {"events": [{**event, "scheduled_start_utc": "2026-12-27T18:00:00"}]},
         )
         expect_stop(
             "unresolved",

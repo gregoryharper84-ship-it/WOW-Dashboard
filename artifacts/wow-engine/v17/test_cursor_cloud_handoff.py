@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
-from urllib import error
+from urllib import error, parse
 from unittest.mock import patch
 
 import yaml
@@ -51,7 +51,8 @@ class FakeApi:
                  pr_next=None, issue_data=None, stale_pr_read=None,
                  malformed_pr_read=None, post_result=None, post_error=None,
                  moved_branch_read=None,
-                 fail_ledger_write=False, identity=None, repositories=None):
+                 fail_ledger_write=False, identity=None, repositories=None,
+                 global_pages=None, pr_pages=None):
         self.calls = []
         self.comments = []
         self.cursor_posts = []
@@ -74,6 +75,8 @@ class FakeApi:
         self.repositories = repositories if repositories is not None else {
             "items": [{"url": f"https://github.com/{REPO}"}],
         }
+        self.global_pages = global_pages
+        self.pr_pages = pr_pages
 
     def __call__(self, url, **kwargs):
         self.calls.append((url, kwargs))
@@ -102,7 +105,7 @@ class FakeApi:
             return {"sha": MAIN_SHA}
         if url == mod.CURSOR_API + "/v1/me":
             return self.identity
-        if url == mod.CURSOR_API + "/v1/repositories":
+        if url.split("?", 1)[0] == mod.CURSOR_API + "/v1/repositories":
             return self.repositories
         if "/v1/agents" in url:
             if kwargs.get("method") == "POST":
@@ -113,11 +116,17 @@ class FakeApi:
                     return self.post_result
                 return {"agent": {"id": kwargs["body"]["agentId"]},
                         "run": {"id": "run-example", "status": "CREATING"}}
-            if "prUrl=" in url:
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            cursor = query.get("cursor", [None])[0]
+            if "prUrl" in query:
+                if self.pr_pages is not None:
+                    return self.pr_pages[cursor]
                 response = {"items": self.pr_agents}
                 if self.pr_next:
                     response["nextCursor"] = self.pr_next
                 return response
+            if self.global_pages is not None:
+                return self.global_pages[cursor]
             response = {"items": self.global_agents}
             if self.global_next:
                 response["nextCursor"] = self.global_next
@@ -135,7 +144,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(receipt, {"credential_kind": "user",
                                   "repository_entitled": True})
         self.assertEqual([u for u, _ in api.calls], [
-            mod.CURSOR_API + "/v1/me", mod.CURSOR_API + "/v1/repositories",
+            mod.CURSOR_API + "/v1/me",
+            mod.CURSOR_API + "/v1/repositories?limit=100",
         ])
         self.assertTrue(all(k.get("basic") and k.get("method", "GET") == "GET"
                             for _, k in api.calls))
@@ -165,9 +175,12 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(api.comments, [])
 
     def test_malformed_entitlement_inventory_fails_closed(self):
-        for value in ([], {}, {"items": [] , "nextCursor": "more"},
-                      {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
-                      {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]}):
+        malformed_values = (
+            [], {},
+            {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
+            {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]},
+        )
+        for value in malformed_values:
             with self.subTest(value=value):
                 api = FakeApi(repositories=value)
                 with self.assertRaises(mod.HandoffBlocked) as cm:
@@ -175,6 +188,12 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
                 self.assertEqual(api.cursor_posts, [])
                 self.assertEqual(api.comments, [])
+        api = FakeApi(repositories={"items": [], "nextCursor": "more"})
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.details["reason"], "CURSOR_REPOSITORY_CURSOR_REPEATED")
+        self.assertFalse(cm.exception.details["inventory_complete"])
 
     def test_invalid_identity_response_fails_before_repository_read(self):
         for identity in ({}, {"apiKeyName": "key", "createdAt": "date", "userId": True},
@@ -184,7 +203,7 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaises(mod.HandoffBlocked) as cm:
                     dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
                 self.assertEqual(cm.exception.code, "CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED")
-                self.assertFalse(any(u.endswith("/v1/repositories") for u, _ in api.calls))
+                self.assertFalse(any(u.split("?", 1)[0].endswith("/v1/repositories") for u, _ in api.calls))
                 self.assertEqual(api.cursor_posts, [])
 
     def test_400_classifies_allowlisted_code_but_never_message(self):
@@ -392,11 +411,15 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(len(api.calls), 5)
 
     def test_incomplete_inventory_fails_closed(self):
-        api = FakeApi(pr_next="next")
+        api = FakeApi(pr_pages={
+            None: {"items": [], "nextCursor": "next"},
+            "next": {"items": [], "nextCursor": "next"},
+        })
         with self.assertRaises(mod.HandoffBlocked) as cm:
             dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
-        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_CURSOR_REPEATED")
         self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
 
     def test_head_changes_between_checks_no_post(self):
         api = FakeApi(stale_pr_read=2)
@@ -458,6 +481,10 @@ class HandoffTests(unittest.TestCase):
         })
         self.assertEqual(result["writer_lease_comment_id"], 55)
         self.assertEqual(result["writer_lease_status"], "CURSOR_AGENT_ENQUEUED")
+        self.assertTrue(result["cursor_inventory"]["global"]["is_complete"])
+        self.assertTrue(result["cursor_inventory"]["pr"]["is_complete"])
+        self.assertEqual(result["cursor_inventory"]["global"]["pages_scanned"], 1)
+        self.assertEqual(result["cursor_inventory"]["pr"]["pages_scanned"], 1)
         self.assertEqual(remote.reservations(api.comments)[0][1]["branch"], "fix/daily")
         self.assertEqual(len(api.cursor_posts), 1)
         self.assertLess(
@@ -476,11 +503,85 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(api.cursor_posts, [])
         self.assertEqual(len(api.calls), 4)
 
-    def test_global_paginated_agent_inventory_fails_closed(self):
-        api = FakeApi(global_next="page2")
+    def test_global_paginated_inventory_scans_all_pages_before_reservation(self):
+        api = FakeApi(global_pages={
+            None: {"items": [{"id": "agent-1", "status": "IDLE"}], "nextCursor": "page-2"},
+            "page-2": {"items": [{"id": "agent-2", "status": "ACTIVE"}]},
+        })
         with self.assertRaises(mod.HandoffBlocked) as cm:
             dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
-        self.assertEqual(cm.exception.code, "CURSOR_GLOBAL_AGENT_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.code, "CURSOR_GLOBAL_ACTIVE_AGENT_EXISTS")
+        self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
+
+
+    def test_cursor_inventory_three_page_happy_path_and_empty_middle_page(self):
+        pages = {
+            None: {"items": [{"id": "agent-1", "status": "IDLE"}], "nextCursor": "opaque-A"},
+            "opaque-A": {"items": [], "nextCursor": "opaque-B"},
+            "opaque-B": {"items": [{"id": "agent-3", "status": "ARCHIVED"}]},
+        }
+        calls = []
+        def api(url, **kwargs):
+            calls.append(url)
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            return pages[cursor]
+        result = mod.cursor_agent_inventory(api, token="cursor")
+        self.assertTrue(result["is_complete"])
+        self.assertEqual(result["pages_scanned"], 3)
+        self.assertEqual(result["items_scanned"], 2)
+        self.assertEqual([x["id"] for x in result["items"]], ["agent-1", "agent-3"])
+        self.assertEqual(parse.parse_qs(parse.urlsplit(calls[1]).query)["cursor"], ["opaque-A"])
+        self.assertEqual(parse.parse_qs(parse.urlsplit(calls[2]).query)["cursor"], ["opaque-B"])
+
+    def test_cursor_inventory_rejects_duplicate_id_across_pages(self):
+        pages = {
+            None: {"items": [{"id": "same", "status": "IDLE"}], "nextCursor": "p2"},
+            "p2": {"items": [{"id": "same", "status": "ARCHIVED"}]},
+        }
+        def api(url, **kwargs):
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            return pages[cursor]
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_DUPLICATE_ID")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_cursor_inventory_rejects_malformed_page_and_item(self):
+        for response, expected in (
+            ({"agents": []}, "CURSOR_AGENT_INVENTORY_RESPONSE_INVALID"),
+            ({"items": [{}]}, "CURSOR_AGENT_INVENTORY_ITEM_INVALID"),
+            ({"items": [{"id": "x", "status": "UNKNOWN"}]}, "CURSOR_AGENT_INVENTORY_ITEM_INVALID"),
+            ({"items": [], "nextCursor": 42}, "CURSOR_AGENT_INVENTORY_CURSOR_INVALID"),
+        ):
+            with self.subTest(expected=expected):
+                with self.assertRaises(mod.HandoffBlocked) as cm:
+                    mod.cursor_agent_inventory(lambda *_a, **_k: response, token="cursor")
+                self.assertEqual(cm.exception.code, expected)
+                self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_cursor_inventory_rejects_max_pages_and_repeated_cursor(self):
+        def repeated(url, **kwargs):
+            return {"items": [], "nextCursor": "repeat"}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(repeated, token="cursor", max_pages=2)
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_CURSOR_REPEATED")
+        def endless(url, **kwargs):
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            return {"items": [], "nextCursor": f"p{1 if cursor is None else int(cursor[1:]) + 1}"}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(endless, token="cursor", max_pages=2)
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_PAGE_LIMIT_EXCEEDED")
+
+    def test_pr_active_agent_on_later_page_blocks_reservation(self):
+        api = FakeApi(pr_pages={
+            None: {"items": [{"id": "pr-agent-1", "status": "IDLE"}], "nextCursor": "pr-page-2"},
+            "pr-page-2": {"items": [{"id": "pr-agent-2", "status": "ACTIVE"}]},
+        })
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_ACTIVE_PR_AGENT_EXISTS")
+        self.assertEqual(api.comments, [])
         self.assertEqual(api.cursor_posts, [])
 
     def test_duplicate_dispatch_is_stopped_by_persisted_shared_lease(self):
@@ -646,6 +747,180 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(cm.exception.details["reconciliation_required"])
         self.assertEqual(cm.exception.details["provider_http_status"], 400)
 
+
+
+class InventoryOnlyRegressionTests(unittest.TestCase):
+    def test_unhashable_agent_status_is_typed_block(self):
+        for status in ([], {}, None, 1):
+            with self.subTest(status=status):
+                with self.assertRaises(mod.HandoffBlocked) as cm:
+                    mod.cursor_agent_inventory(
+                        lambda *a, **k: {"items": [{"id": "ag-1", "status": status}]},
+                        token="cursor",
+                    )
+                self.assertEqual(cm.exception.code, "CURSOR_AGENT_INVENTORY_ITEM_INVALID")
+
+    def test_agent_inventory_total_mismatch_fails_closed(self):
+        def api(url, **kwargs):
+            return {"items": [], "totalCount": 1, "nextCursor": None}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_agent_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_AGENT_TOTAL_MISMATCH")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_inventory_probe_uses_dynamic_pr_scope_key(self):
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            if "/v1/repositories" in url:
+                return {"items": [{"url": f"https://github.com/{REPO}"}], "nextCursor": None}
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            if "prUrl" in query:
+                self.assertIn("/pull/42", query["prUrl"][0])
+            return {"items": [], "totalCount": 0, "nextCursor": None}
+        receipt = mod.run_inventory_only_probe(
+            api_key="cursor-test-key", repo=REPO,
+            pr_url=f"https://github.com/{REPO}/pull/42", api=api,
+        )
+        self.assertIn("pr_42", receipt)
+        self.assertNotIn("pr_3355", receipt)
+        self.assertEqual(receipt["target"]["pr_number"], 42)
+        self.assertEqual(receipt["target"]["pr_url"],
+                         f"https://github.com/{REPO}/pull/42")
+
+    def test_repository_query_keeps_sixty_second_timeout(self):
+        response = BytesIO(b"{}")
+        with patch.object(mod.request, "urlopen", return_value=response) as opener:
+            mod.api_json(mod.CURSOR_API + "/v1/repositories?limit=100",
+                         token="cursor", basic=True, method="GET")
+        self.assertEqual(opener.call_args.kwargs["timeout"], 60)
+
+    def test_repository_inventory_paginates_and_reconciles_total(self):
+        calls = []
+        pages = {
+            None: {"items": [{"url": f"https://github.com/{REPO}"}],
+                   "nextCursor": "opaque-2", "totalCount": 2},
+            "opaque-2": {"items": [{"url": "https://github.com/example/other"}],
+                         "nextCursor": None, "totalCount": 2},
+        }
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            self.assertTrue(kwargs.get("basic"))
+            cursor = parse.parse_qs(parse.urlsplit(url).query).get("cursor", [None])[0]
+            calls.append(url)
+            return pages[cursor]
+        result = mod.cursor_repository_inventory(api, token="cursor")
+        self.assertTrue(result["is_complete"])
+        self.assertEqual(result["pages_scanned"], 2)
+        self.assertEqual(result["items_scanned"], 2)
+        self.assertEqual(result["reported_total"], 2)
+        self.assertEqual(len(calls), 2)
+
+    def test_repository_total_mismatch_fails_closed(self):
+        def api(url, **kwargs):
+            return {"items": [{"url": f"https://github.com/{REPO}"}],
+                    "nextCursor": None, "totalCount": 2}
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.cursor_repository_inventory(api, token="cursor")
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+        self.assertEqual(cm.exception.details["reason"], "CURSOR_REPOSITORY_TOTAL_MISMATCH")
+        self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_repository_pagination_errors_have_bounded_reasons(self):
+        row = {"url": f"https://github.com/{REPO}"}
+        for page, reason in (
+            ({"items": [], "nextCursor": []}, "CURSOR_REPOSITORY_CURSOR_INVALID"),
+            ({"items": [], "totalCount": True}, "CURSOR_REPOSITORY_TOTAL_INVALID"),
+            ({"items": [row, row]}, "CURSOR_REPOSITORY_DUPLICATE_ID"),
+            ({"items": [], "nextCursor": "secret"}, "CURSOR_REPOSITORY_INVENTORY_PAGE_LIMIT_EXCEEDED"),
+        ):
+            with self.subTest(reason=reason), self.assertRaises(mod.HandoffBlocked) as cm:
+                mod.cursor_repository_inventory(lambda *a, **kw: page, token="cursor", max_pages=1)
+            self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+            self.assertEqual(cm.exception.details["reason"], reason)
+            self.assertFalse(cm.exception.details["inventory_complete"])
+            self.assertNotIn("secret", json.dumps(cm.exception.details))
+
+    def test_repository_provider_failures_keep_original_code(self):
+        for code in ("CURSOR_AUTH_OR_ACCESS_DENIED", "CURSOR_BILLING_OR_RATE_LIMIT_BLOCKED",
+                     "CURSOR_NETWORK_OR_RESPONSE_UNVERIFIED"):
+            def api(*args, **kwargs):
+                raise mod.HandoffBlocked(code)
+            with self.subTest(code=code), self.assertRaises(mod.HandoffBlocked) as cm:
+                mod.cursor_repository_inventory(api, token="cursor")
+            self.assertEqual(cm.exception.code, code)
+            self.assertFalse(cm.exception.details["inventory_complete"])
+
+    def test_agent_receipt_distinguishes_absent_and_zero_totals(self):
+        for global_total, pr_total in ((None, 0), (0, None), (1, 0), (1, 1)):
+            def inventory(url, **kwargs):
+                if "/repositories" in url:
+                    return {"items": []}
+                reported = pr_total if "prUrl" in parse.parse_qs(parse.urlsplit(url).query) else global_total
+                items = [{"id": "done", "status": "IDLE"}] if reported else []
+                return {"items": items, **({} if reported is None else {"totalCount": reported})}
+
+            receipt = mod.run_inventory_only_probe(
+                api_key="test", repo=REPO, pr_url=f"https://github.com/{REPO}/pull/42", api=inventory,
+            )
+            for key, reported in (("global", global_total), ("pr_42", pr_total)):
+                with self.subTest(scope=key, reported=reported):
+                    self.assertEqual(receipt[key], {
+                        "is_complete": True, "pages_scanned": 1, "items_scanned": reported or 0,
+                        "reported_total": reported, "active_agents": [],
+                        "terminal_cursor": "absent_or_empty",
+                    })
+
+    def test_inventory_probe_is_get_only_and_reports_three_scopes(self):
+        calls = []
+        def api(url, **kwargs):
+            self.assertEqual(kwargs.get("method", "GET"), "GET")
+            self.assertTrue(kwargs.get("basic"))
+            calls.append(url)
+            if "/v1/repositories" in url:
+                return {"items": [{"url": f"https://github.com/{REPO}"}], "nextCursor": None}
+            query = parse.parse_qs(parse.urlsplit(url).query)
+            if "prUrl" in query:
+                return {"items": [{"id": "pr-agent", "status": "ACTIVE"}], "nextCursor": None}
+            return {"items": [{"id": "done-agent", "status": "ARCHIVED"}], "nextCursor": None}
+        receipt = mod.run_inventory_only_probe(
+            api_key="cursor-test-key", repo=REPO,
+            pr_url=f"https://github.com/{REPO}/pull/3355", api=api,
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(receipt["global"]["is_complete"])
+        self.assertTrue(receipt["pr_3355"]["is_complete"])
+        self.assertEqual(receipt["global"]["active_agents"], [])
+        self.assertEqual(receipt["pr_3355"]["active_agents"],
+                         [{"id": "pr-agent", "status": "ACTIVE"}])
+        self.assertTrue(receipt["repositories"]["target_repository_entitled"])
+        self.assertFalse(receipt["can_execute"])
+
+    def test_inventory_only_cli_writes_receipt_and_stdout_without_writer_import(self):
+        with tempfile.TemporaryDirectory() as temp:
+            receipt_path = pathlib.Path(temp) / "inventory.json"
+            safe_receipt = {
+                "mode": "inventory_only_readonly",
+                "global": {"is_complete": True, "pages_scanned": 1,
+                           "items_scanned": 0, "active_agents": [],
+                           "terminal_cursor": "absent_or_empty"},
+                "pr_3355": {"is_complete": True, "pages_scanned": 1,
+                            "items_scanned": 0, "active_agents": [],
+                            "terminal_cursor": "absent_or_empty"},
+                "repositories": {"is_complete": True, "pages_scanned": 1,
+                                 "items_scanned": 1, "reported_total": None,
+                                 "target_repository_entitled": True,
+                                 "terminal_cursor": "absent_or_empty"},
+                "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
+            }
+            with patch.dict(os.environ, {"CURSOR_API_KEY": "cursor-test-key"}), \
+                    patch.object(mod, "run_inventory_only_probe", return_value=safe_receipt), \
+                    patch.dict(sys.modules, {"engineering_remote_fallback": None}), \
+                    patch.object(sys, "stdout", new=StringIO()) as stdout:
+                self.assertEqual(mod.main(["--inventory-only", "--receipt", str(receipt_path)]), 0)
+                expected_receipt = {**safe_receipt, "status": "CURSOR_INVENTORY_ONLY_COMPLETE"}
+                self.assertEqual(json.loads(receipt_path.read_text()), expected_receipt)
+                self.assertEqual(json.loads(stdout.getvalue()), expected_receipt)
+                self.assertNotIn("status", safe_receipt)
 
 if __name__ == "__main__":
     unittest.main()

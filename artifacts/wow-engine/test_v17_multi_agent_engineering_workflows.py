@@ -127,9 +127,18 @@ def test_both_engineering_providers_emit_exact_head_governance_receipts() -> Non
 
 def test_release_agent_cannot_merge_or_deploy() -> None:
     text = RELEASE.read_text()
-    assert "RELEASE_OBSERVABILITY_AGENT" in text
-    assert "Do not edit, merge, deploy" in text
-    assert "PRODUCTION_VERIFIED" in text
+    # Enforced by the token scope and commands, not by a prompt.
+    assert _load(RELEASE)["permissions"] == {
+        "actions": "read", "checks": "read", "contents": "read", "issues": "read",
+        "pull-requests": "write",
+    }
+    for forbidden in ("gh pr merge", "gh workflow run", "git push", "api.render.com",
+                      "RENDER_API_KEY", "--method", "-X POST"):
+        assert forbidden not in text
+    # Only the owner's acceptance rule may issue the status, and it is what gets published.
+    assert '"status": "PRODUCTION_VERIFIED"' not in text
+    assert "python -m v17.release_acceptance" in text
+    assert "RESULT: ${{ steps.acceptance.outputs.result }}" in text
     assert "can_execute=false" in text
 
 
@@ -181,8 +190,9 @@ def test_frontier_agent_is_reliability_preempted_and_experiment_only() -> None:
 def test_non_peer_primary_openai_agent_workflows_remain_openai_only() -> None:
     for path in (RELEASE, FRONTIER):
         text = path.read_text()
-        assert "wow-chatgpt-agent" in text
-        assert "OPENAI_API_KEY" in text
+        # The release verifier is deterministic and calls no provider.
+        assert ("wow-chatgpt-agent" in text) is (path == FRONTIER)
+        assert ("OPENAI_API_KEY" in text) is (path == FRONTIER)
         assert "wow-claude-agent" not in text
         assert "ANTHROPIC_API_KEY" not in text
         assert "CLAUDE_CODE_OAUTH_TOKEN" not in text

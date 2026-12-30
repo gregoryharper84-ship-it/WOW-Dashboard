@@ -26,5 +26,6 @@ def test_release_required_context_exists_before_merge_and_real_verification_rema
     assert "Production verification remains post-merge." in text
     assert "github.event.action == 'closed'" in text
     assert "github.event.pull_request.merged == true" in text
-    assert "uses: ./.github/actions/wow-chatgpt-agent" in text
+    assert "Verify deterministic exact production state" in text
+    assert "wow-chatgpt-agent" not in text
     assert "can_execute=false" in text

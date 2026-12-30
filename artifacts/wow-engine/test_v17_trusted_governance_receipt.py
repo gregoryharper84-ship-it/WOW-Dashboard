@@ -700,8 +700,8 @@ def test_postmerge_release_uses_owner_ratified_three_check_truth_and_exact_main_
     assert "RELEASE_GOVERNANCE_RECEIPT_CHECKSUM_MISMATCH" not in text
 
 
-def test_release_verifier_uses_deterministic_live_sha_and_agent_is_advisory():
-    """Paid ChatGPT observation must not own release status; retain App/SIRT gates."""
+def test_release_verifier_uses_deterministic_live_sha_without_paid_inference():
+    """No paid observation runs, because nothing read it; retain App/SIRT gates."""
     text = RELEASE.read_text(encoding="utf-8")
     assert "Verify deterministic exact production state" in text
     assert "DEPLOYED_SHA_DRIFT" in text
@@ -709,13 +709,10 @@ def test_release_verifier_uses_deterministic_live_sha_and_agent_is_advisory():
     assert '"status": "PRODUCTION_VERIFIED"' not in text
     assert "RELEASE_WORKER_SHA_UNVERIFIED" in text
     assert '"status": "PENDING"' in text
-    assert "steps.deterministic.outputs.result" in text
+    assert "steps.acceptance.outputs.result" in text
     assert "Provider: Deterministic GitHub/Render exact-SHA receipt" in text
-    agent = text.split("- name: Release / Production Verification agent", 1)[1].split(
-        "- name: Publish release verification receipt", 1
-    )[0]
-    assert "continue-on-error: true" in agent
-    assert "wow-chatgpt-agent" in agent
+    assert "wow-chatgpt-agent" not in text
+    assert "OPENAI_API_KEY" not in text
 
 
 def test_trusted_governance_stale_pr_artifact_waits_are_bounded_and_cancelled():
@@ -745,7 +742,7 @@ def test_release_verifier_executes_web_only_hold_and_security_negatives(tmp_path
     """An exact web SHA is not a worker deploy or independent acceptance receipt."""
     release = RELEASE.read_text(encoding="utf-8")
     step = release.split("      - name: Verify deterministic exact production state\n", 1)[1].split(
-        "      - name: Release / Production Verification agent\n", 1
+        "      - name: Decide automatic acceptance\n", 1
     )[0]
     lines = step.splitlines()
     begin = next(i for i, line in enumerate(lines) if line.strip() == "python - <<'PY'")
