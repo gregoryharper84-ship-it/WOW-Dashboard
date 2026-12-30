@@ -1,0 +1,139 @@
+{
+ "actuals_agree": [
+  579,
+  581
+ ],
+ "can_execute": false,
+ "graded": 842,
+ "held": {
+  "DID_NOT_START": 63,
+  "NO_UNIQUE_FINAL": 217
+ },
+ "offers": 1122,
+ "offers_sha256": "427ba565d1c8714ad80eedc9f9581b6f5a30ca60c4762ca3d2428fb0333b8a42",
+ "points": {
+  "challenger": {
+   "brier": 0.21521624242424242,
+   "favorite_won": 21,
+   "mean_p": 0.45781818181818185,
+   "p70_n": 6,
+   "p70_won": 4
+  },
+  "challenger_minus_coin": [
+   -0.06988677777777778,
+   0.002889257142857145
+  ],
+  "challenger_minus_frozen": [
+   -0.10988668548387096,
+   0.03640631451612904
+  ],
+  "frozen": {
+   "brier": 0.24766428787878786,
+   "favorite_won": 20,
+   "mean_p": 0.363969696969697,
+   "p70_n": 15,
+   "p70_won": 9
+  },
+  "games": 25,
+  "more_rate": 0.45454545454545453,
+  "n": 33
+ },
+ "pra_not_seen_before": {
+  "challenger": {
+   "brier": 0.2582568099173554,
+   "favorite_won": 59,
+   "mean_p": 0.5063471074380165,
+   "p70_n": 15,
+   "p70_won": 10
+  },
+  "challenger_minus_coin": [
+   -0.010691705357142854,
+   0.02600919310344827
+  ],
+  "challenger_minus_frozen": [
+   -0.08094512886597938,
+   0.007917458015267172
+  ],
+  "frozen": {
+   "brier": 0.2908101363636364,
+   "favorite_won": 61,
+   "mean_p": 0.4012644628099174,
+   "p70_n": 48,
+   "p70_won": 25
+  },
+  "games": 29,
+  "more_rate": 0.5371900826446281,
+  "n": 121
+ },
+ "pra_with_two_sided_price": {
+  "book": {
+   "brier": 0.24804396546953433,
+   "favorite_won": 245,
+   "mean_p": 0.4980235455979115,
+   "p70_n": 0,
+   "p70_won": 0
+  },
+  "challenger": {
+   "brier": 0.2568824988344989,
+   "favorite_won": 234,
+   "mean_p": 0.4837342657342657,
+   "p70_n": 53,
+   "p70_won": 29
+  },
+  "challenger_minus_book": [
+   -0.0026471946233703673,
+   0.02017999581885293
+  ],
+  "challenger_minus_coin": [
+   -0.004680797136038187,
+   0.018260660714285712
+  ],
+  "challenger_minus_frozen": [
+   -0.07026754400510205,
+   -0.019966986631016044
+  ],
+  "frozen": {
+   "brier": 0.30140775757575755,
+   "favorite_won": 224,
+   "mean_p": 0.36991375291375295,
+   "p70_n": 190,
+   "p70_won": 99
+  },
+  "games": 82,
+  "more_rate": 0.5337995337995338,
+  "n": 429
+ },
+ "primary_pra": {
+  "challenger": {
+   "brier": 0.25592008796296295,
+   "favorite_won": 237,
+   "mean_p": 0.48498148148148157,
+   "p70_n": 54,
+   "p70_won": 30
+  },
+  "challenger_minus_coin": [
+   -0.00549858865248227,
+   0.017505065909090907
+  ],
+  "challenger_minus_frozen": [
+   -0.07138317487980769,
+   -0.02118573167539268
+  ],
+  "frozen": {
+   "brier": 0.3016967366898148,
+   "favorite_won": 226,
+   "mean_p": 0.37053587962962964,
+   "p70_n": 191,
+   "p70_won": 99
+  },
+  "games": 82,
+  "more_rate": 0.5370370370370371,
+  "n": 432
+ },
+ "rules": {
+  "beats_frozen": true,
+  "below_coin_flip": false,
+  "bias_within_0.04": false
+ },
+ "verdict": "NOT_SUPPORTED"
+}
