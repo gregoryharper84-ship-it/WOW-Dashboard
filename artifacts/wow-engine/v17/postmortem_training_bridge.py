@@ -281,6 +281,279 @@ def attach_trainer_handoffs(proposals: Sequence[Any]) -> tuple[list[dict[str, An
     return rows, handoffs
 
 
+def dispatch_trainer_handoff(
+    handoff: Mapping[str, Any],
+    *,
+    executed_handoff_ids: Sequence[str] = (),
+    fitting_authorized: bool = False,
+    authorized_sports: Sequence[str] | None = None,
+    training_rows: Sequence[Mapping[str, Any]] | None = None,
+    corpus_manifest: Mapping[str, Any] | None = None,
+    source_head_sha: str = "",
+    seed: int = 17,
+) -> dict[str, Any]:
+    """Governed, idempotent consumer for routed postmortem trainer handoffs.
+
+    Fail-closed invariants:
+    - Preserves HOLD handoffs without invoking any trainer.
+    - Blocks NORMAL_STATISTICAL_VARIANCE / INSUFFICIENT_EVIDENCE root causes from retraining.
+    - Enforces idempotency via ``handoff_id`` (duplicate handoffs cannot create duplicate candidates).
+    - Keeps MODEL_IMPROVEMENT_EXPERIMENT handoffs advisory-only.
+    - Routes ``REFIT_SCHEDULER`` handoffs (including ``NFL.PROP.RUSHING_YARDS``) through the
+      existing ``v17.refit_scheduler.build_recalibration_candidate`` owner rather than
+      whitelisting unsupported routes in ``universal_inhouse_trainer``.
+    - Routes ``EXISTING_MAINTENANCE_LANE`` handoffs (e.g., Soccer/Tennis) through their
+      existing single-sourced maintenance owner without duplicating trainers.
+    - Enforces sport-scoped fitting authorization (NFL-only authorization never leaks to other sports).
+    - Returns ``CANARY_READY`` when preconditions pass but ``fitting_authorized`` is False
+      or the target sport is outside ``authorized_sports``.
+    - Never promotes, certifies, publishes probability, or sets ``can_execute=True``.
+    """
+    from v17.refit_scheduler import RefitEvidenceError, build_recalibration_candidate
+    from v17.universal_inhouse_trainer import MAINTENANCE_LANES, RouteIdentity, TrainRequest, run_training
+
+    handoff_id = _text(handoff.get("handoff_id"))
+    status = _text(handoff.get("handoff_status")).upper()
+    kind = _text(handoff.get("handoff_kind")).upper()
+    route = _text(handoff.get("trainer_route"))
+    sport = _text((handoff.get("identity") or {}).get("sport") or (route.split(".")[0] if "." in route else "")).upper()
+    root_cause = _text(
+        handoff.get("root_cause_category")
+        or (handoff.get("proposal_recipe") or {}).get("root_cause_category")
+    ).upper()
+
+    def _dispatch_receipt(
+        dispatch_status: str,
+        *,
+        reason: str,
+        trainer_owner: str | None = None,
+        training_invoked: bool = False,
+        candidate_created: bool = False,
+        trainer_receipt: Mapping[str, Any] | None = None,
+        required_authorization: str | None = None,
+    ) -> dict[str, Any]:
+        receipt_dict = dict(trainer_receipt) if trainer_receipt else {}
+        artifact = dict(receipt_dict.get("artifact") or {})
+        cand_id = (
+            receipt_dict.get("candidate_id")
+            or artifact.get("candidate_id")
+            or artifact.get("artifact_id")
+        )
+        cand_digest = (
+            receipt_dict.get("source_snapshot_sha256")
+            or artifact.get("artifact_sha256")
+            or receipt_dict.get("receipt_sha256")
+        )
+        out = {
+            "schema_version": HANDOFF_SCHEMA_VERSION,
+            "handoff_id": handoff_id,
+            "dispatch_status": dispatch_status,
+            "reason": reason,
+            "handoff_status": status,
+            "handoff_kind": kind,
+            "trainer_route": route or None,
+            "trainer_owner": trainer_owner,
+            "training_invoked": training_invoked,
+            "candidate_created": candidate_created,
+            "candidate_id": cand_id,
+            "candidate_digest": cand_digest,
+            "corpus_digest": (corpus_manifest or {}).get("corpus_sha256"),
+            "partition_digests": (corpus_manifest or {}).get("partition_digests"),
+            "required_authorization": required_authorization,
+            "trainer_receipt": receipt_dict if receipt_dict else None,
+            "automatic_certification": False,
+            "automatic_promotion": False,
+            "probability_publishable": False,
+            "can_execute": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+        out["dispatch_receipt_sha256"] = _hash(out)
+        return out
+
+    if not handoff_id:
+        return _dispatch_receipt("HOLD", reason="HANDOFF_ID_MISSING")
+    if handoff_id in set(executed_handoff_ids):
+        return _dispatch_receipt("DUPLICATE_HANDOFF_SKIPPED", reason="IDEMPOTENCY_GUARD_ALREADY_EXECUTED")
+    if status != "ROUTED":
+        return _dispatch_receipt("HOLD", reason=f"HANDOFF_NOT_ROUTED:{handoff.get('code') or status}")
+    if root_cause in {"NORMAL_STATISTICAL_VARIANCE", "INSUFFICIENT_EVIDENCE"}:
+        return _dispatch_receipt("HOLD", reason=f"NO_RETRAIN_ON_{root_cause}")
+    if kind == "MODEL_IMPROVEMENT_EXPERIMENT":
+        return _dispatch_receipt("ADVISORY_EXPERIMENT_ONLY", reason="EXPERIMENT_REQUIRES_MANUAL_ABLATION")
+    if kind not in {"UNIVERSAL_INHOUSE_TRAINER", "REFIT_SCHEDULER", "EXISTING_MAINTENANCE_LANE"}:
+        return _dispatch_receipt("HOLD", reason=f"DISPATCH_KIND_UNSUPPORTED:{kind}")
+
+    if corpus_manifest is not None:
+        if (
+            corpus_manifest.get("disposition") != "READY_FOR_OFFLINE_RESEARCH"
+            or corpus_manifest.get("reconciliation_exact") is not True
+            or not corpus_manifest.get("corpus_sha256")
+        ):
+            return _dispatch_receipt("HOLD", reason="CORPUS_MANIFEST_PREFLIGHT_FAILED")
+
+    if not training_rows:
+        return _dispatch_receipt("HOLD", reason="FROZEN_CHRONOLOGICAL_TRAINING_ROWS_REQUIRED")
+
+    allowed_sports = {str(s).strip().upper() for s in authorized_sports} if authorized_sports is not None else None
+    sport_fitting_authorized = bool(fitting_authorized) and (allowed_sports is None or sport in allowed_sports)
+
+    if kind == "EXISTING_MAINTENANCE_LANE":
+        lane_meta = MAINTENANCE_LANES.get(route)
+        if not lane_meta:
+            return _dispatch_receipt("HOLD", reason=f"MAINTENANCE_LANE_MISSING:{route or 'MISSING'}")
+        owner = str(lane_meta["candidate_module"])
+        if not sport_fitting_authorized:
+            return _dispatch_receipt(
+                "CANARY_READY",
+                reason="MAINTENANCE_LANE_PRECONDITIONS_SATISFIED_AWAITING_CONSOLIDATED_FITTING_AUTHORIZATION",
+                trainer_owner=owner,
+                required_authorization="CONSOLIDATED_MULTISPORT_FITTING_AUTHORIZATION_REQUIRED",
+            )
+        return _dispatch_receipt(
+            "CANARY_READY",
+            reason="DELEGATE_TO_EXISTING_MAINTENANCE_LANE_ENDPOINT",
+            trainer_owner=owner,
+            required_authorization=str(lane_meta["lane_route"]),
+        )
+
+    if kind == "REFIT_SCHEDULER":
+        owner = "v17.refit_scheduler.build_recalibration_candidate"
+        if not route:
+            return _dispatch_receipt("HOLD", reason="REFIT_ROUTE_MISSING", trainer_owner=owner)
+        if not sport_fitting_authorized:
+            auth_code = (
+                "CONSOLIDATED_MULTISPORT_FITTING_AUTHORIZATION_REQUIRED"
+                if (fitting_authorized and allowed_sports is not None and sport not in allowed_sports)
+                else "OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED"
+            )
+            return _dispatch_receipt(
+                "CANARY_READY",
+                reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
+                trainer_owner=owner,
+                required_authorization=auth_code,
+            )
+        if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
+            return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED", trainer_owner=owner)
+        refit_proposal = {
+            "proposal_id": _text(handoff.get("proposal_id")),
+            "proposal_type": "RECALIBRATION_CHALLENGER",
+            "target_key": _text(handoff.get("target_key")),
+            "automatic_promotion": False,
+            "can_execute": False,
+        }
+        try:
+            candidate = build_recalibration_candidate(refit_proposal, training_rows)
+        except RefitEvidenceError as exc:
+            return _dispatch_receipt(
+                "TRAINER_HOLD",
+                reason=exc.code,
+                trainer_owner=owner,
+                training_invoked=True,
+                candidate_created=False,
+            )
+        return _dispatch_receipt(
+            "CANDIDATE_CREATED",
+            reason=str(candidate.get("status") or "RETROSPECTIVE_DIAGNOSTIC_ONLY"),
+            trainer_owner=owner,
+            training_invoked=True,
+            candidate_created=True,
+            trainer_receipt=candidate,
+        )
+
+    # UNIVERSAL_INHOUSE_TRAINER path: strictly enforce SUPPORTED_ROUTES
+    owner = "v17.universal_inhouse_trainer.run_training"
+    parts = tuple(route.split("."))
+    if len(parts) != 3 or parts not in SUPPORTED_ROUTES:
+        return _dispatch_receipt("HOLD", reason=f"TRAINER_ROUTE_UNSUPPORTED:{route or 'MISSING'}", trainer_owner=owner)
+    if not sport_fitting_authorized:
+        auth_code = (
+            "CONSOLIDATED_MULTISPORT_FITTING_AUTHORIZATION_REQUIRED"
+            if (fitting_authorized and allowed_sports is not None and sport not in allowed_sports)
+            else "OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED"
+        )
+        return _dispatch_receipt(
+            "CANARY_READY",
+            reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
+            trainer_owner=owner,
+            required_authorization=auth_code,
+        )
+    if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
+        return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED", trainer_owner=owner)
+
+    req = TrainRequest(
+        route=RouteIdentity(sport=parts[0], surface=parts[1], market=parts[2]),
+        source_head_sha=source_head_sha,
+        seed=seed,
+        rows=training_rows,
+        mode="OFFLINE_RESEARCH",
+    )
+    trainer_receipt = run_training(req)
+    created = trainer_receipt.get("status") == "CANDIDATE_CREATED"
+    return _dispatch_receipt(
+        "CANDIDATE_CREATED" if created else "TRAINER_HOLD",
+        reason=str(trainer_receipt.get("code") or trainer_receipt.get("status") or "COMPLETED"),
+        trainer_owner=owner,
+        training_invoked=True,
+        candidate_created=created,
+        trainer_receipt=trainer_receipt,
+    )
+
+
+def build_multisport_trainer_readiness_matrix() -> dict[str, Any]:
+    """Inventory existing trainer routes across all 12 WOW sports without duplicating trainers."""
+    from v17.universal_inhouse_trainer import MAINTENANCE_LANES
+
+    sport_tiers = {
+        "NBA": "P0", "NFL": "P0", "NHL": "P0",
+        "NCAAB": "P1", "NCAAF": "P1", "SOCCER": "P1",
+        "MLB": "P2", "WNBA": "P2", "TENNIS": "P2",
+        "GOLF": "P2", "MMA": "P2", "BOXING": "P2",
+    }
+    aliases = {"GOLF": "PGA"}
+    matrix: dict[str, dict[str, Any]] = {}
+    for sport, tier in sport_tiers.items():
+        trainer_sport = aliases.get(sport, sport)
+        team_route = f"{trainer_sport}.TEAM_EVENT.WINNER"
+        team_supported = (trainer_sport, "TEAM_EVENT", "WINNER") in SUPPORTED_ROUTES
+        adapter = ADAPTER_STATUS.get(team_route, "UNSUPPORTED")
+        prop_routes = sorted(
+            ".".join(r) for r in SUPPORTED_ROUTES if r[0] == trainer_sport and r[1] == "PROP"
+        )
+        if "MAINTENANCE_LANE" in adapter:
+            owner = MAINTENANCE_LANES.get(team_route, {}).get("candidate_module", "EXISTING_MAINTENANCE_LANE")
+            readiness = "CANARY_READY_VIA_MAINTENANCE_LANE"
+        elif adapter == "NATIVE_FACTORY_RECIPE" or "EMPIRICAL_FIXED_WINDOW" in adapter:
+            owner = "v17.universal_inhouse_trainer.run_training"
+            readiness = "CANARY_READY_AWAITING_FITTING_AUTHORIZATION"
+        elif "NO_FITTED_LANE" in adapter:
+            owner = "NONE"
+            readiness = "HOLD_NO_FITTED_LANE"
+        else:
+            owner = "v17.universal_inhouse_trainer.run_training"
+            readiness = f"HOLD_{adapter}"
+        matrix[sport] = {
+            "priority_tier": tier,
+            "team_event_route": team_route,
+            "team_event_route_supported": team_supported,
+            "team_event_adapter_status": adapter,
+            "team_event_owner": owner,
+            "team_event_readiness": readiness,
+            "supported_prop_routes": prop_routes,
+            "prop_recalibration_owner": "v17.refit_scheduler.build_recalibration_candidate",
+            "consolidated_fitting_authorization_required": sport != "NFL",
+        }
+    return {
+        "schema_version": HANDOFF_SCHEMA_VERSION,
+        "trainer_version": TRAINER_VERSION,
+        "sports": matrix,
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_promotion": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+
+
 __all__ = ["CAN_EXECUTE", "HANDOFF_SCHEMA_VERSION", "MIN_TRAINER_EVIDENCE_N",
            "attach_trainer_handoffs", "build_handoff_ledger_rows",
-           "build_postmortem_trainer_handoff"]
+           "build_multisport_trainer_readiness_matrix",
+           "build_postmortem_trainer_handoff", "dispatch_trainer_handoff"]
