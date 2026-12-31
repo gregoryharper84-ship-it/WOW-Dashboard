@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from v17.fitted_team_event_certification import parse_certification
@@ -13,6 +14,12 @@ from v17.multisport_team_event_governance import (
 SPECIALIST = "WNBA_GAME_WIN_V17_TEST"
 ARTIFACT_ID = "wnba-artifact-test-1"
 MODEL_VERSION = "wnba-fitted-test-v1"
+# Relative to the run: a fixed start time turns this pregame case into a started game.
+_NOW = datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _at(**offset):
+    return (_NOW + timedelta(**offset)).isoformat().replace("+00:00", "Z")
 
 
 def _req():
@@ -33,14 +40,14 @@ def _package():
         "league": "WNBA",
         "event_key": "WNBA:wnba-event-1",
         "official_event_id": "wnba-event-1",
-        "event_start_time_utc": "2026-12-31T20:00:00Z",
+        "event_start_time_utc": _at(days=1),
         "controlling_specialist": SPECIALIST,
         "artifact_id": ARTIFACT_ID,
         "model_version": MODEL_VERSION,
-        "immutable_model_timestamp": "2026-12-31T18:00:00Z",
-        "latest_material_update_timestamp": "2026-12-31T17:30:00Z",
+        "immutable_model_timestamp": _at(minutes=-5),
+        "latest_material_update_timestamp": _at(minutes=-35),
         "source_snapshot_id": "snapshot-wnba-1",
-        "source_snapshot_timestamp": "2026-12-31T17:30:00Z",
+        "source_snapshot_timestamp": _at(minutes=-35),
         "outcome_space": "HOME_AWAY",
         "raw_model_probability": 0.66,
         "calibrated_probability": 0.64,
@@ -82,7 +89,7 @@ def _certification(**overrides):
         "calibration_method": "PLATT_TIME_SPLIT_V1",
         "independent_verification_status": "PASS",
         "certification_status": "CERTIFIED",
-        "certified_at": "2026-12-31T16:00:00Z",
+        "certified_at": _at(hours=-2),
         "can_execute": False,
     }
     payload.update(overrides)
