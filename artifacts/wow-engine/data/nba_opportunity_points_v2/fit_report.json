@@ -1,0 +1,13 @@
+{
+ "artifact_sha256": "586b8aa42178ac18bf3443d10f95ae705879aae2f51faf99ed278813a0875f63",
+ "coefficients_equal_version_1": true,
+ "fit_rows": 26139,
+ "source_sha256": {
+  "pb_2024.parquet": "fa37a513e9f55cb019669a5a1400ed17e11a639a6cd44b8cc50913cbe8cc727c",
+  "pb_2025.parquet": "28f4d879fc3695e049c92b5b6eed28593461011f863f5f4812f241e228a934a7",
+  "pb_2026.parquet": "84459d26baf5d57680547d7c3840d3123b726f4a9bd50c5b916ab2ee322a10ca",
+  "pb_2027.parquet": "ec4a64ccd53f7addc42554200ae39a1e3be33f9828d832412cd6d831a87cc329"
+ },
+ "temper": 0.89,
+ "tune_rows": 2947
+}

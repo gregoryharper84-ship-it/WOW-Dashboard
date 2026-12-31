@@ -54,6 +54,16 @@ class Player:
         return float(np.mean([g[0] for g in self.games])) if self.games else 0.0
 
 
+def starters(g: pd.DataFrame) -> pd.DataFrame:
+    """Exactly five distinct rows whose starter label is literally True. Null or text labels are refused."""
+    if not all(isinstance(v, (bool, np.bool_)) for v in g.starter):
+        raise ValueError("STARTER_LABEL_NOT_BOOLEAN")
+    five = g[g.starter.to_numpy(bool)]
+    if len(five) != 5 or five.athlete_id.nunique() != 5:
+        raise ValueError("STARTERS_NOT_FIVE")
+    return five
+
+
 PRIOR_P = {"fg2": (0.54, 60.0), "fg3": (0.36, 120.0), "ft": (0.78, 40.0)}
 
 
@@ -72,7 +82,7 @@ def build(d: pd.DataFrame) -> pd.DataFrame:
         # 1. features: read state from earlier days, plus today's schedule and confirmed starters
         for (game_id, team_id), g in games:
             opp, home = g.opponent_team_id.iloc[0], float(g.home_away.iloc[0] == "home")
-            five = g[g.starter.astype(bool)]
+            five = starters(g)
             ids, t, o = list(five.athlete_id), team[team_id], team[opp]
             season = g.season.iloc[0]
             def rating(q, key, base):
@@ -130,7 +140,7 @@ def build(d: pd.DataFrame) -> pd.DataFrame:
             played = g[g.minutes.fillna(0) > 0]
             t["margin"].append(g.team_score.iloc[0] - g.opponent_team_score.iloc[0])
             t["for"].append(g.team_score.iloc[0]); t["against"].append(g.opponent_team_score.iloc[0])
-            t["lineups"].append(tuple(g[g.starter.astype(bool)].athlete_id)); t["played"].append(set(played.athlete_id)); t["day"] = now
+            t["lineups"].append(tuple(starters(g).athlete_id)); t["played"].append(set(played.athlete_id)); t["day"] = now
             for ps, q in played.groupby("pos"):
                 row = {"min": q.minutes.sum(), "fg2": q.fg2a.sum(), "fg3": q.fg3a.sum(), "ft": q.fta.sum(),
                        "fg2m": q.fg2m.sum(), "fg3m": q.fg3m.sum()}

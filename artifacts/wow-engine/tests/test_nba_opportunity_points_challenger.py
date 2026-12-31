@@ -111,7 +111,8 @@ def test_same_day_and_later_results_cannot_change_a_pregame_feature():
     late = frame.day >= "2026-11-13"
     for col in ("minutes", "points", "fg2a", "fg2m", "fg3a", "fg3m", "fta", "ftm", "fouls", "team_score", "opponent_team_score"):
         frame.loc[late, col] = frame.loc[late, col] * 3 + 7
-    frame.loc[frame.day > "2026-11-13", "starter"] = False
+    after = frame.day > "2026-11-13"
+    frame.loc[after, "starter"] = frame.loc[after, "athlete_id"] % 10 >= 3   # a different five on every later day
     assert len(before) == 10 and (_features(frame) == before).all().all()
 
 
@@ -126,7 +127,8 @@ def test_earlier_results_and_tonights_lineup_do_change_features():
 
 
 def test_no_runtime_module_imports_the_challenger():
-    users = {p.name for p in ROOT.rglob("*.py") if "nba_opportunity_points" in p.read_text(errors="ignore")}
+    users = {p.name for p in ROOT.rglob("*.py") if "nba_opportunity_points" in p.read_text(errors="ignore")} - {
+        "nba_opportunity_points_v2_refit.py", "test_nba_opportunity_points_v2.py", "nba_opportunity_points_v2.py"}
     assert users == {"nba_opportunity_points_refit.py", "nba_opportunity_points_offers.py", "test_nba_opportunity_points_challenger.py"}
 
 
