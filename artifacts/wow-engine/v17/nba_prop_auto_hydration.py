@@ -16,7 +16,7 @@ execution authority exists here. can_execute=false unconditionally.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 import re
 import unicodedata
@@ -38,6 +38,7 @@ EVIDENCE_VERSION = "NBA_PROP_AUTO_HYDRATION_V1"
 FEATURE_SCHEMA_VERSION = "PROP_FEATURES_V1"
 MIN_PRIOR_GAMES = 10
 MAX_EVENT_START_DELTA_SECONDS = 900.0
+BOXSCORE_EXPECTED_MINUTES = 30
 NBA_OFFICIAL_SOURCE_RIGHTS_MISSING = "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
 PREGAME_SCHEDULE = "PREGAME_SCHEDULE"
 PREGAME_BOXSCORE = "PREGAME_BOXSCORE"
@@ -219,6 +220,12 @@ def _wire_url(url: str, params: Optional[Mapping[str, Any]] = None) -> str:
     return str(httpx.URL(url, params=params))
 
 
+def _http_failure_kind(status_code: int) -> str:
+    if status_code in (403, 429):
+        return f"HTTP_{status_code}"
+    return "HTTP_5XX" if 500 <= status_code <= 599 else "HTTP_OTHER"
+
+
 def _request_json(
     url: str,
     *,
@@ -249,22 +256,32 @@ def _request_json(
             raise NBAPropHydrationError(
                 error_code,
                 f"official NBA source returned HTTP {status_code}",
-                detail={"url": url, "status_code": status_code},
+                detail={"url": url, "status_code": status_code, "failure_kind": _http_failure_kind(status_code)},
             )
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise NBAPropHydrationError(
+                error_code,
+                "official NBA source payload was not valid JSON",
+                detail={"url": url, "failure_kind": "MALFORMED_PAYLOAD", "error_type": type(exc).__name__},
+            ) from exc
     except NBAPropHydrationError:
         raise
     except Exception as exc:
         raise NBAPropHydrationError(
             error_code,
             f"official NBA source request failed: {type(exc).__name__}",
-            detail={"url": url, "error_type": type(exc).__name__},
+            detail={
+                "url": url, "error_type": type(exc).__name__,
+                "failure_kind": "TIMEOUT" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "TRANSPORT_ERROR",
+            },
         ) from exc
     if not isinstance(payload, Mapping):
         raise NBAPropHydrationError(
             error_code,
             "official NBA source payload was not a JSON object",
-            detail={"url": url},
+            detail={"url": url, "failure_kind": "MALFORMED_PAYLOAD"},
         )
     return payload
 
@@ -374,6 +391,75 @@ def _schedule_candidates(
     return [game for delta, game in matches if abs(delta - nearest) <= 60.0]
 
 
+def _team_keys(team: Any) -> set[str]:
+    """Names by which one official NBA team may be requested."""
+    if not isinstance(team, Mapping):
+        return set()
+    keys = {_name_key(_team_full_name(team)), _name_key(team.get("teamTricode")), _name_key(team.get("teamName"))}
+    if _name_key(team.get("teamCity")) == "la":  # the league writes "LA Clippers"
+        keys.add(_name_key(f"Los Angeles {team.get('teamName') or ''}"))
+    keys.discard("")
+    return keys
+
+
+def _bind_requested_game(
+    candidates: list[dict[str, Any]], *, opponent: Optional[str], canonical_event_id: Optional[str],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Keep only the requested game when several tip together.
+
+    An official game id or the requested opponent names one game. With neither, the
+    candidates stay unbound and the caller resolves the player across all of them.
+    """
+    official = re.fullmatch(r"(?:NBA:)?([0-9]{10})", str(canonical_event_id or "").strip())
+    kept = candidates
+    if official:
+        kept = [game for game in kept if game.get("gameId") == official.group(1)]
+    if opponent:
+        wanted = _name_key(opponent)
+        kept = [game for game in kept if wanted in _team_keys(game.get("homeTeam")) | _team_keys(game.get("awayTeam"))]
+    if not official and not opponent:
+        return kept, len(kept) == 1
+    if len(kept) != 1:
+        wanted_games = [
+            game for game in candidates
+            if not opponent or _name_key(opponent) in _team_keys(game.get("homeTeam")) | _team_keys(game.get("awayTeam"))
+        ]
+        raise NBAPropHydrationError(
+            "PROP_EVENT_IDENTITY_CONFLICT",
+            "the requested game did not match exactly one official NBA schedule event",
+            detail={
+                "requested_event_id": canonical_event_id, "requested_opponent": opponent,
+                "schedule_game_ids": [str(game.get("gameId") or "") for game in candidates], "matching_event_n": len(kept),
+                "provider": "NBA_OFFICIAL",
+                "provider_event_id": wanted_games[0].get("gameId") if len(wanted_games) == 1 else None,
+            },
+        )
+    return kept, True
+
+
+def _boxscore_failure(
+    failures: list[tuple[str, NBAPropHydrationError]], *, bound: bool, event_start: datetime, now: datetime,
+) -> NBAPropHydrationError:
+    """Describe a boxscore failure without naming a game that was not requested."""
+    game_id, error = failures[-1]
+    minutes = round((event_start - now).total_seconds() / 60.0, 1)
+    detail: dict[str, Any] = {**error.detail, "event_bound": bound, "minutes_before_tip": minutes}
+    if bound:
+        detail["game_id"] = game_id
+    else:
+        detail.pop("url", None); detail.pop("game_id", None)
+        detail["attempts"] = [
+            {"game_id": gid, "code": exc.code, **{k: exc.detail[k] for k in ("status_code", "failure_kind") if k in exc.detail}}
+            for gid, exc in failures
+        ]
+    if all(exc.detail.get("failure_kind") == "HTTP_403" for _gid, exc in failures) and minutes > BOXSCORE_EXPECTED_MINUTES:
+        # Observed 12-26 to 12-31: the CDN answered 403 for these files from 584 to 96
+        # minutes before tip, and 200 from 27 minutes, including for the same game.
+        detail["likely_cause"] = "PREGAME_BOXSCORE_NOT_PUBLISHED_YET"
+        detail["retry_not_before"] = (event_start - timedelta(minutes=BOXSCORE_EXPECTED_MINUTES)).isoformat()
+    return NBAPropHydrationError(error.code, str(error), detail=detail)
+
+
 def _require_pregame_boxscore_game(
     payload: Mapping[str, Any], expected_game_id: str,
 ) -> Mapping[str, Any]:
@@ -414,7 +500,11 @@ def _resolve_pregame_boxscore_player(
     event_start: datetime,
     opponent: Optional[str],
     http_get: Callable[..., Any],
+    now: datetime,
+    canonical_event_id: Optional[str] = None,
 ) -> dict[str, Any]:
+    candidates, bound = _bind_requested_game(candidates, opponent=opponent, canonical_event_id=canonical_event_id)
+    failures: list[tuple[str, NBAPropHydrationError]] = []
     target_key = _name_key(player_name)
     resolved_matches: list[dict[str, Any]] = []
     last_error: Optional[NBAPropHydrationError] = None
@@ -433,8 +523,8 @@ def _resolve_pregame_boxscore_player(
                 error_code="NBA_BOXSCORE_UNAVAILABLE",
             )
         except NBAPropHydrationError as exc:
-            source_failure = exc
-            last_error = exc
+            failures.append((game_id, exc))
+            source_failure = last_error = _boxscore_failure(failures, bound=bound, event_start=event_start, now=now)
             continue
         try:
             box_game = _require_pregame_boxscore_game(box_payload, game_id)
@@ -510,9 +600,7 @@ def _resolve_pregame_boxscore_player(
     opp_name = _team_full_name(opp)
     opp_tricode = str(opp.get("teamTricode") or "").strip().upper()
     if opponent:
-        allowed = {_name_key(opp_name), _name_key(opp_tricode), _name_key(opp.get("teamName"))}
-        allowed.discard("")
-        if _name_key(opponent) not in allowed:
+        if _name_key(opponent) not in _team_keys(opp):
             raise NBAPropHydrationError(
                 "PROP_EVENT_IDENTITY_CONFLICT",
                 "requested opponent did not match the official NBA schedule event",
@@ -708,6 +796,7 @@ def hydrate_nba_prop_evidence(
     source_capture_timestamp: Optional[str] = None,
     source_label: str = "NORMALIZED_PICK_REQUEST",
     opponent: Optional[str] = None,
+    canonical_event_id: Optional[str] = None,
     record_nba_pregame_sources: Optional[Callable[[NBAPregameSourceTrace], None]] = None,
 ) -> dict[str, Any]:
     stat = canonical_nba_prop_stat(stat_type)
@@ -743,6 +832,8 @@ def hydrate_nba_prop_evidence(
         event_start=event_start,
         opponent=opponent,
         http_get=source_get,
+        now=captured,
+        canonical_event_id=canonical_event_id,
     )
     game_log, box_score_log = _player_game_log(
         player_id=resolved["person_id"],

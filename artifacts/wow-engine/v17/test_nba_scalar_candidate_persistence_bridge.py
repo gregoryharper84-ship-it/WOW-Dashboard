@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from v17 import nba_scalar_candidate_persistence_bridge as persistence
+from v17.prop_forward_lock import rescored_id
 
 
 def _db_for(snapshot):
@@ -297,6 +298,10 @@ def _collector_harness(monkeypatch, *, stat_type: str = "PRA"):
             self._limit = value
             return self
 
+        def range(self, start, end):
+            self.rows = self.rows[start:end + 1]
+            return self
+
         def execute(self):
             data = self.rows if self._limit is None else self.rows[: self._limit]
             return SimpleNamespace(data=list(data))
@@ -464,11 +469,15 @@ def test_persisted_forward_receipt_requires_exact_identity_and_cutoff():
     }
     assert runtime._persisted_forward_receipt({"forward_evidence": receipt}, **args) == receipt
     assert runtime._persisted_forward_receipt({}, **args) is None
+    rescored = dict(receipt, prediction_id=rescored_id(receipt["prediction_id"]))
+    assert runtime._persisted_forward_receipt({"forward_evidence": rescored}, **args) == rescored
     assert runtime._persisted_forward_receipt(
         {"forward_evidence": receipt}, **dict(args, direction="LESS")
     ) is None
     invalid = [
         ("prediction_id", "legacy-id"),
+        ("prediction_id", rescored_id("legacy-id")),
+        ("prediction_id", rescored_id(rescored["prediction_id"])),
         ("source_snapshot_id", "other-snapshot"),
         ("direction", "LESS"),
         ("status", "HELD_FORWARD_PACKAGE_INVALID"),

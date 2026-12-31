@@ -33,6 +33,7 @@ never mutate sporting probability. ``can_execute=false`` remains binding.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from fastapi import Header, HTTPException
@@ -50,6 +51,7 @@ from v17.fantasy_score_pick_request_bridge import (
     research_candidate_outcome as _fantasy_research_candidate_outcome,
     research_candidate_preflight as _fantasy_research_candidate_preflight,
 )
+from v17.nba_research_candidate_surface import install_nba_research_candidate_route
 from v17.prediction_receipt_lookup_runtime import install_prediction_receipt_lookup_route
 from v17.top10_model_reconciliation import enforce_top10_completion
 from v17.mlb_1ip_line_expansion_maintenance import install_mlb_1ip_line_expansion_maintenance_route
@@ -155,6 +157,17 @@ def _validate_evidence(row: Any, canonical_stat: str) -> dict[str, Any]:
         request_event_id = verified_event_id
 
     bound_event_id = str(role.get("canonical_event_id") or "").strip()
+    # Stored PropLine evidence is keyed "NBA:<official id>". A request may send the bare
+    # id; use the stored key only when the evidence itself names that official game.
+    if (
+        sport == "NBA"
+        and bound_event_id in {"", f"NBA:{request_event_id}"}
+        and re.fullmatch(r"[0-9]{10}", request_event_id)
+        and role.get("official_game_id") == request_event_id
+    ):
+        normalized["event_id"] = f"NBA:{request_event_id}"
+        normalized["event_id_alias_normalized_from"] = request_event_id
+        request_event_id = normalized["event_id"]
     if bound_event_id and bound_event_id != request_event_id:
         raise ValueError("PROP_EVENT_IDENTITY_CONFLICT:CANONICAL_EVENT_ID_MISMATCH")
 
@@ -544,6 +557,11 @@ def install_pick_request_routes(
     get_client_fn = getattr(prod, "get_client", None)
     if callable(get_client_fn):
         install_prediction_receipt_lookup_route(
+            app,
+            auth_dependency=wrapped_auth,
+            db_client_fn=get_client_fn,
+        )
+        install_nba_research_candidate_route(
             app,
             auth_dependency=wrapped_auth,
             db_client_fn=get_client_fn,

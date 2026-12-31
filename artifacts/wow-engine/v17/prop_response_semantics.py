@@ -242,14 +242,21 @@ def install_prop_response_semantics() -> bool:
                 features = kwargs.get("features") or {}
                 seed = int(kwargs.get("seed", 0))
                 lp = result.line_probabilities
-                more_cal = engine._calibrate(result.inference, float(lp.probability_more), lp, features, seed)
-                less_cal = engine._calibrate(result.inference, float(lp.probability_less), lp, features, seed)
+                # The scorer already calibrated the requested side from these exact
+                # inputs and seed. Reuse it; only the other side needs a bootstrap.
+                scored_side = str(kwargs.get("direction") or "").strip().upper()
+                calibrations = {
+                    side: result.calibration
+                    if side == scored_side
+                    else engine._calibrate(result.inference, float(probability), lp, features, seed)
+                    for side, probability in (("MORE", lp.probability_more), ("LESS", lp.probability_less))
+                }
                 return SimpleNamespace(
                     row=result.row,
                     inference=result.inference,
                     line_probabilities=result.line_probabilities,
                     calibration=result.calibration,
-                    directional_calibrations={"MORE": more_cal, "LESS": less_cal},
+                    directional_calibrations=calibrations,
                 )
             market.score_discrete_prop_end_to_end = score_engine
 

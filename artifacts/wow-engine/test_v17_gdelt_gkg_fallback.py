@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import io
+import json
+import os
+import subprocess
+import sys
 import zipfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from v17 import gdelt_gkg_fallback as gkg
 from v17 import news_feed_research_adapter as news
@@ -250,6 +257,91 @@ def test_nba_host_match_does_not_accept_wnba_domain():
     assert kept[0]["source_url"].startswith("https://www.nba.com/")
 
 
+NCAA_TITLE = "Selection committee releases the latest bracket preview"
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.ncaa.com/news/basketball-men/article/2026-11-24/bracket-preview",
+    "https://data.ncaa.com/news/basketball-men/article/x",
+    "https://ncaa.com/news/basketball-men/article/x",
+    "https://WWW.NCAA.COM/News/Basketball-Men/Article/x",
+])
+def test_ncaa_com_mens_basketball_path_matches_ncaab(url):
+    assert gkg._row_matches_sport("basketball_ncaab", url, NCAA_TITLE)
+    kept = gkg.parse_gkg_articles(
+        _gkg_row(url=url, title=NCAA_TITLE).encode() + b"\n",
+        sport_key="basketball_ncaab", observed_at=NOW)
+    assert len(kept) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.notncaa.com/news/basketball-men/article/x",
+    "https://evilncaa.com/news/basketball-men/article/x",
+    "https://ncaa.com.evil.com/news/basketball-men/article/x",
+    "https://example.org/other?u=ncaa.com/news/basketball-men/article/x",
+    "https://example.org/ncaa.com/news/basketball-men/article/x",
+    "https://www.ncaa.com/news/basketball-women/article/x",
+    "https://www.ncaa.com/news/football/article/x",
+    "https://www.ncaa.com/news/basketballmen-x",
+    "https://www.ncaa.com/news/basketball-men",
+    "https://www.ncaa.com/news/basketball-men/",
+    "https://www.ncaa.com/x/news/basketball-men/article/x",
+])
+def test_ncaa_com_rule_rejects_lookalikes_and_other_paths(url):
+    assert not gkg._row_matches_sport("basketball_ncaab", url, NCAA_TITLE)
+
+
+@pytest.mark.parametrize("sport_key", [
+    "americanfootball_ncaaf", "americanfootball_nfl", "basketball_nba",
+    "basketball_wnba", "icehockey_nhl", "baseball_mlb", "soccer",
+])
+def test_ncaa_com_mens_basketball_path_does_not_widen_other_sports(sport_key):
+    url = "https://www.ncaa.com/news/basketball-men/article/x"
+    assert not gkg._row_matches_sport(sport_key, url, NCAA_TITLE)
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.ncaa.com/news/football/article/2026-11-24/rankings",
+    "https://data.ncaa.com/news/football/article/x",
+    "https://ncaa.com/news/football/article/x",
+    "https://WWW.NCAA.COM/News/Football/Article/x",
+])
+def test_ncaa_com_football_path_matches_ncaaf(url):
+    assert gkg._row_matches_sport("americanfootball_ncaaf", url, NCAA_TITLE)
+    kept = gkg.parse_gkg_articles(
+        _gkg_row(url=url, title=NCAA_TITLE).encode() + b"\n",
+        sport_key="americanfootball_ncaaf", observed_at=NOW)
+    assert len(kept) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.notncaa.com/news/football/article/x",
+    "https://evilncaa.com/news/football/article/x",
+    "https://ncaa.com.evil.com/news/football/article/x",
+    "https://example.org/other?u=ncaa.com/news/football/article/x",
+    "https://example.org/ncaa.com/news/football/article/x",
+    "https://www.ncaa.com/news/basketball-men/article/x",
+    "https://www.ncaa.com/news/basketball-women/article/x",
+    "https://www.ncaa.com/news/footballx-x",
+    "https://www.ncaa.com/news/football",
+    "https://www.ncaa.com/news/football/",
+    "https://www.ncaa.com/x/news/football/article/x",
+])
+def test_ncaa_com_football_rule_rejects_lookalikes_and_other_paths(url):
+    assert not gkg._row_matches_sport("americanfootball_ncaaf", url, NCAA_TITLE)
+
+
+# soccer is excluded: its pre-existing /football path regex already accepts
+# this URL (separate finding, neither widened nor tightened here).
+@pytest.mark.parametrize("sport_key", [
+    "basketball_ncaab", "americanfootball_nfl", "basketball_nba",
+    "basketball_wnba", "icehockey_nhl", "baseball_mlb",
+])
+def test_ncaa_com_football_path_does_not_widen_other_sports(sport_key):
+    url = "https://www.ncaa.com/news/football/article/x"
+    assert not gkg._row_matches_sport(sport_key, url, NCAA_TITLE)
+
+
 def test_stream_error_is_not_shadowed_by_http_error(monkeypatch):
     monkeypatch.setattr(gkg, "_now", lambda: NOW)
 
@@ -262,6 +354,165 @@ def test_stream_error_is_not_shadowed_by_http_error(monkeypatch):
     assert not result.ok
     assert result.code == "SOURCE_STREAM_ERROR"
 
+
+def test_discover_timeout_keeps_native_code_and_records_gkg_fallback(monkeypatch):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    monkeypatch.setattr(gkg, "_now", lambda: NOW)
+    lastupdate = (
+        "200 bbb http://data.gdeltproject.org/gdeltv2/20261124161500.gkg.csv.zip\n"
+    ).encode()
+    empty_zip = _zip_bytes(NFL_NOISE + "\n")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.gdeltproject.org":
+            raise httpx.TimeoutException("doc timeout", request=request)
+        if request.url.path.endswith("lastupdate.txt"):
+            return httpx.Response(200, stream=httpx.ByteStream(lastupdate))
+        return httpx.Response(200, stream=httpx.ByteStream(empty_zip))
+
+    with httpx.Client(transport=httpx.MockTransport(handler),
+                      follow_redirects=False) as client:
+        receipt = runner.discover(NOW, sport="americanfootball_nfl", client=client)
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_TIMEOUT"
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 2
+    assert receipt["attempts"][1]["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["fallback_status"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["retry_deferred"] is False
+    assert receipt["can_execute"] is False
+
+
+def test_discover_doc_http_200_with_zero_articles_is_blocked(monkeypatch):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        return httpx.Response(
+            200, headers={"Content-Type": "application/json"},
+            stream=httpx.ByteStream(b'{"articles": []}'))
+
+    with httpx.Client(transport=httpx.MockTransport(handler),
+                      follow_redirects=False) as client:
+        receipt = runner.discover(NOW, sport="basketball_nba", client=client)
+    assert seen_hosts == ["api.gdeltproject.org"]
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 1
+    assert receipt["acquisition_path"] == "GDELT_DOC"
+    assert receipt["retry_deferred"] is False
+    assert receipt["can_execute"] is False
+
+
+def test_discover_rejects_ok_result_with_zero_articles(monkeypatch):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    fake = SimpleNamespace(
+        ok=True, code="SOURCE_FETCH_OK", data={"articles": []},
+        observed_at=NOW.isoformat(), status=200, retry_after_seconds=None,
+    )
+    monkeypatch.setattr(runner, "fetch_gdelt_news", lambda *a, **k: fake)
+    receipt = runner.discover(NOW, sport="basketball_nba")
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 1
+
+
+_HEALTH_STEPS = {
+    "wow-v17-scout-source-refresh.yml": (
+        "refresh", "Report public news acquisition health (nonblocking)",
+        "gdelt-public-news/receipt.json"),
+    "wow-v17-nightly-multiscout.yml": (
+        "nightly-discovery", "Report same-run news acquisition health (nonblocking)",
+        "wow-multiscout/public-gdelt-receipt.json"),
+}
+
+
+def _health_step(workflow_name: str):
+    import yaml
+    job, name, _ = _HEALTH_STEPS[workflow_name]
+    path = Path(__file__).resolve().parents[2] / ".github/workflows" / workflow_name
+    steps = yaml.safe_load(path.read_text())["jobs"][job]["steps"]
+    return next(step for step in steps if step.get("name") == name)
+
+
+@pytest.mark.parametrize("workflow_name", list(_HEALTH_STEPS))
+def test_workflow_health_step_makes_source_failure_visible(tmp_path, workflow_name):
+    step = _health_step(workflow_name)
+    assert step["continue-on-error"] is True
+    script = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    receipt_path = tmp_path / _HEALTH_STEPS[workflow_name][2]
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    base = {"sport_key": "basketball_nba",
+            "selection_policy": "ACTIVE_SEASON_ROTATION"}
+
+    def run(receipt: dict) -> subprocess.CompletedProcess[str]:
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        env = {**os.environ, "RUNNER_TEMP": str(tmp_path)}
+        return subprocess.run(
+            [sys.executable, "-c", script], env=env,
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+
+    for status, code in (("BLOCKED", "SOURCE_RATE_LIMITED"),
+                         ("BLOCKED", "SOURCE_TIMEOUT"),
+                         ("OK", "SOURCE_FETCH_OK")):
+        result = run({**base, "source_status": status, "source_code": code,
+                      "articles": []})
+        assert result.returncode == 1
+        assert f"WOW_NEWS_SOURCE_STATUS={status} code={code}" in result.stdout
+        assert "articles=0" in result.stdout
+        assert "::warning title=WOW News Feed Degraded" in result.stdout
+
+    healthy = run({**base, "source_status": "OK", "source_code": "SOURCE_FETCH_OK",
+                   "articles": [{"title": "ok"}]})
+    assert healthy.returncode == 0
+    assert "::warning" not in healthy.stdout
+
+
+
+@pytest.mark.parametrize("malformed_articles", [None, "not-an-article-list", {"title": "fake"}, 7])
+def test_discover_rejects_malformed_truthy_article_payload(monkeypatch, malformed_articles):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    fake = SimpleNamespace(
+        ok=True, code="SOURCE_FETCH_OK", data={"articles": malformed_articles},
+        observed_at=NOW.isoformat(), status=200, retry_after_seconds=None,
+    )
+    monkeypatch.setattr(runner, "fetch_gdelt_news", lambda *a, **k: fake)
+    receipt = runner.discover(NOW, sport="basketball_nba")
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["articles"] == []
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 1
+    assert receipt["can_execute"] is False
+
+
+def test_discover_rejects_malformed_gkg_fallback_article_payload(monkeypatch):
+    monkeypatch.setattr(news, "_now", lambda: NOW)
+    doc = SimpleNamespace(
+        ok=False, code="SOURCE_TIMEOUT", data={},
+        observed_at=NOW.isoformat(), status=None, retry_after_seconds=None,
+    )
+    fallback = SimpleNamespace(
+        ok=True, code="SOURCE_FETCH_OK", data={"articles": "not-a-list"},
+        observed_at=NOW.isoformat(), status=200, retry_after_seconds=None,
+    )
+    monkeypatch.setattr(runner, "fetch_gdelt_news", lambda *a, **k: doc)
+    monkeypatch.setattr(runner, "fetch_gdelt_gkg_news", lambda *a, **k: fallback)
+    receipt = runner.discover(NOW, sport="basketball_nba")
+    assert receipt["source_status"] == "BLOCKED"
+    assert receipt["source_code"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["articles"] == []
+    assert receipt["article_count"] == 0
+    assert receipt["attempt_count"] == 2
+    assert receipt["attempts"][0]["source_code"] == "SOURCE_TIMEOUT"
+    assert receipt["attempts"][1]["source_code"] == "SOURCE_FETCH_OK"
+    assert receipt["acquisition_path"] == "GDELT_GKG_DUMP_FALLBACK"
+    assert receipt["fallback_status"] == "SOURCE_NO_VALID_NEWS"
+    assert receipt["can_execute"] is False
 
 def test_partial_gkg_recovery_survives_later_slice_timeout(monkeypatch):
     monkeypatch.setattr(gkg, "_now", lambda: NOW)

@@ -185,7 +185,7 @@ def test_scope_guard_keyset_read_failure_carries_its_boundary():
     from datetime import datetime, timezone
     now = datetime(2026, 12, 8, tzinfo=timezone.utc)
     try:
-        guard._eligible_forward_predictions(_FailingDb(_StatementTimeout("57014")),
+        guard._eligible_predictions(_FailingDb(_StatementTimeout("57014")),
                                             requested_routes={("NFL", "ANYTIME_TD")}, now=now)
     except settlement_runtime.SettlementPersistenceError as exc:
         assert exc.boundary == guard.CANDIDATE_READ_BOUNDARY
@@ -199,7 +199,7 @@ def test_scope_guard_cursor_integrity_error_is_not_a_persistence_failure():
     from datetime import datetime, timezone
     now = datetime(2026, 12, 8, tzinfo=timezone.utc)
     try:
-        guard._eligible_forward_predictions(_FailingDb(ValueError("PREDICTION_KEYSET_CURSOR_STALLED")),
+        guard._eligible_predictions(_FailingDb(ValueError("PREDICTION_KEYSET_CURSOR_STALLED")),
                                             requested_routes={("NFL", "ANYTIME_TD")}, now=now)
     except settlement_runtime.SettlementPersistenceError:
         raise AssertionError("cursor integrity must not be reported as persistence")

@@ -35,6 +35,7 @@ class _Query:
         self.rows = list(rows)
         self._limit = None
         self._orders = []
+        self._range = None
 
     def select(self, *_args):
         return self
@@ -55,12 +56,18 @@ class _Query:
         self._limit = value
         return self
 
+    def range(self, start, end):
+        self._range = (start, end)
+        return self
+
     def execute(self):
         rows = list(self.rows)
         for field, desc in reversed(self._orders):
             rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
         if self._limit is not None:
             rows = rows[: self._limit]
+        if self._range is not None:
+            rows = rows[self._range[0]: self._range[1] + 1]
         return _Result(rows)
 
 
@@ -268,3 +275,13 @@ def test_non_finite_line_does_not_consume_the_forward_selection_limit():
         _Db(rows), sport="NFL", stat_type="ANYTIME_TD", limit=1, now=NOW,
     )
     assert [row["source_snapshot_id"] for row in selected] == [LATEST]
+
+
+def test_selector_reads_past_the_first_page_and_ignores_a_row_repeated_across_pages(monkeypatch):
+    monkeypatch.setattr(universal, "PAGE_SIZE", 2)
+    old = _row("oldest", "2026-12-14T00:00:00+00:00", player="Oldest")
+    rows = [_row(f"n{i}", f"2026-12-15T0{i}:00:00+00:00", player=f"New {i}") for i in range(5)] + [old]
+    for select in (schema_repair._eligible_snapshots_live_schema, universal._eligible_snapshots):
+        # An insert between page reads can shift one row onto both pages.
+        got = select(_Db(rows + [dict(rows[0])]), sport="NFL", stat_type="ANYTIME_TD", limit=None, now=NOW)
+        assert [r["source_snapshot_id"] for r in got] == ["oldest", "n0", "n1", "n2", "n3", "n4"]

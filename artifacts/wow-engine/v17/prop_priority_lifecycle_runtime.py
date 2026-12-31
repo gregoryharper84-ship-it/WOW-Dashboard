@@ -14,7 +14,7 @@ sporting probabilities. ``can_execute`` is false unconditionally.
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import logging
 import time
@@ -34,6 +34,7 @@ from github_actions_oidc import scout_route_auth_dependency
 import v17.basketball_candidate_forward_overlay  # noqa: F401
 import v17.prop_exact_route_settlement as settlement_runtime
 import v17.prop_lifecycle_autopilot as lifecycle_base
+import v17.prop_universal_forward_evidence as forward_runtime
 from v17.prop_calibrator_candidate_runtime import (
     PropCalibratorCandidateRequest,
     run_prop_calibrator_candidate_audit,
@@ -42,6 +43,8 @@ from v17.prop_certification_runtime import (
     PropCertificationAuditRequest,
     run_prop_certification_audit,
 )
+from v17.prop_evidence_chronology import pregame_evidence, quarantine_reasons
+from v17.prop_forward_cohort_identity import FORWARD_EVIDENCE_KIND, is_forward_evidence
 from v17.prop_lifecycle_autopilot_runtime import (
     enrich_artifact_cohort_health,
     enrich_calibrator_candidate_health,
@@ -50,6 +53,7 @@ from v17.prop_operator_summary import summarize_prop_routes
 from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_production_registration import (
     PropProductionRegistrationAuditRequest,
+    _run_prop_production_registration_audit_from_cert,
     run_prop_production_registration_audit,
 )
 from v17.prop_universal_forward_evidence import (
@@ -62,8 +66,6 @@ from v17.prop_universal_forward_evidence import (
 
 CAN_EXECUTE = False
 PROVIDER = "WOW_PROP_FITTED_MODEL_V1"
-FORWARD_EVIDENCE_KIND = "IMMUTABLE_PREGAME_SETTLED"
-LEGACY_FORWARD_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
 PAGE_SIZE = 1000
 OUTCOME_CHUNK_SIZE = 150
 COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
@@ -71,6 +73,7 @@ COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
 # Bounded so the hourly audit stays inside the caller's 120 s deadline.
 PREGAME_SCORING_MAX_SNAPSHOTS = 8
 PREGAME_SCORING_DEADLINE_SECONDS = 45.0
+MAX_HELD_IDS_REPORTED = 20
 
 
 class PriorityPropSettlementRequest(BaseModel):
@@ -82,16 +85,6 @@ class PriorityPropSettlementRequest(BaseModel):
 class PriorityPropDurableAuditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     routes: list[str] = Field(default_factory=list)
-
-
-def _aware(value: Any) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
-        return None
-    if parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(timezone.utc)
 
 
 def _line_key(value: Any) -> str | None:
@@ -167,20 +160,17 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
         page_size=PAGE_SIZE,
     )
 
-    eligible: list[dict[str, Any]] = []
+    forward: list[dict[str, Any]] = []
     for row in rows:
-        start = _aware(row.get("event_start_time"))
-        model_ts = _aware(row.get("model_timestamp"))
-        locked = _aware(row.get("locked_at"))
         if not row.get("prediction_id") or not row.get("source_snapshot_id"):
             continue
-        if start is None or model_ts is None or locked is None or model_ts >= start or locked >= start:
-            continue
-        if (sport, stat_type) != LEGACY_FORWARD_ROUTE and row.get("evidence_source_kind") != FORWARD_EVIDENCE_KIND:
+        if not is_forward_evidence({**row, "sport": sport, "stat_type": stat_type}):
             continue
         if _thesis_key(row) is None:
             continue
-        eligible.append(row)
+        forward.append(row)
+    quarantined = quarantine_reasons(db, forward)
+    eligible = [row for row in forward if str(row["prediction_id"]) not in quarantined]
 
     ids = [str(row["prediction_id"]) for row in eligible]
     settled_ids = _settled_prediction_ids(db, ids) if ids else set()
@@ -230,6 +220,7 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
         "forward_prediction_n": len(route_theses),
         "forward_settled_n": len(settled_theses),
         "forward_unsettled_n": max(0, len(route_theses) - len(settled_theses)),
+        "chronology_quarantined": dict(Counter(quarantined.values())),
         "artifact_cohorts": artifact_cohorts,
         "counting_basis": COUNTING_BASIS,
         "calibration_or_certification_performed": False,
@@ -286,8 +277,18 @@ def _settlement_inventory_result(tokens: list[str]) -> dict[str, Any]:
 
 def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
                                          ) -> frozenset[tuple[str, str, str, str]]:
-    """Upcoming theses already captured in both directions by the route's active
-    artifact under its current calibrator.
+    """Upcoming theses already captured in both directions for the active identity."""
+    return _complete_theses(_captured_sides_for_active_artifact(db, sport, stat_type, now))
+
+
+def _complete_theses(captured_sides: frozenset) -> frozenset[tuple[str, str, str, str]]:
+    return frozenset(key for key, side in captured_sides if side == "MORE" and (key, "LESS") in captured_sides)
+
+
+def _captured_sides_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
+                                        ) -> frozenset[tuple[tuple[str, str, str, str], str]]:
+    """(thesis, direction) pairs of upcoming props already captured by the route's
+    active artifact under its current calibrator.
 
     The identity is (model_artifact_version, calibrator_version): a governed
     calibrator change on the same artifact yields distinct immutable rows, so
@@ -301,7 +302,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
         return frozenset()
     rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
-        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
+        .select("prediction_id,source_snapshot_id,event_id,player,stat_type,line,direction,model_artifact_version,"
+                "calibration_version,event_start_time,model_timestamp,locked_at")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
@@ -309,13 +311,74 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
         .gt("event_start_time", now.isoformat()),
         page_size=PAGE_SIZE,
     )
-    directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
-    for row in rows:
+    sides: set[tuple[tuple[str, str, str, str], str]] = set()
+    # A row that broke the chronology rule is not evidence, so its thesis is still open.
+    for row in pregame_evidence(db, rows):
         key = _thesis_key(row)
         identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
         if key is not None and identity in identities:
-            directions[key].add(str(row.get("direction") or "").upper())
-    return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
+            sides.add((key, str(row.get("direction") or "").upper()))
+    return frozenset(sides)
+
+
+# Snapshots the scorer held on both sides. They go behind untried ones, so a prop
+# that cannot be scored never blocks its route. Process-local: a restart retries.
+_held_snapshot_ids: dict[str, set[str]] = {}
+
+
+def _pregame_queue(db: Any, token: str, skip: frozenset, now: datetime
+                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """One route's eligible snapshots, its unresolved ones oldest first, and typed exclusions."""
+    sport, stat_type = token.split(":", 1)
+    excluded = {"HELD_LATEST_SNAPSHOT_TIED": 0, "HELD_LATEST_SNAPSHOT_BLOCKED": 0}
+    eligible = forward_runtime._eligible_snapshots(
+        db, sport=sport, stat_type=stat_type, limit=None, now=now, excluded=excluded)
+    queue = [row for row in eligible if forward_runtime.thesis_key(row) not in skip]
+    held = _held_snapshot_ids.get(token, set())
+    queue.sort(key=lambda row: str(row["source_snapshot_id"]) in held)  # stable: keeps oldest first
+    return eligible, queue, excluded
+
+
+def _queue_priority(token: str, queue: list[dict[str, Any]]) -> tuple:
+    if not queue:
+        return (2, "", "", token)
+    head = queue[0]
+    held = str(head["source_snapshot_id"]) in _held_snapshot_ids.get(token, set())
+    kickoff = datetime.fromisoformat(str(head["event_start_time"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+    return (int(held), kickoff.isoformat(), str(head.get("first_captured_at") or ""), token)
+
+
+def _thesis_disposition(queue_n: int, excluded: Mapping[str, int], already_scored: int, *,
+                        scored: int = 0, held: int = 0, deadline: bool = True) -> dict[str, Any]:
+    """Count every upcoming thesis exactly once, with the reason it is not scored."""
+    waiting = queue_n - scored - held
+    disposition = {"SCORED": scored, "HELD": held, "ALREADY_SCORED": already_scored,
+                   "DEFERRED_DEADLINE": waiting if deadline else 0,
+                   "DEFERRED_ROUTE_CAP": 0 if deadline else waiting, **excluded}
+    return {"theses_total": queue_n + already_scored + sum(excluded.values()),
+            "thesis_disposition": disposition}
+
+
+def _continuation(queue: list[dict[str, Any]], tried: frozenset[str] | set[str] = frozenset(),
+                  held: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
+    """Where the next run resumes this route. Scoring reads receipts, not this record."""
+    waiting = [str(row["source_snapshot_id"]) for row in queue if str(row["source_snapshot_id"]) not in tried]
+    return {"next_source_snapshot_id": waiting[0] if waiting else None,
+            "held_source_snapshot_ids": sorted(held)[:MAX_HELD_IDS_REPORTED]}
+
+
+def _attach_pregame_scoring(dashboard: Any, scoring_stage: Mapping[str, Any]) -> None:
+    """Put each route's scoring disposition on its health row, so a deferral is durable."""
+    result = scoring_stage.get("result")
+    if not isinstance(result, Mapping) or not isinstance(dashboard, Mapping):
+        return
+    keys = ("status", "error_type", "theses_total", "thesis_disposition", "held_by_code",
+            "next_source_snapshot_id", "held_source_snapshot_ids")
+    by_route = {row["route"]: {key: row[key] for key in keys if key in row} for row in result.get("routes") or []}
+    for row in dashboard.get("route_rows") or []:
+        scoring = by_route.get(f"{row.get('sport')}:{row.get('stat_type')}")
+        if scoring is not None:
+            row["pregame_scoring"] = {**scoring, "can_execute": False}
 
 
 def run_pregame_forward_scoring(
@@ -338,7 +401,7 @@ def run_pregame_forward_scoring(
     """
     started = clock()
     routes: list[dict[str, Any]] = []
-    generic: list[tuple[str, frozenset]] = []
+    generic: list[tuple[str, frozenset, frozenset, list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]] = []
     for token in tokens:
         sport, stat_type = token.split(":", 1)
         collector, _status, blocker = _collector_for(route_key(sport, stat_type))
@@ -347,35 +410,52 @@ def run_pregame_forward_scoring(
                            "collector": collector, "blocker": blocker, "can_execute": False})
             continue
         try:
-            skip = _captured_theses_for_active_artifact(db, sport, stat_type, now)
+            sides = _captured_sides_for_active_artifact(db, sport, stat_type, now)
         except Exception:  # noqa: BLE001 - lookup failure only costs a rescore (upsert dedupes)
-            skip = frozenset()
-        generic.append((token, skip))
-    # Least-covered route first, so a slow scorer cannot starve the other routes.
-    generic.sort(key=lambda item: (len(item[1]), item[0]))
+            sides = frozenset()
+        skip = _complete_theses(sides)
+        try:
+            generic.append((token, skip, sides, *_pregame_queue(db, token, skip, now)))
+        except Exception as exc:  # noqa: BLE001 - one route never blocks another
+            routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
+                           "can_execute": False})
+    # The route whose next unresolved prop kicks off soonest, then has waited longest.
+    # Counting already-scored props instead starved the routes with the most props.
+    generic.sort(key=lambda item: _queue_priority(item[0], item[4]))
 
     def over_budget() -> bool:
         return clock() - started > deadline_seconds
 
-    for token, skip in generic:
+    for token, skip, sides, eligible, queue, excluded in generic:
         sport, stat_type = token.split(":", 1)
+        already_scored = len(eligible) - len(queue)
         if over_budget():
             routes.append({"route": token, "status": "DEFERRED_DEADLINE",
-                           "skipped_captured_for_active_artifact": len(skip), "can_execute": False})
+                           "skipped_captured_for_active_artifact": len(skip),
+                           **_thesis_disposition(len(queue), excluded, already_scored),
+                           **_continuation(queue), "can_execute": False})
             continue
         try:
             out = run_generic_forward_route(sport=sport, stat_type=stat_type, max_snapshots=max_snapshots,
                                             db=db, market_api=market_api, now=now, skip_theses=skip,
-                                            should_stop=over_budget)
+                                            should_stop=over_budget,
+                                            queue=queue or eligible, captured_sides=sides)
         except Exception as exc:  # noqa: BLE001 - one route never blocks another
             routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
                            "can_execute": False})
             continue
         held_codes: dict[str, int] = defaultdict(int)
+        held_sides: Counter[str] = Counter()
+        tried: set[str] = set()
         for row in out.get("rows") or []:
+            tried.add(str(row.get("source_snapshot_id")))
             if str(row.get("status", "")).startswith("HELD"):
+                held_sides[str(row.get("source_snapshot_id"))] += 1
                 detail = row.get("detail") if isinstance(row.get("detail"), Mapping) else {}
                 held_codes[str(detail.get("code") or row.get("status"))] += 1
+        waiting_ids = {str(row["source_snapshot_id"]) for row in queue}
+        _held_snapshot_ids[token] = (_held_snapshot_ids.get(token, set()) & waiting_ids) | {
+            snapshot_id for snapshot_id, sides in held_sides.items() if sides >= 2}
         routes.append({
             "route": token,
             "collector": out.get("collector"),
@@ -388,10 +468,20 @@ def run_pregame_forward_scoring(
             "held": out.get("held"),
             "held_by_code": dict(held_codes),
             "row_reconciliation": out.get("row_reconciliation"),
+            **_thesis_disposition(len(queue), excluded, already_scored,
+                                  scored=len(tried) - len(held_sides), held=len(held_sides),
+                                  deadline=len(tried) < max_snapshots),
+            **_continuation(queue, tried, set(held_sides)),
             "can_execute": False,
         })
+    backlog = {row["route"]: row["thesis_disposition"] for row in routes if "thesis_disposition" in row}
+    deferred = sum(d["DEFERRED_DEADLINE"] + d["DEFERRED_ROUTE_CAP"] for d in backlog.values())
+    _log.warning("%s %s", PREGAME_BACKLOG_LOG_PREFIX, json.dumps(
+        {"deferred_theses": deferred, "routes": backlog, "can_execute": False,
+         "failed_routes": [row["route"] for row in routes if row["status"] == "FAILED"]}, sort_keys=True))
     return {
         "routes": routes,
+        "deferred_theses": deferred,
         "captured_forward_predictions": sum(int(r.get("captured_forward_predictions") or 0) for r in routes),
         "max_snapshots_per_route": max_snapshots,
         "elapsed_seconds": round(clock() - started, 3),
@@ -402,55 +492,309 @@ def run_pregame_forward_scoring(
     }
 
 
-def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
-                               market_api: Any = None, now: datetime | None = None) -> dict[str, Any]:
+def _emit_audit_stage_log(
+    *,
+    cycle_id: str,
+    stage_name: str,
+    event: str,
+    routes_requested: int,
+    elapsed_seconds: float | None = None,
+    status: str | None = None,
+    failure_code: str | None = None,
+) -> None:
+    """Emit a bounded non-PII server breadcrumb that survives client HTTP timeouts."""
+    payload: dict[str, Any] = {
+        "cycle_id": cycle_id,
+        "stage": stage_name,
+        "event": event,
+        "routes_requested": int(routes_requested),
+        "can_execute": False,
+    }
+    if status is not None:
+        payload["status"] = str(status)[:80]
+    if elapsed_seconds is not None:
+        payload["elapsed_seconds"] = elapsed_seconds
+    if failure_code is not None:
+        payload["failure_code"] = str(failure_code)[:120]
+    try:
+        _log.warning("%s %s", AUDIT_STAGE_LOG_PREFIX, json.dumps(payload, sort_keys=True))
+    except Exception:  # noqa: BLE001 - logging never alters audit behavior
+        pass
+
+
+def _timed_safe_stage(
+    stage_name: str,
+    call: Callable[[], Any],
+    *,
+    cycle_id: str,
+    routes_requested: int,
+    perf_clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """Bracket one audit stage with crash-surviving START/END/FAIL breadcrumbs."""
+    _emit_audit_stage_log(
+        cycle_id=cycle_id,
+        stage_name=stage_name,
+        event="START",
+        routes_requested=routes_requested,
+    )
+    started = perf_clock()
+    try:
+        stage = lifecycle_base._safe_stage(stage_name, call)
+    except BaseException as exc:
+        elapsed = round(max(0.0, perf_clock() - started), 3)
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status="CANCELLED",
+            failure_code=type(exc).__name__,
+        )
+        raise
+    elapsed = round(max(0.0, perf_clock() - started), 3)
+    stage["elapsed_seconds"] = elapsed
+    if stage.get("status") == "PASS":
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="END",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status="PASS",
+        )
+    else:
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status=str(stage.get("status") or "FAILED"),
+            failure_code=str(stage.get("error_type") or "STAGE_FAILED"),
+        )
+    return stage
+
+
+class CertificationStageReuseError(RuntimeError):
+    """Typed fail-closed refusal when the preceding certification stage cannot be reused."""
+
+
+def _canonical_route_token(token: Any) -> str:
+    if not isinstance(token, str):
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_ROUTE_TOKEN_INVALID")
+    parts = token.split(":")
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_ROUTE_TOKEN_INVALID")
+    canonical = lifecycle_base._route_token(parts[0], parts[1])
+    if canonical != token:
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_ROUTE_TOKEN_NOT_CANONICAL")
+    return canonical
+
+
+def _validated_certification_for_reuse(
+    certification_stage: Mapping[str, Any],
+    *,
+    expected_tokens: tuple[str, ...],
+    include_inactive: bool,
+) -> Mapping[str, Any]:
+    """Validate exact route scope and wrapper integrity before reusing certification."""
+    if include_inactive is not True:
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_INCLUDE_INACTIVE_REQUIRED")
+    if not expected_tokens:
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_EMPTY_ROUTE_SCOPE")
+    canonical_expected = tuple(_canonical_route_token(token) for token in expected_tokens)
+    if len(set(canonical_expected)) != len(canonical_expected):
+        raise CertificationStageReuseError("CERTIFICATION_REUSE_DUPLICATE_REQUEST_TOKEN")
+    if (
+        not isinstance(certification_stage, Mapping)
+        or certification_stage.get("stage") != "CALIBRATION_CERTIFICATION_READINESS"
+        or certification_stage.get("status") != "PASS"
+        or certification_stage.get("can_execute") is not False
+    ):
+        raise CertificationStageReuseError("CERTIFICATION_STAGE_NOT_PASS")
+    cert_result = certification_stage.get("result")
+    if (
+        not isinstance(cert_result, Mapping)
+        or cert_result.get("status") != "PROP_CERTIFICATION_AUDIT_COMPLETE"
+        or cert_result.get("can_execute") is not False
+        or not isinstance(cert_result.get("artifact_rows"), list)
+        or isinstance(cert_result.get("certified_pass_n"), bool)
+        or not isinstance(cert_result.get("certified_pass_n"), int)
+        or isinstance(cert_result.get("reviewed_policy_count"), bool)
+        or not isinstance(cert_result.get("reviewed_policy_count"), int)
+    ):
+        raise CertificationStageReuseError("CERTIFICATION_RESULT_CONTRACT_INVALID")
+    inventory = cert_result.get("route_policy_inventory")
+    if not isinstance(inventory, list):
+        raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_MISSING")
+    observed_tokens: list[str] = []
+    for entry in inventory:
+        if not isinstance(entry, Mapping):
+            raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_ENTRY_INVALID")
+        sport = entry.get("sport")
+        stat_type = entry.get("stat_type")
+        if (
+            not isinstance(sport, str)
+            or not isinstance(stat_type, str)
+            or not sport.strip()
+            or not stat_type.strip()
+            or ":" in sport
+            or ":" in stat_type
+        ):
+            raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_IDENTITY_INVALID")
+        observed_tokens.append(lifecycle_base._route_token(sport, stat_type))
+    if len(set(observed_tokens)) != len(observed_tokens):
+        raise CertificationStageReuseError("CERTIFICATION_ROUTE_INVENTORY_DUPLICATE")
+    if set(observed_tokens) != set(canonical_expected):
+        raise CertificationStageReuseError("CERTIFICATION_ROUTE_SCOPE_MISMATCH")
+    return cert_result
+
+
+def _bracket_health_persistence(
+    db: Any,
+    *,
+    cycle_id: str,
+    dashboard: Mapping[str, Any],
+    routes_requested: int,
+    perf_clock: Callable[[], float] = time.perf_counter,
+) -> tuple[dict[str, Any], float]:
+    stage_name = "HEALTH_PERSISTENCE"
+    _emit_audit_stage_log(
+        cycle_id=cycle_id,
+        stage_name=stage_name,
+        event="START",
+        routes_requested=routes_requested,
+    )
+    started = perf_clock()
+    try:
+        persistence = lifecycle_base.persist_lifecycle_health(
+            db, cycle_id=cycle_id, dashboard=dashboard
+        )
+    except BaseException as exc:
+        elapsed = round(max(0.0, perf_clock() - started), 3)
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status="CANCELLED" if not isinstance(exc, Exception) else "FAILED",
+            failure_code=type(exc).__name__,
+        )
+        raise
+    elapsed = round(max(0.0, perf_clock() - started), 3)
+    status = str(persistence.get("status") or "UNKNOWN") if isinstance(persistence, Mapping) else "UNKNOWN"
+    if status in {"PASS", "NO_ROWS"}:
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="END",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status=status,
+        )
+    else:
+        failure_code = (
+            str(persistence.get("error_type") or status)
+            if isinstance(persistence, Mapping)
+            else "HEALTH_PERSISTENCE_INVALID"
+        )
+        _emit_audit_stage_log(
+            cycle_id=cycle_id,
+            stage_name=stage_name,
+            event="FAIL",
+            routes_requested=routes_requested,
+            elapsed_seconds=elapsed,
+            status=status,
+            failure_code=failure_code,
+        )
+    return persistence, elapsed
+
+
+def run_priority_durable_audit(
+    req: PriorityPropDurableAuditRequest,
+    *,
+    db: Any,
+    market_api: Any = None,
+    now: datetime | None = None,
+    perf_clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
     captured_at = datetime.now(timezone.utc).isoformat()
     cycle_id = str(uuid4())
-    tokens = lifecycle_base._requested_tokens(req.routes)
+    tokens = list(lifecycle_base._requested_tokens(req.routes))
+    frozen_tokens = tuple(tokens)
+    routes_requested = len(frozen_tokens)
     scoring_stage = None
     if market_api is not None:
-        scoring_stage = lifecycle_base._safe_stage(
+        scoring_stage = _timed_safe_stage(
             "PREGAME_FORWARD_SCORING",
-            lambda: run_pregame_forward_scoring(db, market_api, tokens,
+            lambda: run_pregame_forward_scoring(db, market_api, list(frozen_tokens),
                                                 now=now or datetime.now(timezone.utc)),
+            cycle_id=cycle_id,
+            routes_requested=routes_requested,
+            perf_clock=perf_clock,
         )
 
-    forward_stage = lifecycle_base._safe_stage(
+    forward_stage = _timed_safe_stage(
         "DURABLE_FORWARD_EVIDENCE_AUDIT",
-        lambda: _durable_forward_result(db, tokens),
+        lambda: _durable_forward_result(db, list(frozen_tokens)),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
-    certification_stage = lifecycle_base._safe_stage(
+    certification_include_inactive = True
+    certification_stage = _timed_safe_stage(
         "CALIBRATION_CERTIFICATION_READINESS",
         lambda: run_prop_certification_audit(
-            PropCertificationAuditRequest(routes=tokens, include_inactive=True), db=db
+            PropCertificationAuditRequest(
+                routes=list(frozen_tokens),
+                include_inactive=certification_include_inactive,
+            ),
+            db=db,
         ),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
-    registration_stage = lifecycle_base._safe_stage(
+    registration_stage = _timed_safe_stage(
         "PRODUCTION_REGISTRATION_AUDIT",
-        lambda: run_prop_production_registration_audit(
-            PropProductionRegistrationAuditRequest(routes=tokens), db=db
+        lambda: _run_prop_production_registration_audit_from_cert(
+            PropProductionRegistrationAuditRequest(routes=list(frozen_tokens)),
+            _validated_certification_for_reuse(
+                certification_stage,
+                expected_tokens=frozen_tokens,
+                include_inactive=certification_include_inactive,
+            ),
+            db=db,
         ),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
-    candidate_stage = lifecycle_base._safe_stage(
+    candidate_stage = _timed_safe_stage(
         "CALIBRATOR_CANDIDATE_EVIDENCE",
         lambda: run_prop_calibrator_candidate_audit(
-            PropCalibratorCandidateRequest(routes=tokens, include_inactive=True), db=db
+            PropCalibratorCandidateRequest(routes=list(frozen_tokens), include_inactive=True), db=db
         ),
+        cycle_id=cycle_id,
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
 
     dashboard = lifecycle_base.build_lifecycle_dashboard(
         forward=forward_stage.get("result"),
-        settlement=_settlement_inventory_result(tokens),
+        settlement=_settlement_inventory_result(list(frozen_tokens)),
         certification=certification_stage.get("result"),
         registration=registration_stage.get("result"),
-        requested_tokens=tokens,
+        requested_tokens=list(frozen_tokens),
         captured_at=captured_at,
     )
     result = {
         "terminal": True,
         "cycle_id": cycle_id,
         "captured_at": captured_at,
-        "routes_requested": len(tokens),
+        "routes_requested": routes_requested,
         "forward_capture": forward_stage,
         "certification_readiness": certification_stage,
         "production_registration": registration_stage,
@@ -469,17 +813,31 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
     failed = [name for name, status in stage_statuses.items() if status != "PASS"]
     result["stage_statuses"] = stage_statuses
     result["operator_summary"] = summarize_prop_routes(
-        result["dashboard"], requested_routes=tokens, stage_statuses=stage_statuses,
+        result["dashboard"], requested_routes=list(frozen_tokens), stage_statuses=stage_statuses,
     )
+    timed_stages = []
     if scoring_stage is not None:
+        timed_stages.append(scoring_stage)
         result["pregame_forward_scoring"] = scoring_stage
+        _attach_pregame_scoring(result["dashboard"], scoring_stage)
         if scoring_stage["status"] != "PASS":
             failed.append(scoring_stage["stage"])
+    timed_stages.extend((forward_stage, certification_stage, registration_stage, candidate_stage))
+    stage_timings = {
+        stage["stage"]: stage["elapsed_seconds"] for stage in timed_stages
+    }
     result["failed_stages"] = failed
     result["run_status"] = "COMPLETED" if not failed else "COMPLETED_WITH_STAGE_BLOCKERS"
-    result["health_persistence"] = lifecycle_base.persist_lifecycle_health(
-        db, cycle_id=cycle_id, dashboard=result["dashboard"]
+    persistence, persistence_elapsed = _bracket_health_persistence(
+        db,
+        cycle_id=cycle_id,
+        dashboard=result["dashboard"],
+        routes_requested=routes_requested,
+        perf_clock=perf_clock,
     )
+    stage_timings["HEALTH_PERSISTENCE"] = persistence_elapsed
+    result["stage_timings_seconds"] = stage_timings
+    result["health_persistence"] = persistence
     result["artifact_isolation_enforced"] = True
     result["calibrator_candidate_generation_enabled"] = True
     result["untouched_holdout_required"] = True
@@ -490,6 +848,8 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
 
 
 _log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
+AUDIT_STAGE_LOG_PREFIX = "WOW_PRIORITY_AUDIT_STAGE"
+PREGAME_BACKLOG_LOG_PREFIX = "WOW_PRIORITY_PREGAME_BACKLOG"
 SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
 SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
 

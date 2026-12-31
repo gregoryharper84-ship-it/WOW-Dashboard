@@ -14,6 +14,7 @@ import pytest
 import pick_request_runtime
 from v17 import nba_official_source_rights
 from v17 import nba_prop_auto_hydration
+from v17 import nba_scalar_candidate_bridge
 import prop_auto_hydration_router
 from v17.fantasy_score_forward_cohort_route import install_fantasy_score_candidate_runtime_bridge
 from v17.nba_scalar_candidate_registry import build_candidate_rows as build_nba_rows
@@ -395,6 +396,9 @@ def test_score_pick_request_caller_supplied_nba_evidence_reaches_candidate_score
     game_log: list[float],
 ):
     assert nba_official_source_rights._REVIEWED_PERMITS == ()
+    # The live model is held (#1988, tests/test_nba_scalar_scoring_hold.py). Lift the
+    # hold here to keep covering the score path that a replacement will use.
+    monkeypatch.setattr(nba_scalar_candidate_bridge, "SCORING_HELD_FAMILIES", frozenset())
 
     # Prove auto-hydration / NBA official CDN fetch is NEVER invoked for caller-supplied evidence.
     def _forbid_auto_hydrate(*_args: Any, **_kwargs: Any) -> Any:

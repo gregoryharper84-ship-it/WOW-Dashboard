@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Any
 
 import v17.prop_universal_forward_evidence as runtime
+from v17.prop_evidence_chronology import lock_order_blocker
+from v17.prop_forward_cohort_identity import is_forward_evidence
 from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
 
 _BASE_PREDICTION_PAYLOAD = runtime._prediction_payload
@@ -21,10 +23,13 @@ def _eligible_snapshots_live_schema(
     *,
     sport: str,
     stat_type: str,
-    limit: int,
+    limit: int | None,
     now: Any,
+    excluded: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = runtime._db_call(
+    # Read every upcoming row: a newest-first row cap hides the theses that have
+    # waited longest once refreshes and same-kickoff games fill the window.
+    rows = runtime._paginate(
         f"wow_prop_evidence_snapshots.select_universal_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_prop_evidence_snapshots")
         .select(
@@ -37,13 +42,15 @@ def _eligible_snapshots_live_schema(
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
         .order("captured_at", desc=True)
-        .limit(limit * 10)
-        .execute().data or [],
+        .order("source_snapshot_id"),
     )
+    # A row inserted between page reads can repeat one; that is not a capture tie.
+    rows = list({str(row.get("source_snapshot_id")): row for row in rows}.values())
     # score_prop rebinds to the latest exact-identity snapshot. Request that
     # snapshot so the NFL package can prove the scored id.
     return select_latest_pregame_snapshots(
         rows, limit=limit, now=now, aware=runtime._aware, key_fn=runtime.thesis_key,
+        oldest_first=True, excluded=excluded,
     )
 
 
@@ -96,13 +103,15 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
         f"wow_predictions.select_universal_artifact_cohorts_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_predictions")
         .select(
-            "prediction_id,event_id,player,stat_type,line,direction,feature_schema_version,"
+            "prediction_id,event_id,event_start_time,model_timestamp,locked_at,player,stat_type,line,"
+            "direction,feature_schema_version,sport,evidence_source_kind,"
             "model_family,model_artifact_version,model_artifact_checksum,calibration_version"
         )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", runtime.PROVIDER),
     )
+    predictions = [row for row in predictions if is_forward_evidence(row) and lock_order_blocker(row) is None]
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     settled = runtime._settled_ids(db, ids) if ids else set()
 
