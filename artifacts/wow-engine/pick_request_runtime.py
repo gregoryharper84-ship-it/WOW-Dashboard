@@ -51,6 +51,7 @@ from v17.fantasy_score_pick_request_bridge import (
     research_candidate_outcome as _fantasy_research_candidate_outcome,
     research_candidate_preflight as _fantasy_research_candidate_preflight,
 )
+from v17.nba_research_candidate_surface import install_nba_research_candidate_route
 from v17.prediction_receipt_lookup_runtime import install_prediction_receipt_lookup_route
 from v17.top10_model_reconciliation import enforce_top10_completion
 from v17.mlb_1ip_line_expansion_maintenance import install_mlb_1ip_line_expansion_maintenance_route
@@ -556,6 +557,11 @@ def install_pick_request_routes(
     get_client_fn = getattr(prod, "get_client", None)
     if callable(get_client_fn):
         install_prediction_receipt_lookup_route(
+            app,
+            auth_dependency=wrapped_auth,
+            db_client_fn=get_client_fn,
+        )
+        install_nba_research_candidate_route(
             app,
             auth_dependency=wrapped_auth,
             db_client_fn=get_client_fn,
