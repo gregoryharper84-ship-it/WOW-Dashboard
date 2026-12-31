@@ -126,7 +126,7 @@ def test_high_timeout_prediction_readers_use_the_shared_keyset_helper():
     cases = {
         "prop_priority_lifecycle_runtime.py": (
             "def _durable_route_readiness",
-            "def _captured_theses_for_active_artifact",
+            "def _captured_sides_for_active_artifact",
         ),
         "prop_certification_runtime.py": ("def _prediction_rows",),
         "prop_calibrator_candidate_runtime.py": ("def _prediction_rows",),

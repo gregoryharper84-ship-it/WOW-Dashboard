@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import Callable, Optional, Sequence
 import math
 import numpy as np
@@ -347,16 +348,57 @@ def phase_c_promote(isotonic_metrics: PlattFitMetrics, platt_metrics: PlattFitMe
     )
 
 
+@lru_cache(maxsize=16)
+def _platt_resample_plan(
+    raw_bytes: bytes,
+    y_bytes: bytes,
+    y_dtype: str,
+    ts_rank_bytes: bytes,
+    rng_seed: int,
+    realizations: int,
+    draw_size: int,
+) -> tuple[tuple[tuple[float, float], ...], np.ndarray]:
+    """The part of PREDICTIVE_BOUNDS_V1 that does not depend on the candidate.
+
+    Runs the same loop, in the same random order, as compute_predictive_bounds:
+    resample the cohort, refit Platt, then draw ``draw_size`` candidate indices.
+    Returns the coefficients and index rows of the realizations whose refit
+    succeeded. It is a pure function of its arguments, so candidates that share
+    a cohort, seed and draw size share one set of refits.
+    """
+    raw_all = np.frombuffer(raw_bytes, dtype=np.float64)
+    y_all = np.frombuffer(y_bytes, dtype=np.dtype(y_dtype))
+    ts_rank = np.frombuffer(ts_rank_bytes, dtype=np.int64)
+    n = len(raw_all)
+    rng = np.random.default_rng(rng_seed)
+    coefficients: list[tuple[float, float]] = []
+    draws: list[np.ndarray] = []
+    for _ in range(realizations):
+        idx = rng.integers(0, n, size=n)
+        order = idx[np.argsort(ts_rank[idx], kind="stable")]
+        try:
+            fitted = _fit_platt_1d(raw_all[order], y_all[order])
+        except Exception:
+            continue
+        coefficients.append(fitted)
+        draws.append(rng.integers(0, draw_size, size=draw_size))
+    indices = np.array(draws, dtype=np.int64).reshape(len(draws), draw_size)
+    indices.setflags(write=False)
+    return tuple(coefficients), indices
+
+
 def compute_predictive_bounds(
     *,
     method: str,  # CalibrationStatus.PLATT_TIME_SPLIT_V1 | ISOTONIC_V1
     historical_rows: Sequence[HistoricalCalibrationRow],
     candidate_as_of: Optional[str],
-    candidate_raw_probability_sampler: Callable[[np.random.Generator], float],
+    candidate_raw_probability_sampler: Optional[Callable[[np.random.Generator], float]] = None,
     full_data_calibrated_probability: float,
     rng_seed: int,
     bootstrap_realizations: int = MIN_BOUNDS_BOOTSTRAP_REALIZATIONS,
     max_fit_failure_rate: float = DEFAULT_MAX_FIT_FAILURE_RATE,
+    candidate_draw_size: Optional[int] = None,
+    candidate_raw_from_draws: Optional[Callable[[np.ndarray], Sequence[float]]] = None,
 ) -> PredictiveBounds:
     """
     Ratified PREDICTIVE_BOUNDS_V1 (WOW-PATCH-2026-08-26 v2, narrow
@@ -384,7 +426,19 @@ def compute_predictive_bounds(
     historical rows) raises ModelCalibrationUnavailableError -- callers
     must record MODEL_CALIBRATION_UNAVAILABLE and block publication,
     never substitute a partial interval.
+
+    A candidate whose realization is a function of ``candidate_draw_size``
+    indices drawn with replacement may pass ``candidate_raw_from_draws``
+    instead of a sampler (Platt only). It maps the index rows to raw
+    probabilities (NaN for a failed realization). The refits are then shared
+    between candidates; every number is identical to the sampler path.
     """
+    if (candidate_raw_probability_sampler is None) == (candidate_raw_from_draws is None):
+        raise ValueError("pass exactly one of candidate_raw_probability_sampler and candidate_raw_from_draws")
+    if candidate_raw_from_draws is not None and (
+        method != CalibrationStatus.PLATT_TIME_SPLIT_V1 or not candidate_draw_size or candidate_draw_size < 1
+    ):
+        raise ValueError("candidate_raw_from_draws requires Platt and a positive candidate_draw_size")
     if bootstrap_realizations < MIN_BOUNDS_BOOTSTRAP_REALIZATIONS:
         raise ValueError(
             f"Predictive bounds require >= {MIN_BOUNDS_BOOTSTRAP_REALIZATIONS} "
@@ -440,7 +494,28 @@ def compute_predictive_bounds(
     raw_all = np.array([r.raw_probability for r in eligible])
     y_all = np.array([r.outcome for r in eligible])
 
-    for _ in range(bootstrap_realizations):
+    if candidate_raw_from_draws is not None:
+        raw_all = raw_all.astype(np.float64)
+        coefficients, indices = _platt_resample_plan(
+            raw_all.tobytes(), y_all.tobytes(), y_all.dtype.str, ts_rank.tobytes(),
+            int(rng_seed), int(bootstrap_realizations), int(candidate_draw_size),
+        )
+        fit_failures = bootstrap_realizations - len(coefficients)
+        candidate_raws = candidate_raw_from_draws(indices) if coefficients else ()
+        if len(candidate_raws) != len(coefficients):
+            raise ModelCalibrationUnavailableError("candidate realizations do not match the resample plan")
+        for (a, b), candidate_raw in zip(coefficients, candidate_raws):
+            try:
+                calibrated = PlattCoefficients(a=a, b=b).apply(candidate_raw)
+            except Exception:
+                fit_failures += 1
+                continue
+            if not math.isfinite(calibrated):
+                fit_failures += 1
+                continue
+            calibrated_realizations.append(calibrated)
+
+    for _ in range(bootstrap_realizations if candidate_raw_from_draws is None else 0):
         idx = rng.integers(0, n, size=n)
         # Step 3b: reconstruct chronological order in the resample before
         # refitting.

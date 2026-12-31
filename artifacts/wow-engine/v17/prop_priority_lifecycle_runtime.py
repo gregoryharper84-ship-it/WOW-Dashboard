@@ -73,6 +73,7 @@ COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
 # Bounded so the hourly audit stays inside the caller's 120 s deadline.
 PREGAME_SCORING_MAX_SNAPSHOTS = 8
 PREGAME_SCORING_DEADLINE_SECONDS = 45.0
+MAX_HELD_IDS_REPORTED = 20
 
 
 class PriorityPropSettlementRequest(BaseModel):
@@ -276,8 +277,18 @@ def _settlement_inventory_result(tokens: list[str]) -> dict[str, Any]:
 
 def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
                                          ) -> frozenset[tuple[str, str, str, str]]:
-    """Upcoming theses already captured in both directions by the route's active
-    artifact under its current calibrator.
+    """Upcoming theses already captured in both directions for the active identity."""
+    return _complete_theses(_captured_sides_for_active_artifact(db, sport, stat_type, now))
+
+
+def _complete_theses(captured_sides: frozenset) -> frozenset[tuple[str, str, str, str]]:
+    return frozenset(key for key, side in captured_sides if side == "MORE" and (key, "LESS") in captured_sides)
+
+
+def _captured_sides_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
+                                        ) -> frozenset[tuple[tuple[str, str, str, str], str]]:
+    """(thesis, direction) pairs of upcoming props already captured by the route's
+    active artifact under its current calibrator.
 
     The identity is (model_artifact_version, calibrator_version): a governed
     calibrator change on the same artifact yields distinct immutable rows, so
@@ -300,14 +311,14 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
         .gt("event_start_time", now.isoformat()),
         page_size=PAGE_SIZE,
     )
-    directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
+    sides: set[tuple[tuple[str, str, str, str], str]] = set()
     # A row that broke the chronology rule is not evidence, so its thesis is still open.
     for row in pregame_evidence(db, rows):
         key = _thesis_key(row)
         identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
         if key is not None and identity in identities:
-            directions[key].add(str(row.get("direction") or "").upper())
-    return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
+            sides.add((key, str(row.get("direction") or "").upper()))
+    return frozenset(sides)
 
 
 # Snapshots the scorer held on both sides. They go behind untried ones, so a prop
@@ -348,6 +359,28 @@ def _thesis_disposition(queue_n: int, excluded: Mapping[str, int], already_score
             "thesis_disposition": disposition}
 
 
+def _continuation(queue: list[dict[str, Any]], tried: frozenset[str] | set[str] = frozenset(),
+                  held: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
+    """Where the next run resumes this route. Scoring reads receipts, not this record."""
+    waiting = [str(row["source_snapshot_id"]) for row in queue if str(row["source_snapshot_id"]) not in tried]
+    return {"next_source_snapshot_id": waiting[0] if waiting else None,
+            "held_source_snapshot_ids": sorted(held)[:MAX_HELD_IDS_REPORTED]}
+
+
+def _attach_pregame_scoring(dashboard: Any, scoring_stage: Mapping[str, Any]) -> None:
+    """Put each route's scoring disposition on its health row, so a deferral is durable."""
+    result = scoring_stage.get("result")
+    if not isinstance(result, Mapping) or not isinstance(dashboard, Mapping):
+        return
+    keys = ("status", "error_type", "theses_total", "thesis_disposition", "held_by_code",
+            "next_source_snapshot_id", "held_source_snapshot_ids")
+    by_route = {row["route"]: {key: row[key] for key in keys if key in row} for row in result.get("routes") or []}
+    for row in dashboard.get("route_rows") or []:
+        scoring = by_route.get(f"{row.get('sport')}:{row.get('stat_type')}")
+        if scoring is not None:
+            row["pregame_scoring"] = {**scoring, "can_execute": False}
+
+
 def run_pregame_forward_scoring(
     db: Any,
     market_api: Any,
@@ -368,7 +401,7 @@ def run_pregame_forward_scoring(
     """
     started = clock()
     routes: list[dict[str, Any]] = []
-    generic: list[tuple[str, frozenset, list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]] = []
+    generic: list[tuple[str, frozenset, frozenset, list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]] = []
     for token in tokens:
         sport, stat_type = token.split(":", 1)
         collector, _status, blocker = _collector_for(route_key(sport, stat_type))
@@ -377,34 +410,36 @@ def run_pregame_forward_scoring(
                            "collector": collector, "blocker": blocker, "can_execute": False})
             continue
         try:
-            skip = _captured_theses_for_active_artifact(db, sport, stat_type, now)
+            sides = _captured_sides_for_active_artifact(db, sport, stat_type, now)
         except Exception:  # noqa: BLE001 - lookup failure only costs a rescore (upsert dedupes)
-            skip = frozenset()
+            sides = frozenset()
+        skip = _complete_theses(sides)
         try:
-            generic.append((token, skip, *_pregame_queue(db, token, skip, now)))
+            generic.append((token, skip, sides, *_pregame_queue(db, token, skip, now)))
         except Exception as exc:  # noqa: BLE001 - one route never blocks another
             routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
                            "can_execute": False})
     # The route whose next unresolved prop kicks off soonest, then has waited longest.
     # Counting already-scored props instead starved the routes with the most props.
-    generic.sort(key=lambda item: _queue_priority(item[0], item[3]))
+    generic.sort(key=lambda item: _queue_priority(item[0], item[4]))
 
     def over_budget() -> bool:
         return clock() - started > deadline_seconds
 
-    for token, skip, eligible, queue, excluded in generic:
+    for token, skip, sides, eligible, queue, excluded in generic:
         sport, stat_type = token.split(":", 1)
         already_scored = len(eligible) - len(queue)
         if over_budget():
             routes.append({"route": token, "status": "DEFERRED_DEADLINE",
                            "skipped_captured_for_active_artifact": len(skip),
-                           **_thesis_disposition(len(queue), excluded, already_scored), "can_execute": False})
+                           **_thesis_disposition(len(queue), excluded, already_scored),
+                           **_continuation(queue), "can_execute": False})
             continue
         try:
             out = run_generic_forward_route(sport=sport, stat_type=stat_type, max_snapshots=max_snapshots,
                                             db=db, market_api=market_api, now=now, skip_theses=skip,
                                             should_stop=over_budget,
-                                            queue=queue or eligible)
+                                            queue=queue or eligible, captured_sides=sides)
         except Exception as exc:  # noqa: BLE001 - one route never blocks another
             routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
                            "can_execute": False})
@@ -436,6 +471,7 @@ def run_pregame_forward_scoring(
             **_thesis_disposition(len(queue), excluded, already_scored,
                                   scored=len(tried) - len(held_sides), held=len(held_sides),
                                   deadline=len(tried) < max_snapshots),
+            **_continuation(queue, tried, set(held_sides)),
             "can_execute": False,
         })
     backlog = {row["route"]: row["thesis_disposition"] for row in routes if "thesis_disposition" in row}
@@ -783,6 +819,7 @@ def run_priority_durable_audit(
     if scoring_stage is not None:
         timed_stages.append(scoring_stage)
         result["pregame_forward_scoring"] = scoring_stage
+        _attach_pregame_scoring(result["dashboard"], scoring_stage)
         if scoring_stage["status"] != "PASS":
             failed.append(scoring_stage["stage"])
     timed_stages.extend((forward_stage, certification_stage, registration_stage, candidate_stage))

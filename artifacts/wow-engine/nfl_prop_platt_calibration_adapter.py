@@ -40,7 +40,8 @@ from calibration import (
     _fit_platt_1d,
     compute_predictive_bounds,
 )
-from nfl_prop_model_adapter import _vector_from_pairs, distribution_for_vector, history_pairs
+from nfl_prop_bootstrap import side_probabilities
+from nfl_prop_model_adapter import history_pairs
 from prop_discrete_engine import PropCalibrationOutput, PropCalibrationUnavailable
 from prop_distribution_contract import LineProbabilities
 from prop_fitted_provider import CertifiedInference
@@ -164,18 +165,14 @@ def nfl_prop_platt_replay_adapter(
     payload = inference.artifact.artifact_payload
     line = float(line_probs.line)
 
-    def candidate_sampler(rng) -> float:
-        idx = rng.integers(0, len(pairs), size=len(pairs))
-        support, _ = distribution_for_vector(payload, _vector_from_pairs([pairs[int(j)] for j in idx]))
-        return float(sum(p for k, p in support.items() if float(k) > line))
-
     point_more = calibrator.coefficients.apply(float(line_probs.probability_more))
     try:
         bounds = compute_predictive_bounds(
             method=CalibrationStatus.PLATT_TIME_SPLIT_V1,
             historical_rows=calibrator.rows,
             candidate_as_of=inference.distribution.inference_timestamp,
-            candidate_raw_probability_sampler=candidate_sampler,
+            candidate_draw_size=len(pairs),
+            candidate_raw_from_draws=lambda draws: side_probabilities(payload, pairs, line, draws)[0],
             full_data_calibrated_probability=point_more,
             rng_seed=int(seed),
         )
