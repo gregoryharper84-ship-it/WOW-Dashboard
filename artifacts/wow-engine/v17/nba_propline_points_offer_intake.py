@@ -44,6 +44,7 @@ from urllib.parse import quote, urlencode
 import httpx
 
 from v17 import nba_confirmed_lineup_evidence as _lineups
+from v17 import nba_points_offer_board as _board
 from v17 import nba_prop_auto_hydration as _official_hydration
 from v17 import nba_propline_lineup_probe as _probe
 
@@ -875,6 +876,10 @@ def capture_nba_points_offer(
                 out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_POINTS_OFFER",
                                      "books": len(odds.get("bookmakers") or [])})
                 continue
+            # Evidence only: every offer in this response, which the one snapshot below cannot hold.
+            out.setdefault("offer_boards", []).append(_board.record_board(
+                db, game=game, offers=offers, resolve=lambda offer, game=game: _lineup_player(game, offer),
+                odds_receipt=odds_receipt, lineup_receipt=lineup_receipt, now=clock().astimezone(timezone.utc)))
             for offer in _confirmed_first_offers(game, offers):
                 if game_log_calls >= history_ceiling:
                     break
