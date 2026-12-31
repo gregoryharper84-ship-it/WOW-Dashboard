@@ -33,19 +33,40 @@ def test_frozen_artifact_differs_from_version_1_only_by_the_temper():
     assert ARTIFACT["blocks"]["temper"][1] < "2026-10-01" and ARTIFACT["blocks"]["tune"][1] < "2026-12-01"
 
 
-@pytest.mark.parametrize("line", [6.5, 12.5, 15, 16.5, 22.5, 30.5])
-def test_temper_moves_toward_half_keeps_push_and_normalizes(line):
+@pytest.mark.parametrize("line", [6.5, 12.5, 16.5, 22.5, 30.5])
+def test_temper_moves_half_point_lines_toward_half(line):
     first, second = both(line)
-    a, b = (o["P(MORE)"] / (o["P(MORE)"] + o["P(LESS)"]) for o in (first, second))
+    a, b = first["P(MORE)"], second["P(MORE)"]
     assert abs(b - .5) < abs(a - .5) and (b - .5) * (a - .5) > 0
-    assert second["P(PUSH)"] == pytest.approx(first["P(PUSH)"])
-    assert second["P(MORE)"] + second["P(LESS)"] + second["P(PUSH)"] == pytest.approx(1)
+    assert b == pytest.approx(float(v2.temper(a, .89))) and second["P(PUSH)"] == pytest.approx(0, abs=1e-12)
     assert second["can_execute"] is second["probability_publishable"] is second["rank_eligible"] is False
     assert second["calibrated_probability"] is second["calibrated_lower_bound"] is None
 
 
-def test_probability_still_falls_as_the_line_rises():
-    more = [both(line)[1]["P(MORE)"] for line in np.arange(5.5, 32, 1)]
+@pytest.mark.parametrize("k", range(4, 34))
+def test_the_same_event_has_the_same_probability_at_every_line(k):
+    below, whole, above = (both(v)[1] for v in (k - .5, k, k + .5))
+    assert whole["P(MORE)"] == above["P(MORE)"], "over 15 and over 15.5 are both 16 or more"
+    assert whole["P(LESS)"] == below["P(LESS)"], "under 15 and under 14.5 are both 14 or fewer"
+    assert whole["P(PUSH)"] == pytest.approx(below["P(MORE)"] - above["P(MORE)"])
+    assert whole["P(PUSH)"] > 0
+    for out in (below, whole, above):
+        assert out["P(MORE)"] + out["P(LESS)"] + out["P(PUSH)"] == pytest.approx(1)
+
+
+def test_reviewer_counterexample_is_coherent():
+    draws = np.repeat([14, 15, 16], [1600, 1600, 800])
+    survival = v2.count_survival(draws, .89)
+    assert survival[16] == pytest.approx(.2255166829)  # both over 15 and over 15.5
+    assert survival[0] == 1 and survival[-1] == 0
+
+
+def test_count_distribution_is_valid_and_probability_falls_as_the_line_rises():
+    draws = v1.simulate(ARTIFACT, v1.vector(TYPICAL), event_id="E1", player_id="P1")
+    mass = -np.diff(v2.count_survival(draws, .89))
+    assert (mass >= 0).all() and mass.sum() == pytest.approx(1)
+    assert both(16.5)[1]["mean"] == pytest.approx((mass * np.arange(len(mass))).sum())
+    more = [both(line)[1]["P(MORE)"] for line in np.arange(5.5, 32, .5)]
     assert more == sorted(more, reverse=True)
 
 

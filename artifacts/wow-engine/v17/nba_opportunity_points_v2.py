@@ -1,7 +1,8 @@
 """NBA POINTS opportunity-first challenger, version 2 (Class C, research only, #1988).
 
-Version 1's model with one change fitted on 2025-26 data only: the two-way odds are
-tempered by one factor, because version 1 was overconfident. Not registered, not wired
+Version 1's model with one change fitted on 2025-26 data only: the odds of reaching each
+whole point total are tempered by one factor, because version 1 was overconfident. Over,
+under and push all come from that one adjusted count distribution. Not registered, not wired
 to any route, and it cannot publish, rank or execute.
 """
 from __future__ import annotations
@@ -33,9 +34,20 @@ def confirmed_five(ids: Any, statuses: Any) -> tuple[str, ...]:
 
 
 def temper(p: Any, factor: float) -> Any:
-    """Pull a two-way probability toward one half on the log-odds scale."""
+    """Pull a probability toward one half on the log-odds scale; certain events stay certain."""
     p = np.asarray(p, float)
-    return 1 / (1 + np.exp(-factor * np.log(p / (1 - p))))
+    with np.errstate(divide="ignore"):
+        return 1 / (1 + np.exp(-factor * (np.log(p) - np.log(1 - p))))
+
+
+def count_survival(draws: Any, factor: float) -> np.ndarray:
+    """Tempered P(points >= k) for k = 0, 1, ... up to one past the largest draw.
+
+    Tempering is increasing, so the result never rises with k and is a valid distribution.
+    """
+    counts = np.bincount(np.asarray(draws, int))
+    at_least = np.append(counts[::-1].cumsum()[::-1], 0) / counts.sum()
+    return temper(at_least, factor)
 
 
 def exact_line_probability(artifact: Mapping[str, Any], *, features: Mapping[str, Any], line: float,
@@ -47,12 +59,13 @@ def exact_line_probability(artifact: Mapping[str, Any], *, features: Mapping[str
     if not math.isfinite(value) or value < 0:
         raise ValueError("LINE_INVALID")
     draws = v1.simulate(artifact, v1.vector(features), event_id=event_id, player_id=player_id)
-    more, less = int((draws > value).sum()), int((draws < value).sum())
-    if not more or not less:
+    survival = count_survival(draws, float(artifact["temper"]))
+    top = len(survival) - 1
+    over = float(survival[min(math.floor(value) + 1, top)])
+    under = 1 - float(survival[min(math.ceil(value), top)])
+    if over <= 0 or under <= 0:
         raise ValueError("MODEL_OUTPUT_INVALID:DEGENERATE_PROBABILITY")
-    push = 1 - (more + less) / v1.DRAWS
-    two_way = float(temper(more / (more + less), float(artifact["temper"])))
-    return {"model_family": MODEL_FAMILY, "stat_type": "POINTS", "line": value, "mean": float(draws.mean()),
-            "P(MORE)": two_way * (1 - push), "P(LESS)": (1 - two_way) * (1 - push), "P(PUSH)": push,
+    return {"model_family": MODEL_FAMILY, "stat_type": "POINTS", "line": value, "mean": float(survival[1:].sum()),
+            "P(MORE)": over, "P(LESS)": under, "P(PUSH)": max(0.0, 1 - over - under),
             "calibrated_probability": None, "calibrated_lower_bound": None,
             "probability_publishable": False, "rank_eligible": False, "can_execute": False}
