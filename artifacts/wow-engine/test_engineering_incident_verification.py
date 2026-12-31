@@ -212,6 +212,30 @@ def test_cycles_are_ordered_by_run_not_by_recording_time():
     assert cycles.summarize(rows, lambda run, attempt: BOT)["consecutive_repair_cycles"] == 1
 
 
+def _interim(row):
+    return [{**row, "role": "conductor", "disposition": d}
+            for d in ("IN_PROGRESS", "BLOCKED_WITH_EXACT_REASON", "BLOCKED_WITH_EXACT_REASON")]
+
+
+def test_a_runs_delivery_row_replaces_its_interim_rows():
+    # 2026-12-30/31: runs 52769143617 and 52871741225 each wrote five conductor
+    # rows before their PR_CREATED row, and the report read 0 instead of 2.
+    first, second = _rows("PR_CREATED", "PR_CREATED")
+    rows = [second, *_interim(second), first, *_interim(first)]
+    report = cycles.summarize(rows, lambda run, attempt: BOT)
+    assert report["consecutive_repair_cycles"] == 2 and report["unattended_cycles"] == 2
+    # A real failure still breaks the streak, also when it has interim rows.
+    failed = {**second, "disposition": "BLOCKED_WITH_EXACT_REASON"}
+    report = cycles.summarize([failed, *_interim(second), first], lambda run, attempt: BOT)
+    assert report["consecutive_repair_cycles"] == 0 and report["unattended_cycles"] == 2
+
+
+def test_interim_rows_without_a_delivery_are_one_unproductive_cycle():
+    first, second = _rows("PR_CREATED", "PR_CREATED")
+    report = cycles.summarize([*_interim(second), first], lambda run, attempt: BOT)
+    assert report["consecutive_repair_cycles"] == 0 and report["unattended_cycles"] == 2
+
+
 def test_failed_github_call_names_the_endpoint_but_not_the_response(monkeypatch):
     class Done:
         returncode, stdout, stderr = 1, "", "gh: secret-looking text (HTTP 403)"
