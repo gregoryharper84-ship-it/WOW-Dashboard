@@ -298,6 +298,10 @@ def _collector_harness(monkeypatch, *, stat_type: str = "PRA"):
             self._limit = value
             return self
 
+        def range(self, start, end):
+            self.rows = self.rows[start:end + 1]
+            return self
+
         def execute(self):
             data = self.rows if self._limit is None else self.rows[: self._limit]
             return SimpleNamespace(data=list(data))

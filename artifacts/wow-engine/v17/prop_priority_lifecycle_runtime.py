@@ -34,6 +34,7 @@ from github_actions_oidc import scout_route_auth_dependency
 import v17.basketball_candidate_forward_overlay  # noqa: F401
 import v17.prop_exact_route_settlement as settlement_runtime
 import v17.prop_lifecycle_autopilot as lifecycle_base
+import v17.prop_universal_forward_evidence as forward_runtime
 from v17.prop_calibrator_candidate_runtime import (
     PropCalibratorCandidateRequest,
     run_prop_calibrator_candidate_audit,
@@ -309,6 +310,44 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
     return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
 
 
+# Snapshots the scorer held on both sides. They go behind untried ones, so a prop
+# that cannot be scored never blocks its route. Process-local: a restart retries.
+_held_snapshot_ids: dict[str, set[str]] = {}
+
+
+def _pregame_queue(db: Any, token: str, skip: frozenset, now: datetime
+                   ) -> tuple[list[dict[str, Any]], dict[str, int], int]:
+    """Unresolved snapshots of one route, oldest first; typed exclusions; already-scored count."""
+    sport, stat_type = token.split(":", 1)
+    excluded = {"HELD_LATEST_SNAPSHOT_TIED": 0, "HELD_LATEST_SNAPSHOT_BLOCKED": 0}
+    eligible = forward_runtime._eligible_snapshots(
+        db, sport=sport, stat_type=stat_type, limit=None, now=now, excluded=excluded)
+    queue = [row for row in eligible if forward_runtime.thesis_key(row) not in skip]
+    held = _held_snapshot_ids.get(token, set())
+    queue.sort(key=lambda row: str(row["source_snapshot_id"]) in held)  # stable: keeps oldest first
+    return queue, excluded, len(eligible) - len(queue)
+
+
+def _queue_priority(token: str, queue: list[dict[str, Any]]) -> tuple:
+    if not queue:
+        return (2, "", "", token)
+    head = queue[0]
+    held = str(head["source_snapshot_id"]) in _held_snapshot_ids.get(token, set())
+    kickoff = datetime.fromisoformat(str(head["event_start_time"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+    return (int(held), kickoff.isoformat(), str(head.get("first_captured_at") or ""), token)
+
+
+def _thesis_disposition(queue_n: int, excluded: Mapping[str, int], already_scored: int, *,
+                        scored: int = 0, held: int = 0, deadline: bool = True) -> dict[str, Any]:
+    """Count every upcoming thesis exactly once, with the reason it is not scored."""
+    waiting = queue_n - scored - held
+    disposition = {"SCORED": scored, "HELD": held, "ALREADY_SCORED": already_scored,
+                   "DEFERRED_DEADLINE": waiting if deadline else 0,
+                   "DEFERRED_ROUTE_CAP": 0 if deadline else waiting, **excluded}
+    return {"theses_total": queue_n + already_scored + sum(excluded.values()),
+            "thesis_disposition": disposition}
+
+
 def run_pregame_forward_scoring(
     db: Any,
     market_api: Any,
@@ -329,7 +368,7 @@ def run_pregame_forward_scoring(
     """
     started = clock()
     routes: list[dict[str, Any]] = []
-    generic: list[tuple[str, frozenset]] = []
+    generic: list[tuple[str, frozenset, list[dict[str, Any]], dict[str, int], int]] = []
     for token in tokens:
         sport, stat_type = token.split(":", 1)
         collector, _status, blocker = _collector_for(route_key(sport, stat_type))
@@ -341,32 +380,45 @@ def run_pregame_forward_scoring(
             skip = _captured_theses_for_active_artifact(db, sport, stat_type, now)
         except Exception:  # noqa: BLE001 - lookup failure only costs a rescore (upsert dedupes)
             skip = frozenset()
-        generic.append((token, skip))
-    # Least-covered route first, so a slow scorer cannot starve the other routes.
-    generic.sort(key=lambda item: (len(item[1]), item[0]))
+        try:
+            generic.append((token, skip, *_pregame_queue(db, token, skip, now)))
+        except Exception as exc:  # noqa: BLE001 - one route never blocks another
+            routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
+                           "can_execute": False})
+    # The route whose next unresolved prop kicks off soonest, then has waited longest.
+    # Counting already-scored props instead starved the routes with the most props.
+    generic.sort(key=lambda item: _queue_priority(item[0], item[2]))
 
     def over_budget() -> bool:
         return clock() - started > deadline_seconds
 
-    for token, skip in generic:
+    for token, skip, queue, excluded, already_scored in generic:
         sport, stat_type = token.split(":", 1)
         if over_budget():
             routes.append({"route": token, "status": "DEFERRED_DEADLINE",
-                           "skipped_captured_for_active_artifact": len(skip), "can_execute": False})
+                           "skipped_captured_for_active_artifact": len(skip),
+                           **_thesis_disposition(len(queue), excluded, already_scored), "can_execute": False})
             continue
         try:
             out = run_generic_forward_route(sport=sport, stat_type=stat_type, max_snapshots=max_snapshots,
                                             db=db, market_api=market_api, now=now, skip_theses=skip,
-                                            should_stop=over_budget)
+                                            should_stop=over_budget, queue=queue)
         except Exception as exc:  # noqa: BLE001 - one route never blocks another
             routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
                            "can_execute": False})
             continue
         held_codes: dict[str, int] = defaultdict(int)
+        held_sides: Counter[str] = Counter()
+        tried: set[str] = set()
         for row in out.get("rows") or []:
+            tried.add(str(row.get("source_snapshot_id")))
             if str(row.get("status", "")).startswith("HELD"):
+                held_sides[str(row.get("source_snapshot_id"))] += 1
                 detail = row.get("detail") if isinstance(row.get("detail"), Mapping) else {}
                 held_codes[str(detail.get("code") or row.get("status"))] += 1
+        waiting_ids = {str(row["source_snapshot_id"]) for row in queue}
+        _held_snapshot_ids[token] = (_held_snapshot_ids.get(token, set()) & waiting_ids) | {
+            snapshot_id for snapshot_id, sides in held_sides.items() if sides >= 2}
         routes.append({
             "route": token,
             "collector": out.get("collector"),
@@ -379,10 +431,18 @@ def run_pregame_forward_scoring(
             "held": out.get("held"),
             "held_by_code": dict(held_codes),
             "row_reconciliation": out.get("row_reconciliation"),
+            **_thesis_disposition(len(queue), excluded, already_scored,
+                                  scored=len(tried) - len(held_sides), held=len(held_sides),
+                                  deadline=len(tried) < max_snapshots),
             "can_execute": False,
         })
+    backlog = {row["route"]: row["thesis_disposition"] for row in routes if "thesis_disposition" in row}
+    deferred = sum(d["DEFERRED_DEADLINE"] + d["DEFERRED_ROUTE_CAP"] for d in backlog.values())
+    _log.warning("%s %s", PREGAME_BACKLOG_LOG_PREFIX, json.dumps(
+        {"deferred_theses": deferred, "routes": backlog, "can_execute": False}, sort_keys=True))
     return {
         "routes": routes,
+        "deferred_theses": deferred,
         "captured_forward_predictions": sum(int(r.get("captured_forward_predictions") or 0) for r in routes),
         "max_snapshots_per_route": max_snapshots,
         "elapsed_seconds": round(clock() - started, 3),
@@ -749,6 +809,7 @@ def run_priority_durable_audit(
 
 _log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
 AUDIT_STAGE_LOG_PREFIX = "WOW_PRIORITY_AUDIT_STAGE"
+PREGAME_BACKLOG_LOG_PREFIX = "WOW_PRIORITY_PREGAME_BACKLOG"
 SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
 SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
 
