@@ -38,6 +38,7 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from typing import Any, Callable, Mapping
 from urllib.parse import quote, urlencode
 
@@ -152,6 +153,31 @@ def _utc(value: Any) -> datetime | None:
 
 def _name_key(value: Any) -> str:
     return " ".join(re.sub(r"[^a-z0-9 ]", " ", str(value or "").lower().replace(".", "")).split())
+
+
+_UNDECOMPOSED = str.maketrans("\u0111\u0110\u0142\u0141\u00f8\u00d8\u0131", "dDlLoOi")  # letters NFKD leaves whole
+_TEAM_SUFFIX = re.compile(r"(.*\S)\s*\(([A-Za-z]{2,4})\)\s*")
+
+
+def _plain_name_key(value: Any) -> str:
+    """``_name_key`` with accents removed: Egor D\u00ebmin and Egor Demin give one key."""
+    text = unicodedata.normalize("NFKD", str(value or "").translate(_UNDECOMPOSED))
+    return _name_key("".join(c for c in text if not unicodedata.combining(c)))
+
+
+def _spelling_of(quoted: Any, official: Any, team_abbr: Any) -> bool:
+    """Whether a quote spells this official player's name, once the official id has matched.
+
+    Only two differences are allowed: accents, and a trailing ``(TEAM)`` that is his own
+    team. A dropped or added Jr. or III, or any other difference, is still a conflict.
+    """
+    text = str(quoted or "")
+    suffix = _TEAM_SUFFIX.fullmatch(text)
+    if suffix:
+        if suffix.group(2).upper() != str(team_abbr or "").strip().upper():
+            return False
+        text = suffix.group(1)
+    return bool(_plain_name_key(text)) and _plain_name_key(text) == _plain_name_key(official)
 
 
 def _count(value: Any) -> float | None:
@@ -419,7 +445,9 @@ def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[M
     match = _NBA_PLAYER_ID.fullmatch(pid)
     if match is None:
         raise _Hold("OFFICIAL_PLAYER_ID_MISSING")
-    if _name_key(player.get("player_name")) != _name_key(offer.get("player")):
+    if _name_key(player.get("player_name")) != _name_key(offer.get("player")) and not (
+        _spelling_of(offer.get("player"), player.get("player_name"), team.get("team_abbr"))  # reached by official id only
+    ):
         raise _Hold("OFFER_PLAYER_NAME_IDENTITY_CONFLICT")
     if str(player.get("role") or "").strip().lower() != "starter":
         raise _Hold("PLAYER_ROLE_NOT_STARTER")
@@ -456,7 +484,7 @@ def _stat(stats: Mapping[str, Any], name: str) -> float | None:
 def _recent_games(payload: Any, player: str, team_abbr: str, tip: datetime) -> list[dict[str, Any]]:
     if not isinstance(payload, Mapping) or not isinstance(payload.get("games"), list):
         raise _Hold("PROPLINE_GAME_LOG_SHAPE_UNRECOGNIZED", top_level_keys=_keys(payload))
-    if _name_key(payload.get("player_name")) != _name_key(player):
+    if _plain_name_key(payload.get("player_name")) != _plain_name_key(player):
         raise _Hold("GAME_LOG_PLAYER_IDENTITY_CONFLICT")
     rows, seen, stats_keys = [], set(), None
     for game in payload["games"]:
@@ -911,6 +939,9 @@ def capture_nba_points_offer(
                     break
                 try:
                     team, player, person_id = _lineup_player(game, offer)
+                    if _name_key(player.get("player_name")) != _name_key(offer["player"]):
+                        # One player, one name: snapshots use the lineup's spelling.
+                        offer = {**offer, "player": str(player["player_name"]).strip()}
                     existing_capture = _already_frozen(
                         db, f"NBA:{game['source_game_id']}", offer["player"], float(offer["line"]),
                         book=offer["book"], team=str(team.get("team_abbr") or ""),

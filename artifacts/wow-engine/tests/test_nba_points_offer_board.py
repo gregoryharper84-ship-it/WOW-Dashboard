@@ -97,7 +97,7 @@ def test_every_player_book_and_line_is_kept_with_identity_or_a_typed_reason():
 
 
 def test_a_name_spelling_hold_keeps_the_provider_id_but_never_a_verified_one():
-    db = DB(); record(db, odds(("dk", pair("Dyson Däniels", "nba:1630700", 14.5))))
+    db = DB(); record(db, odds(("dk", pair("Dyson Daniels Jr.", "nba:1630700", 14.5))))
     (offer,) = next(iter(db.boards.rows.values()))["offers"]
     assert (offer["identity"], offer["nba_person_id"]) == ("OFFER_PLAYER_NAME_IDENTITY_CONFLICT", None)
     assert offer["provider_player_id"] == "nba:1630700"
