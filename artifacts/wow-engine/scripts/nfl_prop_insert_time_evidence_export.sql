@@ -59,4 +59,27 @@ where p.sport = 'NFL'
   and p.event_start_time > '2026-09-20' and p.event_start_time < '2026-12-31'
 order by p.prediction_id;
 
--- 5. games.csv: https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv
+-- 5. other_requests.json (join the two results into one array): every recorded
+-- score that did not come from the collector.
+select s.prediction_id::text as prediction_id, s.run_id, s.source_type, s.player, s.stat_type,
+       r.created_at as run_created_at, s.created_at as row_created_at,
+       s.source_snapshot_id::text as source_snapshot_id
+from public.wow_pick_request_row_states s
+left join public.wow_pick_request_runs r using (run_id)
+where s.sport ilike '%NFL%' and s.created_at < '2026-12-31'
+order by s.run_id, s.row_key;
+
+select distinct d.run_id, d.captured_at as row_created_at, 'DAILY_SCAN' as source_type,
+       jsonb_path_query(d.detail, 'strict $.**.prediction_id') #>> '{}' as prediction_id
+from public.wow_v17_daily_run_row_detail d
+where d.lane = 'PROPS' and d.identity ->> 'sport' = 'NFL' and d.captured_at < '2026-12-31';
+
+-- Not SQL:
+-- 6. collector_jobs.json: GitHub Actions API. For each NFL job of
+--    wow-v17-priority-prop-lifecycle, run by itself or called by
+--    wow-v17-post-deploy-verification-orchestrator: run_id, job_id, and the
+--    started_at / completed_at of its "Seed evidence" step.
+-- 7. code/<path with / as __>@<commit>: every version from 2026-11-20 to
+--    2026-12-30 03:05Z of ledger.py, api_prod_market.py and
+--    v17/prop_universal_forward_evidence.py, plus the one live before.
+-- 8. games.csv: https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv

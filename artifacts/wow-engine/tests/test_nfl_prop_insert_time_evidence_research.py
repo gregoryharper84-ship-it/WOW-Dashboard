@@ -1,6 +1,7 @@
 """Research for #491: support for quarantined NFL props. Fails closed, unwired."""
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 import sys
@@ -114,6 +115,83 @@ def test_next_row_comes_only_from_the_same_run_and_market():
     assert research.following_rows(rows)["p1"]["prediction_id"] == "p4"
 
 
+def test_two_runs_sharing_market_and_start_are_merged_so_next_row_is_not_support():
+    # Review comment 8258266538: the stored columns cannot tell these runs apart.
+    # Run B's row becomes run A's "next row", though A may not have finished.
+    run_a = _row(prediction_id="a1", prediction_xid="100", player="A", event_id="e", line=10.5)
+    run_b = _row(prediction_id="b1", prediction_xid="101", player="B", event_id="e", line=20.5,
+                 created_at="2026-12-13T17:00:04+00:00")
+    assert research.following_rows([run_a, run_b])["a1"]["prediction_id"] == "b1"
+    assert research.next_row(run_a, run_b)
+    lines = research.origins([{**run_a, "actual_stat": 1, "settlement_timestamp": "x"}], [], _evidence())
+    assert [line["origin"] for line in lines] == [research.NO_RECEIPT]
+
+
+def test_mixed_runs_are_detected_when_they_interleave_or_repeat():
+    def row(pid, xid, player, side):
+        return _row(prediction_id=pid, prediction_xid=xid, player=player, direction=side, event_id="e", line=1.5)
+
+    one_run = [row("1", "1", "A", "MORE"), row("2", "2", "A", "LESS"), row("3", "3", "B", "MORE"), row("4", "4", "B", "LESS")]
+    mixed = [row("1", "1", "A", "MORE"), row("3", "2", "B", "MORE"), row("2", "3", "A", "LESS"), row("4", "4", "B", "LESS")]
+    assert research.run_contamination(one_run)["groups_with_more_and_less_apart"] == 0
+    assert research.run_contamination(mixed)["groups_with_more_and_less_apart"] == 1
+    assert research.run_contamination([*one_run, row("5", "5", "A", "MORE")])["groups_repeating_a_prop_and_side"] == 1
+
+
+JOB = {"run_id": 1, "job_id": 2, "started_at": "2026-12-20T16:58:00Z", "completed_at": "2026-12-20T17:05:00Z"}
+
+
+def _evidence(jobs=(JOB,), requests=(), labels=(research.DISCOVERY_LABEL,)):
+    return research.OriginEvidence(list(jobs), list(requests), {"s1": {"source_timestamps": dict.fromkeys(labels, "x")}})
+
+
+def _late(row, **changes):
+    moved = {k: v.replace("2026-12-13", "2026-12-20") if isinstance(v, str) else v for k, v in row.items()}
+    return {**moved, "player": "Pat Doe Jr.", **changes}
+
+
+def test_origin_is_corroborated_only_when_every_check_passes():
+    assert _evidence().classify(_late(_row()), _late(_receipt())) == research.CORROBORATED
+
+
+@pytest.mark.parametrize("evidence, receipt, origin", [
+    ({"requests": [{"prediction_id": "d1"}]}, {}, "OTHER_REQUEST_RECORDED"),
+    ({}, {"created_at": "2026-12-20T16:00:00+00:00"}, "UNKNOWN_RECEIPT_OLDER_THAN_RUN"),
+    ({"jobs": []}, {}, "UNKNOWN_NO_SINGLE_COLLECTOR_JOB"),
+    ({"jobs": [JOB, {**JOB, "job_id": 3}]}, {}, "UNKNOWN_NO_SINGLE_COLLECTOR_JOB"),
+    ({"jobs": [{**JOB, "completed_at": "2026-12-20T17:00:01Z"}]}, {}, "UNKNOWN_NO_SINGLE_COLLECTOR_JOB"),
+    ({"labels": ["INPUT_CAPTURE_NORMALIZED:KALSHI"]}, {}, "UNKNOWN_CANDIDATE_NOT_FROM_SLATE_DISCOVERY"),
+    ({"requests": [{"source_snapshot_id": "s1"}]}, {}, "UNKNOWN_SNAPSHOT_IN_A_PERSON_REQUEST"),
+    ({"requests": [{"player": "PAT DOE JR", "run_created_at": "2026-12-19T00:00:00+00:00"}]}, {},
+     "UNKNOWN_PLAYER_REQUESTED_EARLIER"),
+])
+def test_any_missing_or_conflicting_record_keeps_the_origin_unproven(evidence, receipt, origin):
+    assert _evidence(**evidence).classify(_late(_row()), _late(_receipt(), **receipt)) == origin
+
+
+def test_receipts_older_than_the_request_logs_stay_unknown():
+    job = {**JOB, "started_at": "2026-12-13T16:58:00Z", "completed_at": "2026-12-13T17:05:00Z"}
+    row, receipt = _row(player="Pat Doe"), _receipt(player="Pat Doe")
+    assert _evidence(jobs=[job]).classify(row, receipt) == "UNKNOWN_BEFORE_REQUEST_LOGS"
+
+
+def test_current_code_saves_the_receipt_before_the_collector_row():
+    for name, check in research.CODE_CHECKS.items():
+        assert research.saves_in_order((ENGINE / name.replace("__", "/")).read_text(), *check), name
+
+
+@pytest.mark.parametrize("source", [
+    "def run():\n    save()\n    score()\n",
+    "async def run():\n    score()\n    save()\n",
+    "def run():\n    pool.submit(score)\n    score()\n    save()\n",
+    "def run():\n    save()\n",
+    "def other():\n    score()\n    save()\n",
+])
+def test_code_check_rejects_other_orders(source):
+    assert research.saves_in_order("def run():\n    score()\n    save()\n", "run", "score", "save")
+    assert not research.saves_in_order(source, "run", "score", "save")
+
+
 def test_live_rule_copy_agrees_with_the_deployed_rule():
     class Db:
         def __init__(self, captured):
@@ -155,10 +233,17 @@ def test_leakage_check_reports_the_games_own_result():
 
 def test_report_reconciles_and_claims_no_eligibility():
     report = json.loads(REPORT.read_text())
-    for counts in report["settled_props"].values():
+    props = report["settled_props"]
+    for counts in props.values():
         assert counts["settled_props"] == sum(v for k, v in counts.items() if k != "settled_props")
-    markets = [v for k, v in report["settled_props"].items() if k != "ALL"]
-    assert sum(m["settled_props"] for m in markets) == report["settled_props"]["ALL"]["settled_props"] == 1349
+    assert sum(c["settled_props"] for m, c in props.items() if m != "ALL") == props["ALL"]["settled_props"] == 1349
+    with REPORT.with_name("origins.csv").open(newline="") as handle:
+        lines = list(csv.DictReader(handle))
+    assert len(lines) == len({line["prediction_id"] for line in lines}) == 1349 - props["ALL"]["PASSES_LIVE_RULE"]
+    for line in lines:
+        if line["origin"] == research.CORROBORATED:
+            assert line["receipt_id"] and line["actions_job_id"]
+    assert all(version["saves_in_order"] for version in report["code_versions"])
     assert report["status"] == "SENSITIVITY_ANALYSIS_ONLY"
     assert report["eligibility_changed"] is report["certification_performed"] is report["can_execute"] is False
 

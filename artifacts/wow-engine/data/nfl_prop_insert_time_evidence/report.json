@@ -1,11 +1,150 @@
 {
   "can_execute": false,
   "certification_performed": false,
+  "code_versions": [
+    {
+      "commit": "1dd783cc",
+      "file": "api_prod_market.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "315405c8",
+      "file": "api_prod_market.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "5b440ec0",
+      "file": "api_prod_market.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "833e5be0",
+      "file": "api_prod_market.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "f13e7cae",
+      "file": "api_prod_market.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "1cb3e95a",
+      "file": "ledger.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "01992627",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "0eb4f5e7",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "1c05b4f8",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "2b728805",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "391b2d0c",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "4807da44",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "5d303f07",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "65c9bb22",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "8b0dc038",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "8bf7869e",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "9df39237",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "a49b4241",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "a7eec3d8",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "b11550df",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "c73a8be5",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "cdc99164",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "df2f8424",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "f4d430c2",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "f570a949",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "f78d5fc2",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    },
+    {
+      "commit": "fa711ff1",
+      "file": "v17/prop_universal_forward_evidence.py",
+      "saves_in_order": true
+    }
+  ],
   "eligibility_changed": false,
   "input_sha256": {
     "artifacts.json": "4cb342ef9f63a5c6591ef4c85bbd2c881862e44c53d88cb6162da547f36f0744",
+    "collector_jobs.json": "54831aa5682cb967dd63f3b0fa0e771ead617a90e4b77df4bcd4b8c1ea528d57",
     "direct_receipts.json": "6b21b264f1fbf7e57b2bbc64b6912b69986f44c542b6e7d1f6e18f5eef36fa92",
     "games.csv": "6e3f9d0d2a2016c391e12a98f9a4de28228dece712f418ee9d38778504fd6424",
+    "other_requests.json": "9f523e905f5efa6a4bc3d4274955089ecd7619793d76547dd6bb2e0961faa43e",
     "predictions.json": "63832d9a69ef48b8313a860691fed709545a2abe9bfb0c0af55f1ec297790ce5",
     "snapshots.json": "e95dc7eb2ca439563ea2ff6ccef5effbff211fe0a809322110ad1f094f16e250"
   },
@@ -30,6 +169,9 @@
       "source_time_after_capture": 0
     }
   },
+  "next_row_order_only_not_support": {
+    "settled_props": 1338
+  },
   "rows": {
     "direct_receipts": 4913,
     "exported": 3609,
@@ -37,49 +179,58 @@
     "settled": 2753,
     "void": 366
   },
+  "run_contamination": {
+    "groups": 590,
+    "groups_repeating_a_prop_and_side": 0,
+    "groups_with_more_and_less_apart": 0
+  },
   "scope": "NFL forward rows, WOW_PROP_FITTED_MODEL_V1, kickoff before 2026-12-31",
   "seconds_from_insert_start_to_kickoff": {
     "smallest": 175.954185
   },
   "settled_props": {
     "ALL": {
-      "passes_live_rule": 11,
-      "quarantined_both": 1069,
-      "quarantined_direct_receipt_only": 1,
-      "quarantined_next_row_only": 268,
-      "quarantined_no_support": 0,
+      "COLLECTOR_CORROBORATED": 303,
+      "PASSES_LIVE_RULE": 11,
+      "UNKNOWN_BEFORE_REQUEST_LOGS": 747,
+      "UNKNOWN_NO_DIRECT_RECEIPT": 268,
+      "UNKNOWN_NO_SINGLE_COLLECTOR_JOB": 8,
+      "UNKNOWN_PLAYER_REQUESTED_EARLIER": 12,
       "settled_props": 1349
     },
     "ANYTIME_TD": {
-      "passes_live_rule": 0,
-      "quarantined_both": 352,
-      "quarantined_direct_receipt_only": 0,
-      "quarantined_next_row_only": 123,
-      "quarantined_no_support": 0,
+      "COLLECTOR_CORROBORATED": 103,
+      "UNKNOWN_BEFORE_REQUEST_LOGS": 241,
+      "UNKNOWN_NO_DIRECT_RECEIPT": 123,
+      "UNKNOWN_NO_SINGLE_COLLECTOR_JOB": 4,
+      "UNKNOWN_PLAYER_REQUESTED_EARLIER": 4,
       "settled_props": 475
     },
     "PASSING_YARDS": {
-      "passes_live_rule": 1,
-      "quarantined_both": 108,
-      "quarantined_direct_receipt_only": 1,
-      "quarantined_next_row_only": 7,
-      "quarantined_no_support": 0,
+      "COLLECTOR_CORROBORATED": 28,
+      "PASSES_LIVE_RULE": 1,
+      "UNKNOWN_BEFORE_REQUEST_LOGS": 79,
+      "UNKNOWN_NO_DIRECT_RECEIPT": 7,
+      "UNKNOWN_NO_SINGLE_COLLECTOR_JOB": 1,
+      "UNKNOWN_PLAYER_REQUESTED_EARLIER": 1,
       "settled_props": 117
     },
     "RECEIVING_YARDS": {
-      "passes_live_rule": 7,
-      "quarantined_both": 339,
-      "quarantined_direct_receipt_only": 0,
-      "quarantined_next_row_only": 99,
-      "quarantined_no_support": 0,
+      "COLLECTOR_CORROBORATED": 100,
+      "PASSES_LIVE_RULE": 7,
+      "UNKNOWN_BEFORE_REQUEST_LOGS": 233,
+      "UNKNOWN_NO_DIRECT_RECEIPT": 99,
+      "UNKNOWN_NO_SINGLE_COLLECTOR_JOB": 2,
+      "UNKNOWN_PLAYER_REQUESTED_EARLIER": 4,
       "settled_props": 445
     },
     "RUSHING_YARDS": {
-      "passes_live_rule": 3,
-      "quarantined_both": 270,
-      "quarantined_direct_receipt_only": 0,
-      "quarantined_next_row_only": 39,
-      "quarantined_no_support": 0,
+      "COLLECTOR_CORROBORATED": 72,
+      "PASSES_LIVE_RULE": 3,
+      "UNKNOWN_BEFORE_REQUEST_LOGS": 194,
+      "UNKNOWN_NO_DIRECT_RECEIPT": 39,
+      "UNKNOWN_NO_SINGLE_COLLECTOR_JOB": 1,
+      "UNKNOWN_PLAYER_REQUESTED_EARLIER": 3,
       "settled_props": 312
     }
   },
