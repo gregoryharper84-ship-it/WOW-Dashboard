@@ -590,6 +590,7 @@ def auto_hydrate_prop_evidence(
                 source_capture_timestamp=source_capture_timestamp,
                 source_label=source_label,
                 opponent=opponent,
+                canonical_event_id=canonical_event_id,
                 record_nba_pregame_sources=record_nba_pregame_sources,
             )
         except _NBAPropHydrationError as exc:

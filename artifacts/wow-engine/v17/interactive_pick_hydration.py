@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from time import perf_counter
@@ -57,7 +58,14 @@ from pick_request_runtime_core import PickRequestBatch, PickRequestRow, RawPropE
 from prop_auto_hydration_router import auto_hydrate_prop_evidence
 from v17.top10_model_reconciliation import enforce_top10_completion
 from v17.entity_alias_gateway import EntityAliasGateway
+from v17.evidence.pregame_evidence_fetcher import NBA_TEAM_NAME_TO_CODE
+from v17.player_availability_gate import AVAILABILITY_AVAILABLE, evaluate_player_availability
 from v17.reused_snapshot_binding import REUSED_SNAPSHOT_MARKER
+
+# Evidence versions written by the existing PropLine captures and the official hydrator.
+_NBA_REUSABLE_SOURCES = frozenset({
+    "PROPLINE_NBA_POINTS_OFFER_INTAKE_V1", "PROPLINE_NBA_PRA_OFFER_INTAKE_V1", "NBA_PROP_AUTO_HYDRATION_V1",
+})
 
 LOGGER = logging.getLogger("wow.v17.interactive_latency")
 _STATE_KEY = "wow_interactive_pick_hydration_installed"
@@ -330,6 +338,23 @@ def _observe_player_identity(row: PickRequestRow, *, market_api: Any) -> None:
         )
 
 
+def _nba_snapshot_reusable(row: PickRequestRow, record: dict[str, Any]) -> bool:
+    """Exact game, opponent, known source and confirmed availability, or fetch live."""
+    role = record.get("role_status")
+    if not isinstance(role, dict) or record.get("evidence_version") not in _NBA_REUSABLE_SOURCES:
+        return False
+    if str(record.get("event_id") or "") != f"NBA:{role.get('official_game_id')}":
+        return False
+    if row.opponent:
+        def code(value: Any) -> str:
+            text = " ".join(str(value or "").lower().split())
+            return NBA_TEAM_NAME_TO_CODE.get(text, text.upper())
+        if code(row.opponent) != code(role.get("opponent")):
+            return False
+    availability = evaluate_player_availability(role)
+    return availability.status == AVAILABILITY_AVAILABLE and not availability.requires_revalidation
+
+
 def _cached_evidence(row: PickRequestRow, *, market_api: Any) -> Optional[RawPropEvidence]:
     """Reuse only fresh, exact, already-frozen evidence; miss safely on doubt."""
     max_age = _cache_max_age_seconds()
@@ -346,28 +371,37 @@ def _cached_evidence(row: PickRequestRow, *, market_api: Any) -> Optional[RawPro
     sport = str(row.sport or "").strip().upper()
     canonical_stat = _canonical_stat(sport, row.stat_type)
     player = " ".join(str(row.player or "").strip().split())
-    try:
-        result = (
-            market_api.prod.get_client()
-            .table("wow_prop_evidence_snapshots")
-            .select("*")
-            .eq("event_id", str(row.event_id).strip())
-            .eq("sport", sport)
-            .eq("player", player)
-            .eq("stat_type", canonical_stat)
-            .eq("line", float(row.line))
-            .eq("hydration_status", "PASS")
-            .order("captured_at", desc=True)
-            .limit(1)
-            .execute()
-        )
-    except Exception:
-        return None
-    records = getattr(result, "data", None) or []
+    event_ids = [str(row.event_id).strip()]
+    if sport == "NBA" and re.fullmatch(r"[0-9]{10}", event_ids[0]):
+        event_ids.append(f"NBA:{event_ids[0]}")  # the key of stored PropLine captures
+    records: Any = []
+    for event_id in event_ids:
+        try:
+            result = (
+                market_api.prod.get_client()
+                .table("wow_prop_evidence_snapshots")
+                .select("*")
+                .eq("event_id", event_id)
+                .eq("sport", sport)
+                .eq("player", player)
+                .eq("stat_type", canonical_stat)
+                .eq("line", float(row.line))
+                .eq("hydration_status", "PASS")
+                .order("captured_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+        except Exception:
+            return None
+        records = getattr(result, "data", None) or []
+        if records:
+            break
     if not isinstance(records, list) or not records or not isinstance(records[0], dict):
         return None
     record = records[0]
     if record.get("blockers"):
+        return None
+    if sport == "NBA" and not _nba_snapshot_reusable(row, record):
         return None
     captured = _aware_or_none(record.get("captured_at"))
     if captured is None or captured >= event_start:
