@@ -316,8 +316,8 @@ _held_snapshot_ids: dict[str, set[str]] = {}
 
 
 def _pregame_queue(db: Any, token: str, skip: frozenset, now: datetime
-                   ) -> tuple[list[dict[str, Any]], dict[str, int], int]:
-    """Unresolved snapshots of one route, oldest first; typed exclusions; already-scored count."""
+                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """One route's eligible snapshots, its unresolved ones oldest first, and typed exclusions."""
     sport, stat_type = token.split(":", 1)
     excluded = {"HELD_LATEST_SNAPSHOT_TIED": 0, "HELD_LATEST_SNAPSHOT_BLOCKED": 0}
     eligible = forward_runtime._eligible_snapshots(
@@ -325,7 +325,7 @@ def _pregame_queue(db: Any, token: str, skip: frozenset, now: datetime
     queue = [row for row in eligible if forward_runtime.thesis_key(row) not in skip]
     held = _held_snapshot_ids.get(token, set())
     queue.sort(key=lambda row: str(row["source_snapshot_id"]) in held)  # stable: keeps oldest first
-    return queue, excluded, len(eligible) - len(queue)
+    return eligible, queue, excluded
 
 
 def _queue_priority(token: str, queue: list[dict[str, Any]]) -> tuple:
@@ -368,7 +368,7 @@ def run_pregame_forward_scoring(
     """
     started = clock()
     routes: list[dict[str, Any]] = []
-    generic: list[tuple[str, frozenset, list[dict[str, Any]], dict[str, int], int]] = []
+    generic: list[tuple[str, frozenset, list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]] = []
     for token in tokens:
         sport, stat_type = token.split(":", 1)
         collector, _status, blocker = _collector_for(route_key(sport, stat_type))
@@ -387,13 +387,14 @@ def run_pregame_forward_scoring(
                            "can_execute": False})
     # The route whose next unresolved prop kicks off soonest, then has waited longest.
     # Counting already-scored props instead starved the routes with the most props.
-    generic.sort(key=lambda item: _queue_priority(item[0], item[2]))
+    generic.sort(key=lambda item: _queue_priority(item[0], item[3]))
 
     def over_budget() -> bool:
         return clock() - started > deadline_seconds
 
-    for token, skip, queue, excluded, already_scored in generic:
+    for token, skip, eligible, queue, excluded in generic:
         sport, stat_type = token.split(":", 1)
+        already_scored = len(eligible) - len(queue)
         if over_budget():
             routes.append({"route": token, "status": "DEFERRED_DEADLINE",
                            "skipped_captured_for_active_artifact": len(skip),
@@ -402,7 +403,8 @@ def run_pregame_forward_scoring(
         try:
             out = run_generic_forward_route(sport=sport, stat_type=stat_type, max_snapshots=max_snapshots,
                                             db=db, market_api=market_api, now=now, skip_theses=skip,
-                                            should_stop=over_budget, queue=queue)
+                                            should_stop=over_budget,
+                                            queue=queue or eligible)
         except Exception as exc:  # noqa: BLE001 - one route never blocks another
             routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
                            "can_execute": False})
@@ -439,7 +441,8 @@ def run_pregame_forward_scoring(
     backlog = {row["route"]: row["thesis_disposition"] for row in routes if "thesis_disposition" in row}
     deferred = sum(d["DEFERRED_DEADLINE"] + d["DEFERRED_ROUTE_CAP"] for d in backlog.values())
     _log.warning("%s %s", PREGAME_BACKLOG_LOG_PREFIX, json.dumps(
-        {"deferred_theses": deferred, "routes": backlog, "can_execute": False}, sort_keys=True))
+        {"deferred_theses": deferred, "routes": backlog, "can_execute": False,
+         "failed_routes": [row["route"] for row in routes if row["status"] == "FAILED"]}, sort_keys=True))
     return {
         "routes": routes,
         "deferred_theses": deferred,

@@ -398,3 +398,20 @@ def test_backlog_is_logged_for_production_verification(caplog):
     run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
     line = next(r.getMessage() for r in caplog.records if "WOW_PRIORITY_PREGAME_BACKLOG" in r.getMessage())
     assert '"NFL:RECEIVING_YARDS"' in line and '"SCORED": 1' in line and "Test Receiver" not in line
+
+
+def test_a_fully_scored_route_is_complete_not_without_snapshots():
+    db = _db(_nfl_snapshot("00000000-0000-0000-0000-00000000f801"))
+    run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    route = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)["routes"][0]
+    assert route["status"] == "COMPLETED" and route["blockers"] == []
+    assert route["thesis_disposition"]["ALREADY_SCORED"] == 1 == route["theses_total"]
+
+
+def test_a_failed_route_is_named_in_the_backlog_log(monkeypatch, caplog):
+    def boom(**_kwargs):
+        raise RuntimeError("scorer down")
+    monkeypatch.setattr("v17.prop_priority_lifecycle_runtime.run_generic_forward_route", boom)
+    run_pregame_forward_scoring(_db(_nfl_snapshot("00000000-0000-0000-0000-00000000f802")), _Market(), [NFL_ROUTE], now=NOW)
+    line = next(r.getMessage() for r in caplog.records if "WOW_PRIORITY_PREGAME_BACKLOG" in r.getMessage())
+    assert '"failed_routes": ["NFL:RECEIVING_YARDS"]' in line
