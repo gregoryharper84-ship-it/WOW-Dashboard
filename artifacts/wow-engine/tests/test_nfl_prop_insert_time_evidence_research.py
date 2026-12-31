@@ -1,4 +1,4 @@
-"""Research rule for #491: insert time as pregame proof. Fails closed, unwired."""
+"""Research for #491: support for quarantined NFL props. Fails closed, unwired."""
 from __future__ import annotations
 
 import json
@@ -17,17 +17,13 @@ from v17.prop_evidence_chronology import SCORED_AFTER_LOCK, quarantine_reasons  
 
 NAME = "nfl_prop_insert_time_evidence_research"
 REPORT = ENGINE / "data" / "nfl_prop_insert_time_evidence" / "report.json"
-WITNESSES = [
-    {"xid": "90", "created_at": "2026-12-13T16:00:00+00:00"},
-    {"xid": "110", "created_at": "2026-12-13T17:10:00+00:00"},
-    {"xid": "200", "created_at": "2026-12-13T18:30:00+00:00"},
-]
-
 
 def _row(**changes):
     # The quarantined shape: the run-start lock is earlier than the score.
     row = {
         "prediction_id": "p1", "source_snapshot_id": "s1", "prediction_xid": "100",
+        "stat_type": "RUSHING_YARDS", "direction": "MORE", "model_artifact_checksum": "c",
+        "raw_model_probability": 0.41,
         "captured_at": "2026-12-13T16:30:00+00:00", "locked_at": "2026-12-13T16:59:00+00:00",
         "model_timestamp": "2026-12-13T17:00:00+00:00", "created_at": "2026-12-13T17:00:03+00:00",
         "event_start_time": "2026-12-13T18:00:00+00:00",
@@ -36,45 +32,86 @@ def _row(**changes):
     return {**row, **changes}
 
 
-def _proposed(row, witnesses=WITNESSES):
-    return research.proposed_rule(row, research.WitnessIndex(witnesses))
+def _receipt(**changes):
+    # Saved by the scoring call itself; the database stamps lock and insert alike.
+    return _row(**{"prediction_id": "d1", "prediction_xid": "99", "locked_at": "2026-12-13T17:00:02+00:00",
+                   "created_at": "2026-12-13T17:00:02+00:00", **changes})
 
 
-def test_quarantined_shape_fails_live_rule_and_passes_proposed_rule():
+def _next(**changes):
+    return _row(**{"prediction_id": "p2", "prediction_xid": "102", "direction": "LESS",
+                   "model_timestamp": "2026-12-13T17:00:08+00:00",
+                   "created_at": "2026-12-13T17:00:09+00:00", **changes})
+
+
+def test_quarantined_row_with_both_kinds_of_support():
     assert research.live_rule(_row()) == SCORED_AFTER_LOCK
-    assert _proposed(_row()) is None
+    assert research.live_rule(_receipt()) is None
+    assert research.direct_receipt(_row(), [_receipt()])
+    assert research.next_row(_row(), _next())
 
 
-@pytest.mark.parametrize("changes, reason", [
-    ({"created_at": "2026-12-13T18:00:00+00:00"}, research.INSERT_NOT_PREGAME),
-    ({"created_at": "2026-12-13T16:59:59+00:00"}, research.SCORED_AFTER_INSERT),
-    ({"captured_at": "2026-12-13T17:00:01+00:00"}, research.SCORED_BEFORE_CAPTURE),
-    ({"captured_at": None}, research.CAPTURE_UNPROVEN),
-    ({"created_at": None}, research.CREATED_UNPROVEN),
-    ({"created_at": "2026-12-13T17:00:03"}, research.CREATED_UNPROVEN),
-    ({"snapshot_event_start_time": "2026-12-13T18:05:00+00:00"}, research.KICKOFF_MISMATCH),
-    ({"snapshot_event_start_time": None}, research.KICKOFF_MISMATCH),
-    ({"prediction_xid": None}, research.ORDER_UNPROVEN),
+def test_higher_transaction_id_that_started_pregame_is_not_proof():
+    # Review comment 8257585595, reproduced on PostgreSQL 16. Kickoff 18:00.
+    # The target begins 17:50 and first writes at 18:01, taking id 100. Another
+    # transaction begins 17:55 and first writes at 18:02, taking id 110. Both
+    # show a pregame created_at. The withdrawn rule passed this row.
+    target = _row(prediction_xid="100", created_at="2026-12-13T17:50:00+00:00")
+    other = {"xid": "110", "created_at": "2026-12-13T17:55:00+00:00"}
+    assert int(other["xid"]) > int(target["prediction_xid"])
+    assert other["created_at"] < target["event_start_time"]
+    assert not research.direct_receipt(target, [])
+    assert not research.next_row(target, research.following_rows([target]).get("p1"))
+    assert not hasattr(research, "WitnessIndex")
+
+
+@pytest.mark.parametrize("changes", [
+    {"created_at": "2026-12-13T18:00:00+00:00"},
+    {"created_at": "2026-12-13T16:59:59+00:00"},
+    {"created_at": None},
+    {"created_at": "2026-12-13T17:00:03"},
+    {"captured_at": "2026-12-13T17:00:01+00:00"},
+    {"captured_at": None},
+    {"snapshot_event_start_time": "2026-12-13T18:05:00+00:00"},
+    {"snapshot_event_start_time": None},
 ])
-def test_unproven_rows_stay_out(changes, reason):
-    assert _proposed(_row(**changes)) == reason
+def test_rows_with_times_out_of_order_get_no_support(changes):
+    late = _next(created_at="2026-12-13T17:59:00+00:00")
+    assert not research.direct_receipt(_row(**changes), [_receipt()])
+    assert not research.next_row(_row(**changes), late)
 
 
-def test_backdated_insert_time_is_caught_by_transaction_order():
-    # Written after kickoff with a pregame created_at typed in by hand.
-    assert _proposed(_row(prediction_xid="150")) == research.ORDER_UNPROVEN
+@pytest.mark.parametrize("changes", [
+    {"source_snapshot_id": "other"},
+    {"direction": "LESS"},
+    {"model_artifact_checksum": "other"},
+    {"model_artifact_checksum": None},
+    {"model_timestamp": "2026-12-13T17:00:01+00:00"},
+    {"raw_model_probability": 0.42},
+    {"locked_at": "2026-12-13T16:59:00+00:00"},
+    {"locked_at": "2026-12-13T18:00:00+00:00"},
+    {"created_at": "2026-12-13T17:00:04+00:00"},
+    {"prediction_xid": "101"},
+    {"event_start_time": "2026-12-13T21:00:00+00:00", "snapshot_event_start_time": "2026-12-13T21:00:00+00:00"},
+])
+def test_receipt_must_be_the_same_score_saved_first_and_pass_the_live_rule(changes):
+    assert not research.direct_receipt(_row(), [_receipt(**changes)])
 
 
-def test_no_later_transaction_means_unproven():
-    assert _proposed(_row(prediction_xid="500")) == research.ORDER_UNPROVEN
+@pytest.mark.parametrize("changes", [
+    {"created_at": "2026-12-13T18:00:00+00:00"},
+    {"created_at": "2026-12-13T17:00:03+00:00"},
+    {"created_at": None},
+    {"prediction_xid": "98"},
+])
+def test_next_row_must_begin_later_and_before_kickoff(changes):
+    assert not research.next_row(_row(), _next(**changes))
 
 
-def test_updated_witness_cannot_vouch_for_a_late_row():
-    # An UPDATE leaves the old created_at on a row that now has a high id.
-    updated = {"xid": "250", "created_at": "2026-12-13T12:00:00+00:00"}
-    index = research.WitnessIndex([*WITNESSES, updated])
-    assert index.dropped == 1
-    assert research.proposed_rule(_row(prediction_xid="210"), index) == research.ORDER_UNPROVEN
+def test_next_row_comes_only_from_the_same_run_and_market():
+    rows = [_row(), _next(locked_at="2026-12-13T16:59:30+00:00"),
+            _next(prediction_id="p3", stat_type="ANYTIME_TD"), _next(prediction_id="p4", prediction_xid="105")]
+    assert research.following_rows(rows)["p1"]["prediction_id"] == "p4"
 
 
 def test_live_rule_copy_agrees_with_the_deployed_rule():
@@ -101,7 +138,7 @@ def test_leakage_check_reports_the_games_own_result():
         "blend_weight_fitted": 0.9, "max_abs_z_for_coverage": 6.0,
     }
     snapshot = {"source_timestamps": {}, "game_log": [0.0] * 9 + [1.0], "box_score_log": games}
-    row = _row(event_id="2026_14_C_D", player="P", stat_type="ANYTIME_TD", line=0.5, direction="MORE",
+    row = _row(event_id="2026_14_C_D", player="P", stat_type="ANYTIME_TD", line=0.5,
                snapshot_xid="80", outcome_xid="300", outcome_created_at="2026-12-14T05:00:00+00:00",
                model_artifact_version="V1", model_artifact_checksum="c")
     row["raw_model_probability"] = research.replay_probability(row, snapshot, payload)
@@ -122,6 +159,7 @@ def test_report_reconciles_and_claims_no_eligibility():
         assert counts["settled_props"] == sum(v for k, v in counts.items() if k != "settled_props")
     markets = [v for k, v in report["settled_props"].items() if k != "ALL"]
     assert sum(m["settled_props"] for m in markets) == report["settled_props"]["ALL"]["settled_props"] == 1349
+    assert report["status"] == "SENSITIVITY_ANALYSIS_ONLY"
     assert report["eligibility_changed"] is report["certification_performed"] is report["can_execute"] is False
 
 

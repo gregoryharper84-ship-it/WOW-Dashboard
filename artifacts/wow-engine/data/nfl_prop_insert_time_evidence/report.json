@@ -4,10 +4,10 @@
   "eligibility_changed": false,
   "input_sha256": {
     "artifacts.json": "4cb342ef9f63a5c6591ef4c85bbd2c881862e44c53d88cb6162da547f36f0744",
+    "direct_receipts.json": "6b21b264f1fbf7e57b2bbc64b6912b69986f44c542b6e7d1f6e18f5eef36fa92",
     "games.csv": "6e3f9d0d2a2016c391e12a98f9a4de28228dece712f418ee9d38778504fd6424",
     "predictions.json": "63832d9a69ef48b8313a860691fed709545a2abe9bfb0c0af55f1ec297790ce5",
-    "snapshots.json": "e95dc7eb2ca439563ea2ff6ccef5effbff211fe0a809322110ad1f094f16e250",
-    "witnesses.json": "f35c257b8f88cc7e5ffb5fab33efba59c95cb692171c6edb8b0a6efc1e0a16e6"
+    "snapshots.json": "e95dc7eb2ca439563ea2ff6ccef5effbff211fe0a809322110ad1f094f16e250"
   },
   "kickoff_against_nflverse": {
     "different_kickoff": 0,
@@ -31,65 +31,62 @@
     }
   },
   "rows": {
+    "direct_receipts": 4913,
     "exported": 3609,
     "no_outcome": 490,
     "settled": 2753,
     "void": 366
   },
   "scope": "NFL forward rows, WOW_PROP_FITTED_MODEL_V1, kickoff before 2026-12-31",
-  "seconds_from_insert_to_kickoff": {
+  "seconds_from_insert_start_to_kickoff": {
     "smallest": 175.954185
   },
   "settled_props": {
     "ALL": {
-      "live_only": 0,
-      "pass_both": 11,
-      "pass_neither": 1,
-      "proposed_only": 1337,
+      "passes_live_rule": 11,
+      "quarantined_both": 1069,
+      "quarantined_direct_receipt_only": 1,
+      "quarantined_next_row_only": 268,
+      "quarantined_no_support": 0,
       "settled_props": 1349
     },
     "ANYTIME_TD": {
-      "live_only": 0,
-      "pass_both": 0,
-      "pass_neither": 0,
-      "proposed_only": 475,
+      "passes_live_rule": 0,
+      "quarantined_both": 352,
+      "quarantined_direct_receipt_only": 0,
+      "quarantined_next_row_only": 123,
+      "quarantined_no_support": 0,
       "settled_props": 475
     },
     "PASSING_YARDS": {
-      "live_only": 0,
-      "pass_both": 1,
-      "pass_neither": 0,
-      "proposed_only": 116,
+      "passes_live_rule": 1,
+      "quarantined_both": 108,
+      "quarantined_direct_receipt_only": 1,
+      "quarantined_next_row_only": 7,
+      "quarantined_no_support": 0,
       "settled_props": 117
     },
     "RECEIVING_YARDS": {
-      "live_only": 0,
-      "pass_both": 7,
-      "pass_neither": 1,
-      "proposed_only": 437,
+      "passes_live_rule": 7,
+      "quarantined_both": 339,
+      "quarantined_direct_receipt_only": 0,
+      "quarantined_next_row_only": 99,
+      "quarantined_no_support": 0,
       "settled_props": 445
     },
     "RUSHING_YARDS": {
-      "live_only": 0,
-      "pass_both": 3,
-      "pass_neither": 0,
-      "proposed_only": 309,
+      "passes_live_rule": 3,
+      "quarantined_both": 270,
+      "quarantined_direct_receipt_only": 0,
+      "quarantined_next_row_only": 39,
+      "quarantined_no_support": 0,
       "settled_props": 312
     }
   },
-  "settled_rows_by_reason": {
-    "live": {
-      "MODEL_SCORED_AFTER_LOCK": 2735,
-      "PASS": 18
-    },
-    "proposed": {
-      "PASS": 2751,
-      "TRANSACTION_ORDER_UNPROVEN": 2
-    }
+  "settled_rows_live_rule": {
+    "MODEL_SCORED_AFTER_LOCK": 2735,
+    "PASS": 18
   },
-  "transaction_order": {
-    "created_at_out_of_order_with_transaction_id": 0,
-    "witnesses_dropped_as_out_of_step": 0,
-    "witnesses_used": 26341
-  }
+  "status": "SENSITIVITY_ANALYSIS_ONLY",
+  "withdrawn_method": "HIGHER_TRANSACTION_ID_WITNESS_IS_NOT_PROOF"
 }

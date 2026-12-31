@@ -1,23 +1,28 @@
-"""Research only (#491): can database insert time prove an NFL prop was pregame?
+"""Research only (#491): what shows that a quarantined NFL prop was pregame?
 
-Compares the live chronology rule with a proposed one on exported rows. Nothing
-in the runtime imports this file. It reads files, writes one report, and never
+A sensitivity analysis on exported rows. No row it finds is accepted, eligible or
+prospective evidence. Nothing in the runtime imports this file, and it never
 touches the database, the quarantine, a threshold or a stored row.
 
 Live rule (v17/prop_evidence_chronology.py, unchanged):
     captured_at <= model_timestamp <= locked_at < event_start_time
-Proposed rule, for review only:
-    captured_at <= model_timestamp <= created_at < event_start_time, where the
-    snapshot states the same kickoff AND transaction order backs created_at.
 
-``created_at`` alone is not enough. It defaults to PostgreSQL ``now()``, which is
-when the transaction STARTED, and a privileged writer could supply any value.
+Withdrawn: an earlier version trusted another transaction with a higher id that
+STARTED before kickoff. That proves nothing. PostgreSQL fixes now() when a
+transaction starts but assigns its id at its first write, so both writes can
+happen after kickoff (review comment 8257585595, reproduced on PostgreSQL 16).
+
+Two kinds of support are counted instead. Both rest on the order in which one
+client sent its requests, which the code shows and the database does not record:
+    DIRECT_RECEIPT  the scoring call saved its own receipt, which passes the LIVE
+                    rule unchanged, and returned before the collector's row began.
+    NEXT_ROW        the collector began its next row of the same run before
+                    kickoff, which it does only after this row was saved.
 can_execute=false.
 """
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_right
 from collections import Counter, defaultdict
 import csv
 from datetime import datetime, timezone
@@ -25,7 +30,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -35,16 +40,16 @@ if str(ENGINE) not in sys.path:
 import nfl_prop_model_adapter as adapter  # noqa: E402
 from v17.prop_evidence_chronology import (  # noqa: E402
     CAPTURE_UNPROVEN,
+    SCORED_AFTER_LOCK,
     SCORED_BEFORE_CAPTURE,
     _aware,
     lock_order_blocker,
 )
 
-CREATED_UNPROVEN = "INSERT_TIME_UNPROVEN"
-SCORED_AFTER_INSERT = "MODEL_SCORED_AFTER_INSERT"
-INSERT_NOT_PREGAME = "INSERT_NOT_PREGAME"
-KICKOFF_MISMATCH = "SNAPSHOT_KICKOFF_MISMATCH"
-ORDER_UNPROVEN = "TRANSACTION_ORDER_UNPROVEN"
+DIRECT_RECEIPT = "DIRECT_RECEIPT"
+NEXT_ROW = "NEXT_ROW"
+RECEIPT_MATCH = ("source_snapshot_id", "direction", "model_artifact_checksum", "model_timestamp",
+                 "event_start_time")
 REPLAY_TOLERANCE = 1e-9
 
 
@@ -59,52 +64,51 @@ def live_rule(row: Mapping[str, Any]) -> str | None:
     return SCORED_BEFORE_CAPTURE if captured > _aware(row["model_timestamp"]) else None
 
 
-class WitnessIndex:
-    """Earliest start time among other transactions that took a higher id."""
-
-    def __init__(self, witnesses: Iterable[Mapping[str, Any]]) -> None:
-        pairs = sorted((int(w["xid"]), _aware(w["created_at"])) for w in witnesses)
-        # An UPDATE gives an old row a new, high id. Such a row would vouch for
-        # a time it did not witness, so drop anything out of step with the rows
-        # that took lower ids.
-        self.dropped = 0
-        kept: list[tuple[int, datetime]] = []
-        newest: datetime | None = None
-        for xid, created in pairs:
-            if created is None or (newest is not None and created < newest):
-                self.dropped += 1
-                continue
-            kept.append((xid, created))
-            newest = created
-        self._ids = [xid for xid, _ in kept]
-        self._times = [created for _, created in kept]
-
-    def next_after(self, xid: int) -> datetime | None:
-        index = bisect_right(self._ids, xid)
-        return self._times[index] if index < len(self._ids) else None
-
-
-def proposed_rule(row: Mapping[str, Any], witnesses: WitnessIndex) -> str | None:
+def _times_in_order(row: Mapping[str, Any]) -> bool:
+    """Capture, score, insert start, kickoff; the snapshot states the same kickoff."""
     captured, scored = _aware(row.get("captured_at")), _aware(row.get("model_timestamp"))
     created, start = _aware(row.get("created_at")), _aware(row.get("event_start_time"))
-    if captured is None:
-        return CAPTURE_UNPROVEN
-    if scored is None or created is None or start is None:
-        return CREATED_UNPROVEN
-    if _aware(row.get("snapshot_event_start_time")) != start:
-        return KICKOFF_MISMATCH
-    if captured > scored:
-        return SCORED_BEFORE_CAPTURE
-    if scored > created:
-        return SCORED_AFTER_INSERT
-    if created >= start:
-        return INSERT_NOT_PREGAME
-    try:
-        witness = witnesses.next_after(int(row["prediction_xid"]))
-    except (KeyError, TypeError, ValueError):
-        return ORDER_UNPROVEN
-    # The witness took its id after this row did, and it began before kickoff.
-    return None if witness is not None and witness < start else ORDER_UNPROVEN
+    if None in (captured, scored, created, start):
+        return False
+    return captured <= scored <= created < start and _aware(row.get("snapshot_event_start_time")) == start
+
+
+def direct_receipt(row: Mapping[str, Any], receipts: Sequence[Mapping[str, Any]]) -> bool:
+    """The same score's own receipt passes the live rule and was saved first."""
+    if not _times_in_order(row):
+        return False
+    return any(
+        all(receipt.get(k) is not None and receipt.get(k) == row.get(k) for k in RECEIPT_MATCH)
+        and float(receipt["raw_model_probability"]) == float(row["raw_model_probability"])
+        and _times_in_order(receipt) and live_rule(receipt) is None
+        and _aware(receipt["created_at"]) < _aware(row["created_at"])
+        and int(receipt["prediction_xid"]) < int(row["prediction_xid"])
+        for receipt in receipts
+    )
+
+
+def next_row(row: Mapping[str, Any], following: Mapping[str, Any] | None) -> bool:
+    """The next row of the same collector run began before this row's kickoff."""
+    if following is None or not _times_in_order(row):
+        return False
+    began = _aware(following.get("created_at"))
+    return (began is not None
+            and _aware(row["created_at"]) < began < _aware(row["event_start_time"])
+            and int(row["prediction_xid"]) < int(following["prediction_xid"]))
+
+
+def following_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """Each row's successor in its run. The old lock is the run start, so it names
+    the run; routes ran in parallel, so the market is part of the name."""
+    runs: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for row in rows:
+        if lock_order_blocker(row) == SCORED_AFTER_LOCK:
+            runs[(str(row["stat_type"]), str(row["locked_at"]))].append(row)
+    successors: dict[str, Mapping[str, Any]] = {}
+    for run in runs.values():
+        run.sort(key=lambda r: int(r["prediction_xid"]))
+        successors.update({a["prediction_id"]: b for a, b in zip(run, run[1:])})
+    return successors
 
 
 def thesis(row: Mapping[str, Any]) -> tuple[str, str, str, float]:
@@ -172,50 +176,54 @@ def kickoffs(path: Path) -> dict[str, datetime]:
         }
 
 
-def reconcile(rows: Sequence[Mapping[str, Any]], live: Mapping[str, str | None],
-              proposed: Mapping[str, str | None]) -> dict[str, Any]:
-    """Count settled props. A prop passes when at least one stored row passes."""
-    groups: dict[tuple[str, str, str, float], list[str]] = defaultdict(list)
+def reconcile(rows: Sequence[Mapping[str, Any]], support: Mapping[str, set[str]]) -> dict[str, Any]:
+    """Put every settled prop in exactly one cell. One supporting row is enough."""
+    groups: dict[tuple[str, str, str, float], set[str]] = defaultdict(set)
     for row in rows:
         if settled(row):
-            groups[thesis(row)].append(row["prediction_id"])
+            groups[thesis(row)] |= support[row["prediction_id"]]
     out: dict[str, Counter[str]] = defaultdict(Counter)
-    for key, ids in groups.items():
-        a, b = any(live[i] is None for i in ids), any(proposed[i] is None for i in ids)
-        cell = {(True, True): "pass_both", (True, False): "live_only",
-                (False, True): "proposed_only", (False, False): "pass_neither"}[(a, b)]
+    for key, found in groups.items():
+        cell = ("passes_live_rule" if "LIVE" in found
+                else "quarantined_both" if {DIRECT_RECEIPT, NEXT_ROW} <= found
+                else "quarantined_direct_receipt_only" if DIRECT_RECEIPT in found
+                else "quarantined_next_row_only" if NEXT_ROW in found
+                else "quarantined_no_support")
         for market in (key[2], "ALL"):
             out[market]["settled_props"] += 1
             out[market][cell] += 1
-    names = ("settled_props", "pass_both", "proposed_only", "live_only", "pass_neither")
+    names = ("settled_props", "passes_live_rule", "quarantined_both", "quarantined_direct_receipt_only",
+             "quarantined_next_row_only", "quarantined_no_support")
     return {market: {name: counts[name] for name in names} for market, counts in sorted(out.items())}
 
 
-def build_report(predictions: Sequence[dict[str, Any]], snapshots: Sequence[dict[str, Any]],
-                 artifacts: Sequence[dict[str, Any]], witnesses: Sequence[dict[str, Any]],
+def build_report(predictions: Sequence[dict[str, Any]], receipts: Sequence[dict[str, Any]],
+                 snapshots: Sequence[dict[str, Any]], artifacts: Sequence[dict[str, Any]],
                  schedule: Mapping[str, datetime]) -> dict[str, Any]:
-    index = WitnessIndex(witnesses)
-    live = {r["prediction_id"]: live_rule(r) for r in predictions}
-    proposed = {r["prediction_id"]: proposed_rule(r, index) for r in predictions}
+    by_snapshot: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for receipt in receipts:
+        by_snapshot[(receipt["source_snapshot_id"], receipt["direction"])].append(receipt)
+    successors = following_rows(predictions)
+    support: dict[str, set[str]] = {}
+    for row in predictions:
+        found = {"LIVE"} if live_rule(row) is None else set()
+        if direct_receipt(row, by_snapshot[(row["source_snapshot_id"], row["direction"])]):
+            found.add(DIRECT_RECEIPT)
+        if next_row(row, successors.get(row["prediction_id"])):
+            found.add(NEXT_ROW)
+        support[row["prediction_id"]] = found
     graded = [r for r in predictions if settled(r)]
-    order = sorted(predictions, key=lambda r: int(r["prediction_xid"]))
     margins = [(_aware(r["event_start_time"]) - _aware(r["created_at"])).total_seconds() for r in graded]
     return {
         "scope": "NFL forward rows, WOW_PROP_FITTED_MODEL_V1, kickoff before 2026-12-31",
-        "rows": {"exported": len(predictions), "settled": len(graded),
+        "status": "SENSITIVITY_ANALYSIS_ONLY",
+        "withdrawn_method": "HIGHER_TRANSACTION_ID_WITNESS_IS_NOT_PROOF",
+        "rows": {"exported": len(predictions), "direct_receipts": len(receipts), "settled": len(graded),
                  "void": sum(r.get("void") is True for r in predictions),
                  "no_outcome": sum(r.get("outcome_xid") is None for r in predictions)},
-        "settled_props": reconcile(predictions, live, proposed),
-        "settled_rows_by_reason": {
-            "live": dict(sorted(Counter(str(live[r["prediction_id"]] or "PASS") for r in graded).items())),
-            "proposed": dict(sorted(Counter(str(proposed[r["prediction_id"]] or "PASS") for r in graded).items())),
-        },
-        "transaction_order": {
-            "created_at_out_of_order_with_transaction_id": sum(
-                _aware(a["created_at"]) > _aware(b["created_at"]) for a, b in zip(order, order[1:])),
-            "witnesses_used": len(index._ids), "witnesses_dropped_as_out_of_step": index.dropped,
-        },
-        "seconds_from_insert_to_kickoff": {"smallest": min(margins)},
+        "settled_props": reconcile(predictions, support),
+        "settled_rows_live_rule": dict(sorted(Counter(str(live_rule(r) or "PASS") for r in graded).items())),
+        "seconds_from_insert_start_to_kickoff": {"smallest": min(margins)},
         "kickoff_against_nflverse": {
             "rows_checked": len(graded),
             "no_schedule_row": sum(r["event_id"] not in schedule for r in graded),
@@ -234,7 +242,7 @@ def main() -> None:
     parser.add_argument("inputs", type=Path, help="folder with the exports named in the .sql file")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    names = ("predictions", "snapshots", "artifacts", "witnesses")
+    names = ("predictions", "direct_receipts", "snapshots", "artifacts")
     loaded = [json.loads((args.inputs / f"{name}.json").read_text()) for name in names]
     report = build_report(*loaded, kickoffs(args.inputs / "games.csv"))
     report["input_sha256"] = {
