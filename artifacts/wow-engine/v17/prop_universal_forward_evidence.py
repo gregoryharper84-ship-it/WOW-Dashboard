@@ -849,8 +849,11 @@ def run_generic_forward_route(
     should_stop: Callable[[], bool] | None = None,
     source_snapshot_id: str | None = None,
     queue: list[dict[str, Any]] | None = None,
+    captured_sides: frozenset[tuple[tuple[str, str, str, str], str]] = frozenset(),
 ) -> dict[str, Any]:
     # queue: eligible snapshots the caller already read and ordered.
+    # captured_sides: receipts the active artifact already has, e.g. one side of a
+    # prop whose run was cut off. They are reused, never scored again.
     # skip_theses: theses the caller knows are already captured for the active
     # artifact, so a bounded run moves on to unscored theses instead of
     # rescoring the soonest ones. Empty by default (unchanged behaviour).
@@ -894,7 +897,7 @@ def run_generic_forward_route(
                 snapshot["opponent"] = snapshot.get("opponent") or role.get("opponent")
     if skip_theses or queue is not None:
         snapshots = [row for row in snapshots if thesis_key(row) not in skip_theses][:max_snapshots]
-    existing = _existing_thesis_directions(db, sport, stat_type)
+    existing = set(_existing_thesis_directions(db, sport, stat_type)) | captured_sides
     rows: list[dict[str, Any]] = []
     for index, snapshot in enumerate(snapshots):
         # A caller budget stops between snapshots; the rest stay for the next run.
