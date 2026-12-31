@@ -802,6 +802,10 @@ jobs:
           SOURCE_SHA: ${{ needs.adoption-readonly-preflight.outputs.source_sha }}
           WOW_CAN_EXECUTE: "false"
           WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_LEASE_GROUP: GLOBAL
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
         run: |
           set -euo pipefail
           # Recheck bounded WIP and existing replay INSIDE the original

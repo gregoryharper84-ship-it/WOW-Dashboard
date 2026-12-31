@@ -265,7 +265,9 @@ def test_claude_empty_queue_guard_executes(tmp_path):
 
 
 def test_claude_no_action_is_not_inference_or_delivery():
-    workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
+    from tests.worker_workflow_view import resolved_text
+    workflow = resolved_text(Path(__file__).resolve().parents[2]
+                             / ".github/workflows/wow-v17-claude-engineering-worker.yml")
     assert "if: steps.selection.outputs.mode == 'CHECK_TARGET'" in workflow
     admission = workflow.split("- name: Recheck anthropic provider breaker under the global writer mutex", 1)[1].split("- name: Deterministic repair lane", 1)[0]
     assert admission.index('== "NO_ACTION"') < admission.index('engineering_provider_worker_admission.py')

@@ -9,20 +9,52 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
+import time
+import uuid
 from pathlib import Path
+
+# Safe under `python -I` on Python 3.11+: adds ONLY the trusted script directory
+# ($RUNNER_TEMP/wow-writer-admission), never cwd or candidate repo paths.
+_TRUSTED_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_TRUSTED_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_TRUSTED_SCRIPT_DIR))
 
 try:
     from .engineering_fenced_writer import (
-        REPO, FencingHold, Gateway, GitHubAppWriter, Intent, SupabaseRpcStore,
+        GROUP, REPO, FencingHold, Gateway, GitHubAppWriter, Intent, store_from_env,
+    )
+    from .engineering_writer_admission import (
+        AdmissionError, TRUSTED_WORKFLOWS, canonical_owner,
     )
 except ImportError:  # trusted direct-script Actions invocation
     from engineering_fenced_writer import (
-        REPO, FencingHold, Gateway, GitHubAppWriter, Intent, SupabaseRpcStore,
+        GROUP, REPO, FencingHold, Gateway, GitHubAppWriter, Intent, store_from_env,
     )
+    from engineering_writer_admission import (
+        AdmissionError, TRUSTED_WORKFLOWS, canonical_owner,
+    )
+
+
+def _git_inert(repo_dir: Path, *git_args: str) -> subprocess.CompletedProcess[str]:
+    """Run git against candidate repo_dir without changing Python's cwd or executing repo hooks."""
+    resolved = repo_dir.resolve()
+    cwd = Path.cwd().resolve()
+    if cwd == resolved or resolved in cwd.parents:
+        raise RuntimeError("PRIVILEGED_CLI_CANDIDATE_CWD_FORBIDDEN")
+    cmd = [
+        "git", "-C", str(resolved),
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "protocol.ext.allow=never",
+        *git_args,
+    ]
+    return subprocess.run(cmd, check=True, text=True, capture_output=True)
 
 
 def receipt_identity(path: Path, env: dict) -> tuple[int, str, int, str]:
     try:
+        expected_owner = canonical_owner(env)
         items = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(items, list) or len(items) != 1:
             raise ValueError("one canonical lease receipt required")
@@ -31,18 +63,31 @@ def receipt_identity(path: Path, env: dict) -> tuple[int, str, int, str]:
         owner = row["owner_id"]
         epoch = row["epoch"]
         group = env["WOW_ENGINEERING_LEASE_GROUP"]
-        run = env["GITHUB_RUN_ID"]
-        attempt = env["GITHUB_RUN_ATTEMPT"]
         if (type(incident) is not int or incident <= 0 or
                 type(epoch) is not int or epoch <= 0 or
-                not isinstance(owner, str) or
-                not owner.startswith(f"github-actions:{run}:{attempt}:") or
-                len(owner) > 256 or
-                not isinstance(group, str) or not group):
+                owner != expected_owner or
+                not isinstance(group, str) or not GROUP.fullmatch(group) or
+                row.get("lease_group") != group):
             raise ValueError("untrusted actor or lease identity")
         return incident, owner, epoch, group
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AdmissionError):
         raise FencingHold("WRITER_LEASE_RECEIPT_UNVERIFIED") from None
+
+
+def worker_mutation_id(incident: int, owner: str, epoch: int, group: str,
+                       operation: str, branch: str, sha: str,
+                       source_pr: int | None = None, source_sha: str = "",
+                       repair_pr: int | None = None, repair_sha: str = "") -> str:
+    """Deterministic retry identity for one exact worker mutation attempt."""
+    material = "|".join((
+        f"incident={incident}", f"owner={owner}", f"epoch={epoch}", f"group={group}",
+        f"operation={operation}", f"branch={branch}", f"sha={sha}",
+        f"source_pr={source_pr if source_pr is not None else ''}",
+        f"source_sha={source_sha}",
+        f"repair_pr={repair_pr if repair_pr is not None else ''}",
+        f"repair_sha={repair_sha}",
+    ))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "wow-worker-mutation:" + material))
 
 
 def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
@@ -50,7 +95,7 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
     # This can never be invoked as provider-supplied code or on a PR checkout.
     if (env.get("GITHUB_REPOSITORY") != REPO
             or env.get("GITHUB_REF") != "refs/heads/main"
-            or env.get("GITHUB_WORKFLOW") != "wow-v17-engineering-auto-repair"
+            or env.get("GITHUB_WORKFLOW") not in TRUSTED_WORKFLOWS
             or env.get("WOW_CAN_EXECUTE") != "false"
             or env.get("WOW_DRY_RUN_ONLY") != "true"):
         raise FencingHold("UNTRUSTED_ENGINEERING_WORKFLOW_CONTEXT")
@@ -59,14 +104,18 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
     if not app or not readonly or app == readonly:
         raise FencingHold("INDEPENDENT_APP_WRITE_IDENTITY_REQUIRED")
     incident, owner, epoch, group = receipt_identity(Path(args.receipt), env)
+    expected_incident = getattr(args, "expected_incident", None)
+    if expected_incident is not None:
+        if (type(expected_incident) is not int or expected_incident <= 0
+                or expected_incident != incident):
+            raise FencingHold("LEASE_RECEIPT_INCIDENT_MISMATCH")
     if args.operation == "CLOSE_EPOCH":
         if any(getattr(args, field, "") for field in (
-                "mutation_id", "branch", "sha", "payload_file", "source_pr", "source_sha")):
+                "mutation_id", "branch", "sha", "payload_file", "source_pr", "source_sha",
+                "repair_pr", "repair_sha", "non_draft")):
             raise FencingHold("EPOCH_CLOSE_MUTATION_ARGUMENTS_FORBIDDEN")
         if store is None:
-            store = SupabaseRpcStore(env.get("SUPABASE_URL", ""),
-                                    env.get("SUPABASE_SERVICE_ROLE_KEY", ""),
-                                    env.get("WOW_ENGINEERING_SUPABASE_PROJECT_ID", ""))
+            store = store_from_env(env)
         status = store.close_epoch(incident, owner, epoch, group)
         if status not in {"DRAINED", "DRAINING"}:
             raise FencingHold("WRITER_EPOCH_CLOSE_DENIED")
@@ -80,48 +129,79 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
     elif args.payload_file:
         raise FencingHold("NON_PR_BODY_FORBIDDEN")
     source_pr = getattr(args, "source_pr", 0) or None
-    source_sha = getattr(args, "source_sha", "")
+    source_sha = getattr(args, "source_sha", "") or ""
     if (source_pr is None) != (not bool(source_sha)):
         raise FencingHold("SOURCE_REPLAY_IDENTITY_INCOMPLETE")
-    intent = Intent(args.mutation_id, incident, owner, epoch, group,
+    repair_pr = getattr(args, "repair_pr", 0) or None
+    repair_sha = getattr(args, "repair_sha", "") or ""
+    if (repair_pr is None) != (not bool(repair_sha)):
+        raise FencingHold("REPAIR_PROVENANCE_INCOMPLETE")
+    non_draft = bool(getattr(args, "non_draft", False))
+    if non_draft and args.operation != "CREATE_PR":
+        raise FencingHold("NON_PR_DRAFT_ARGUMENT_FORBIDDEN")
+    mutation_id = getattr(args, "mutation_id", "") or worker_mutation_id(
+        incident, owner, epoch, group, args.operation, args.branch, args.sha,
+        source_pr, source_sha, repair_pr, repair_sha)
+    intent = Intent(mutation_id, incident, owner, epoch, group,
                     args.operation, args.branch, args.sha, payload,
                     source_pr=source_pr, source_sha=source_sha,
-                    draft=(source_pr is None))
+                    draft=False if (source_pr is not None or non_draft) else True,
+                    repair_pr=repair_pr, repair_sha=repair_sha)
     intent.validate()
-    if args.operation == "PUSH_REF" and github is None:
-        # A deterministic local checkout failure must never create a durable
-        # PENDING remote reservation; record it before reserving in the DB.
-        import subprocess
-        try:
-            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-            remote = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip()
-        except (OSError, subprocess.CalledProcessError):
-            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED") from None
-        if sha != args.sha or remote not in {
-                f"https://github.com/{REPO}", f"https://github.com/{REPO}.git"}:
-            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED")
     if store is None:
-        store = SupabaseRpcStore(env.get("SUPABASE_URL", ""),
-                                env.get("SUPABASE_SERVICE_ROLE_KEY", ""),
-                                env.get("WOW_ENGINEERING_SUPABASE_PROJECT_ID", ""))
+        store = store_from_env(env)
     if github is None:
-        github = GitHubAppWriter(app)
+        github = GitHubAppWriter(app, repo_dir=getattr(args, "repo_dir", None))
     return Gateway(store, github).deliver(intent)
+
+
+MUTATION_RECONCILE_RETRY_CODES = frozenset({
+    "GITHUB_MUTATION_OUTCOME_UNKNOWN",
+    "MUTATION_CONFIRMATION_UNVERIFIED",
+    "LEASE_STORE_UNAVAILABLE",
+    "LEASE_STORE_INVALID_RESPONSE",
+})
+
+
+def deliver_with_recovery(args, env: dict | None = None, *, store=None, github=None,
+                          sleep=time.sleep) -> str:
+    """Bounded same-owner reconcile retry; never repeats an ambiguous write.
+
+    A second deliver() with the same deterministic identity observes
+    PENDING/CONFIRMED and is readback-only. CLOSE_EPOCH is never retried.
+    """
+    if args.operation == "CLOSE_EPOCH":
+        return deliver(args, env, store=store, github=github)
+    try:
+        return deliver(args, env, store=store, github=github)
+    except FencingHold as err:
+        if str(err) not in MUTATION_RECONCILE_RETRY_CODES:
+            raise
+        sleep(2)
+        return deliver(args, env, store=store, github=github)
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--receipt", required=True)
     p.add_argument("--mutation-id", default="")
-    p.add_argument("--operation", required=True, choices=["CREATE_BRANCH","PUSH_REF","CREATE_PR","CLOSE_EPOCH"])
+    p.add_argument("--operation", required=True, choices=["CREATE_BRANCH","PUSH_REF","CREATE_PR","REPAIR_REF","CLOSE_EPOCH"])
     p.add_argument("--branch", default="")
     p.add_argument("--sha", default="")
     p.add_argument("--payload-file", default="")
     p.add_argument("--source-pr", type=int, default=0)
     p.add_argument("--source-sha", default="")
+    p.add_argument("--repair-pr", type=int, default=0)
+    p.add_argument("--repair-sha", default="")
+    p.add_argument("--expected-incident", type=int, default=None)
+    p.add_argument("--repo-dir", type=Path, default=None)
+    p.add_argument("--non-draft", action="store_true")
     args = p.parse_args()
+    if args.operation in {"PUSH_REF", "REPAIR_REF"} and args.repo_dir is None:
+        print("::error::FENCED_MUTATION_REPO_DIR_REQUIRED")
+        raise SystemExit(1)
     try:
-        status = deliver(args)
+        status = deliver_with_recovery(args)
     except FencingHold as err:
         print(f"::error::{err}")
         raise SystemExit(1) from None

@@ -387,7 +387,13 @@ def test_provider_worker_checkout_is_pinned_before_credential_mint() -> None:
         checkout = "Checkout exact dispatch SHA (no persisted credential)"
         stale_guard = "Reject stale queued worker before credential mint"
         credential = "Mint wow-engineering App token"
-        assert text.count(checkout) == 1
+        # One checkout for each job, every one pinned to the dispatched commit.
+        jobs = yaml.safe_load(text)["jobs"]
+        assert text.count(checkout) == len(jobs)
+        for job in jobs.values():
+            assert job["steps"][0]["name"] == checkout
+            assert job["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+            assert job["steps"][0]["with"]["persist-credentials"] is False
         assert text.count(stale_guard) == 1
         assert text.index(checkout) < text.index(stale_guard) < text.index(credential)
         pre_credentials = text[text.index(checkout):text.index(credential)]

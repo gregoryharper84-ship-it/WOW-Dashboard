@@ -13,6 +13,9 @@ import json
 import sys
 from pathlib import Path
 
+from tests.worker_workflow_view import resolved_text
+
+
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "artifacts/wow-engine/v17/engineering_inference_independence.py"
 FAILOVER_PATH = ROOT / "artifacts/wow-engine/v17/engineering_provider_failover.py"
@@ -205,7 +208,7 @@ def test_cli_writes_receipt_and_github_outputs_and_holds_unverified(tmp_path):
 
 
 def test_every_inference_stage_is_gated_on_available_routing():
-    steps = _steps(WORKFLOW.read_text())
+    steps = _steps(resolved_text(WORKFLOW))
     gate = "steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'"
     for name in INFERENCE_STEPS:
         assert name in steps, name
@@ -213,7 +216,7 @@ def test_every_inference_stage_is_gated_on_available_routing():
 
 
 def test_claude_fallback_worker_uses_the_same_inference_independence():
-    steps = _steps(CLAUDE_WORKFLOW.read_text())
+    steps = _steps(resolved_text(CLAUDE_WORKFLOW))
     gate = "steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'"
     for name in (
         "Engineering Lead agent",
@@ -268,7 +271,7 @@ def test_lead_normalization_cannot_run_without_a_lead_result():
 
 
 def test_survival_heartbeat_is_safe_hold_with_released_lease():
-    heartbeat = _steps(WORKFLOW.read_text())["Persist dual-stream heartbeat and receipt"]
+    heartbeat = _steps(resolved_text(WORKFLOW))["Persist dual-stream heartbeat and receipt"]
     assert "INFERENCE_MODE: ${{ steps.provider_admission.outputs.mode }}" in heartbeat
     assert 'release_on_survival' not in heartbeat
     assert "RELEASED_ON_SURVIVAL" in heartbeat

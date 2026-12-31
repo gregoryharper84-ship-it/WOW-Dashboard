@@ -367,6 +367,11 @@ def main() -> int:
         _must(os.getenv("WOW_CAN_EXECUTE", "false").lower() == "false"
               and os.getenv("WOW_DRY_RUN_ONLY", "true").lower() == "true",
               "AMRT_EXECUTION_GOVERNANCE_INVALID")
+        # The worker's trusted admission job runs CYCLE (admission check and
+        # guidance for the agents, no ledger write); its delivery job runs RECORD
+        # just before the source write. Without a phase both run, in one job.
+        phase = os.getenv("AMRT_PHASE", "")
+        _must(phase in ("", "CYCLE", "RECORD"), "AMRT_PHASE_INVALID")
         issue_number = os.getenv("AMRT_SELECTED_INCIDENT", "").strip()
         # A non-AMRT incident follows the existing engineering workflow,
         # not a second specialist dispatch path.
@@ -387,7 +392,15 @@ def main() -> int:
             Path("artifacts/wow-engine/v17/.agent-handoff/lease.json").read_text()
         )
         token = os.environ["GH_TOKEN"]
-        results = run_worker_handoffs(
+        if phase == "CYCLE":
+            admitted_context(
+                manifest=manifest, issue_number=issue_number,
+                issue=github_read(f"/repos/{REPO}/issues/{issue_number}", token),
+                heartbeat=_canonical_heartbeat(
+                    lambda path: github_read(path, token), lease_group=lease_group),
+                lease_data=lease_data, worker_id=worker_id, lease_group=lease_group,
+            )
+        results = [] if phase == "CYCLE" else run_worker_handoffs(
             read=lambda path: github_read(path, token),
             manifest=manifest, lease_data=lease_data,
             issue_number=issue_number, lease_group=lease_group,
@@ -399,6 +412,8 @@ def main() -> int:
         for result in results:
             print("AMRT_SPECIALIST_PERSISTED:" + result["specialist"]
                   + ":" + result["disposition"])
+        if phase == "RECORD":
+            return 0
         try:
             receipts: list[dict[str, Any]] = []
             try:

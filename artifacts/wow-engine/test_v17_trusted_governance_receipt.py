@@ -13,6 +13,8 @@ import pytest
 import yaml
 
 
+from tests.worker_workflow_view import resolved_text
+
 ROOT = Path(__file__).resolve().parents[2]
 VERIFIER_PATH = ROOT / ".github" / "scripts" / "verify_engineering_governance_receipt.py"
 WORKER = ROOT / ".github" / "workflows" / "wow-v17-chatgpt-engineering-worker.yml"
@@ -167,8 +169,8 @@ def test_missing_independent_review_or_qa_fails_closed():
 
 
 def test_workflows_use_trusted_exact_head_artifact_not_pr_body_as_authority():
-    worker = WORKER.read_text(encoding="utf-8")
-    claude_worker = CLAUDE_WORKER.read_text(encoding="utf-8")
+    worker = resolved_text(WORKER)
+    claude_worker = resolved_text(CLAUDE_WORKER)
     gate = GATE.read_text(encoding="utf-8")
     morning_green = MORNING_GREEN.read_text(encoding="utf-8")
 

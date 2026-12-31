@@ -5,6 +5,8 @@ authorize merges, modify model probabilities or execute a wager.
 """
 from pathlib import Path
 
+from tests.worker_workflow_view import job_steps, resolved_text
+
 ROOT = Path(__file__).resolve().parents[2]
 AUTO = ROOT / '.github/workflows/wow-v17-engineering-auto-repair.yml'
 CLAUDE = ROOT / '.github/workflows/wow-v17-claude-engineering-worker.yml'
@@ -38,28 +40,34 @@ def test_claude_requires_exact_bound_app_pr_and_same_head():
         '.user.login == "wow-engineering[bot]"',
         '.draft == false',
         'git switch --detach "$REPAIR_SHA"',
-        '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"',
-        'CLAUDE_REPAIR_REMOTE_HEAD_MOVED',
-        'CLAUDE_REPAIR_REMOTE_HEAD_UNVERIFIED',
-        'CLAUDE_REPAIR_GUARDED_PUSH_FAILED',
-        'CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH',
+        'engineering_fenced_mutation_cli.py',
+        '--operation REPAIR_REF',
+        '--repair-pr "$REPAIR_PR"',
+        '--repair-sha "$REPAIR_SHA"',
     ):
         assert item in s, item
+    assert "--force-with-lease" not in s
+    assert "git push" not in s
 
 
 def test_claude_resume_requires_exact_head_failed_check_evidence():
-    s = CLAUDE.read_text()
+    s = resolved_text(CLAUDE)
     assert 'Require exact-head failed-check repair evidence' in s
     assert 'amrt_repair_binding.py verify-evidence' in s
     assert "if: steps.repair_target.outputs.bound == 'true'" in s
     # Re-check before the push, using the protected main checkout.
     assert s.count('verify-evidence') >= 2
-    assert '.wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_repair_binding.py' in s
+    push = job_steps(CLAUDE, "deliver")["Deliver the exact implementation commit"]["run"]
+    assert (push.index("CLAUDE_REPAIR_HEAD_MOVED") < push.index("amrt_repair_binding.py verify-evidence")
+            < push.index("engineering_fenced_mutation_cli.py"))
 
 
 def test_claude_cannot_create_second_pr_for_targeted_repair():
-    s=CLAUDE.read_text()
-    assert "if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'" in s
+    s=resolved_text(CLAUDE)
+    assert "if: steps.push.outcome == 'success' && steps.repair_target.outputs.bound != 'true'" in s
+    assert '--operation CREATE_PR' in s
+    assert '--non-draft' in s
+    assert 'gh pr create' not in s
     assert 'ACTIONABLE_REPAIR_WRONG_PR' in s
     assert 'REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}' in s
     assert 'Repair artifact: PR #' in s
