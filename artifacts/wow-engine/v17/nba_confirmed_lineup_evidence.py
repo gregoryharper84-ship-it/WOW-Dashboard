@@ -27,6 +27,9 @@ EVIDENCE_VERSION = "NBA_TEN_CONFIRMED_STARTERS_V1"
 NEAR_TIP = timedelta(minutes=60)
 _PERSON = re.compile(r"nba:([0-9]{1,12})")
 _REASON = re.compile(r"[A-Z0-9_]{1,64}")
+# Fetch time is not part of the observation identity: the same response bytes
+# fetched again are one observation, whatever its Date header or fetch time.
+_FETCH_TIME_FIELDS = frozenset({"source_http_date", "source_fetched_at"})
 
 
 class LineupHold(ValueError):
@@ -98,8 +101,8 @@ def lineup_row(*, slate: Mapping[str, Any], game: Mapping[str, Any], frozen_at: 
         row.update(status="CONFIRMED", reason="CONFIRMED", home_starters=home, away_starters=away, starters_sha256=_digest(ids))
     except LineupHold as hold:
         row.update(status="HELD", reason=str(hold), home_starters=[], away_starters=[], starters_sha256=None)
-    # The same response read twice is one observation, so the freeze time stays out of the key.
-    row["observation_sha256"] = _digest(row)
+    # The same response read twice is one observation, so fetch and freeze times stay out of the key.
+    row["observation_sha256"] = _digest({k: v for k, v in row.items() if k not in _FETCH_TIME_FIELDS})
     row["frozen_at"] = _utc(frozen_at).isoformat()
     return row
 

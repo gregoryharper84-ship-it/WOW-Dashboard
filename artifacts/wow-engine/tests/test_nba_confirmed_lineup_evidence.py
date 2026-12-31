@@ -175,6 +175,17 @@ def test_the_same_response_is_stored_once():
     assert len(db.lineups.rows) == 1
 
 
+def test_the_same_response_is_stored_once_across_fetch_times():
+    db, data = DB(), lineups()
+    first, second = slate(data, NOW), slate(data, NOW + timedelta(minutes=30))
+    assert first["body"] == second["body"] and first["source_http_date"] != second["source_http_date"]
+    assert evidence.record_lineup(db, slate=first, game=game(data), now=NOW)["stored"] == "READBACK_VERIFIED"
+    later = evidence.record_lineup(db, slate=second, game=game(data), now=NOW + timedelta(minutes=30))
+    assert later["stored"] == "READBACK_VERIFIED"
+    (stored,) = db.lineups.rows.values()
+    assert stored["source_fetched_at"] == first["fetched_at"] and stored["source_http_date"] == first["source_http_date"]
+
+
 def stored(data, minutes):
     at = NOW + timedelta(minutes=minutes); row = build(data, at)
     return {**row, "received_at": at.isoformat()}
