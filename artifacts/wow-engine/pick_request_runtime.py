@@ -33,6 +33,7 @@ never mutate sporting probability. ``can_execute=false`` remains binding.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from fastapi import Header, HTTPException
@@ -155,6 +156,17 @@ def _validate_evidence(row: Any, canonical_stat: str) -> dict[str, Any]:
         request_event_id = verified_event_id
 
     bound_event_id = str(role.get("canonical_event_id") or "").strip()
+    # Stored PropLine evidence is keyed "NBA:<official id>". A request may send the bare
+    # id; use the stored key only when the evidence itself names that official game.
+    if (
+        sport == "NBA"
+        and bound_event_id in {"", f"NBA:{request_event_id}"}
+        and re.fullmatch(r"[0-9]{10}", request_event_id)
+        and role.get("official_game_id") == request_event_id
+    ):
+        normalized["event_id"] = f"NBA:{request_event_id}"
+        normalized["event_id_alias_normalized_from"] = request_event_id
+        request_event_id = normalized["event_id"]
     if bound_event_id and bound_event_id != request_event_id:
         raise ValueError("PROP_EVENT_IDENTITY_CONFLICT:CANONICAL_EVENT_ID_MISMATCH")
 

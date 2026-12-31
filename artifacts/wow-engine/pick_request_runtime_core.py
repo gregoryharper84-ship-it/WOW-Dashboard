@@ -41,7 +41,7 @@ from mlb_1ip_specialist import CANONICAL_STAT_TYPE as MLB_1IP_STAT_TYPE
 from mlb_1ip_specialist import score_mlb_1ip, starter_changed
 from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
 from prop_auto_hydration import PITCHER_STRIKEOUT_MIN_REQUIRED_STARTS, PropAutoHydrationError
-from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provisional_participation
+from prop_auto_hydration_router import auto_hydrate_prop_evidence, provider_for_sport, recheck_provisional_participation
 from v17.nba_prop_auto_hydration import (
     NBAPropHydrationError,
     NBAPregameSourceTrace,
@@ -655,6 +655,16 @@ def _auto_hydration_hold(code: str) -> bool:
         }
         or code.startswith("NBA_")
     )
+
+
+def _hydration_failure_detail(exc: PropAutoHydrationError) -> dict[str, Any]:
+    """Tell the reducer this is missing input, never missing model capability.
+
+    The row keeps its own code. Without a recognised blocker the reducer had only the
+    ``MODEL_UNAVAILABLE`` default label to return.
+    """
+    blocker = PLAYER_RULED_OUT if exc.code == "NBA_PLAYER_RULED_OUT_OR_INACTIVE" else "HYDRATION_INCOMPLETE"
+    return {"blocker": blocker, **exc.detail, "message": str(exc), "specialist_invoked": False}
 
 
 def _completed_scored_outcome(
@@ -1418,7 +1428,7 @@ def install_pick_request_routes(
                     acquisition = {
                         "mode": "AUTO_HYDRATION",
                         "status": "PASS",
-                        "provider": "MLB_STATS_API_OFFICIAL_V1",
+                        "provider": provider_for_sport(sport, canonical_stat),
                         "source_type": row.source_type,
                         "platform": row.platform,
                         "can_execute": False,
@@ -1427,7 +1437,7 @@ def install_pick_request_routes(
                     acquisition = {
                         "mode": "AUTO_HYDRATION",
                         "status": "FAILED",
-                        "provider": "MLB_STATS_API_OFFICIAL_V1",
+                        "provider": provider_for_sport(sport, canonical_stat),
                         "source_type": row.source_type,
                         "platform": row.platform,
                         "can_execute": False,
@@ -1437,7 +1447,7 @@ def install_pick_request_routes(
                             row_key,
                             "HELD" if _auto_hydration_hold(exc.code) else "REJECTED",
                             exc.code,
-                            detail={**exc.detail, "message": str(exc), "specialist_invoked": False},
+                            detail=_hydration_failure_detail(exc),
                             acquisition=acquisition,
                         )
                     )
@@ -1446,7 +1456,7 @@ def install_pick_request_routes(
                     acquisition = {
                         "mode": "AUTO_HYDRATION",
                         "status": "FAILED",
-                        "provider": "MLB_STATS_API_OFFICIAL_V1",
+                        "provider": provider_for_sport(sport, canonical_stat),
                         "source_type": row.source_type,
                         "platform": row.platform,
                         "can_execute": False,
@@ -1543,7 +1553,7 @@ def install_pick_request_routes(
                     outcomes.append(
                         _terminal(
                             row_key, "HELD", exc.code,
-                            detail={**exc.detail, "message": str(exc), "specialist_invoked": False},
+                            detail=_hydration_failure_detail(exc),
                             acquisition=acquisition,
                         )
                     )
