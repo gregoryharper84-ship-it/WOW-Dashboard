@@ -342,6 +342,36 @@ def test_ncaa_com_football_path_does_not_widen_other_sports(sport_key):
     assert not gkg._row_matches_sport(sport_key, url, NCAA_TITLE)
 
 
+NEUTRAL_TITLE = "Week 12 preview"
+
+
+@pytest.mark.parametrize("sport_key,url", [
+    ("soccer", "https://www.nfl.com/football/story/nfl-week-12-preview"),
+    ("soccer", "https://data.nfl.com/football/story/x"),
+    ("soccer", "https://www.nba.com/football/story/x"),
+    ("soccer", "https://www.espncricinfo.com/soccer/story/x"),
+    ("boxing", "https://www.ufc.com/boxing/story/x"),
+])
+def test_host_owned_sport_rejects_another_sport_path_only_match(sport_key, url):
+    assert not gkg._row_matches_sport(sport_key, url, NEUTRAL_TITLE)
+
+
+def test_host_owned_nfl_path_still_matches_nfl_and_is_not_a_soccer_receipt():
+    url = "https://www.nfl.com/football/story/nfl-week-12-preview"
+    assert gkg._row_matches_sport("americanfootball_nfl", url, NEUTRAL_TITLE)
+    kept = gkg.parse_gkg_articles(
+        _gkg_row(url=url, title=NEUTRAL_TITLE).encode() + b"\n",
+        sport_key="soccer", observed_at=NOW)
+    assert kept == []
+
+
+def test_generic_host_path_still_matches_and_title_rule_is_unchanged():
+    assert gkg._row_matches_sport(
+        "soccer", "https://www.example.org/football/story", NEUTRAL_TITLE)
+    assert gkg._row_matches_sport(
+        "soccer", "https://www.nfl.com/news/story", "Soccer club signs striker")
+
+
 def test_stream_error_is_not_shadowed_by_http_error(monkeypatch):
     monkeypatch.setattr(gkg, "_now", lambda: NOW)
 

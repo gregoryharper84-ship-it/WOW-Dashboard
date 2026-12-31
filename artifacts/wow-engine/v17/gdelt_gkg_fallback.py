@@ -198,6 +198,11 @@ def _row_matches_sport(sport_key: str, url: str, title: str) -> bool:
                 and lowered_path.startswith(prefix)
                 and len(lowered_path) > len(prefix)):
             return True
+    # A host owned by another sport (SPORT_HOST_SUFFIXES) must not grant a
+    # path-only match. nfl.com/football is NFL content, not soccer.
+    for other_sport, suffixes in SPORT_HOST_SUFFIXES.items():
+        if other_sport != sport_key and _host_matches(host, suffixes):
+            return False
     path_re = SPORT_PATH_RE.get(sport_key)
     return bool(path_re and path_re.search(path))
 
