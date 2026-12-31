@@ -198,6 +198,16 @@ def _row_matches_sport(sport_key: str, url: str, title: str) -> bool:
                 and lowered_path.startswith(prefix)
                 and len(lowered_path) > len(prefix)):
             return True
+    # ncaa.com publishes every NCAA sport under /news/<sport>/. A path prefix
+    # owned by one sport must not match another sport's generic path marker
+    # (for example soccer's /football matched ncaa.com /news/football/).
+    for owner, owner_rules in SPORT_HOST_PATH_PREFIXES.items():
+        if owner == sport_key:
+            continue
+        for host_suffix, prefix in owner_rules:
+            if (_host_matches(host, (host_suffix,))
+                    and lowered_path.startswith(prefix)):
+                return False
     # A host owned by another sport (SPORT_HOST_SUFFIXES) must not grant a
     # path-only match. nfl.com/football is NFL content, not soccer.
     for other_sport, suffixes in SPORT_HOST_SUFFIXES.items():

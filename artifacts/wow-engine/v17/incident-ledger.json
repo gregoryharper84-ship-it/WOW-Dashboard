@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "runtime_generation": "V17_ACTIVE",
   "description": "Canonical linkage ledger between WOW V17 postmortems and engineering fixes.",
   "id_conventions": {
@@ -304,8 +304,8 @@
           "implementation_owner": "ENGINEERING_AGENT",
           "rollback": "Revert the merge commit for FIX-2026-11-10-001.",
           "pull_request": 2565,
-        "merge_commit": "6018482f2bedf172b4a7a1014f2bfa1c2db95210",
-        "release_note": "GitHub confirms PR #2565 merged at 2026-11-10T18:39:12Z; current production deployment and independent acceptance are not yet verified."
+          "merge_commit": "6018482f2bedf172b4a7a1014f2bfa1c2db95210",
+          "release_note": "GitHub confirms PR #2565 merged at 2026-11-10T18:39:12Z; current production deployment and independent acceptance are not yet verified."
         }
       }
     },
@@ -444,7 +444,101 @@
       "protected_contracts_touched": [],
       "root_cause": "The canary only knew the hardcoded CONFIGS fixtures and had no adapter to the governed pregame producers or bundle handoff, so it could not report live eligibility from real rows.",
       "root_cause_confidence": "HIGH"
+    },
+    {
+      "postmortem_id": "PM-2026-12-31-001",
+      "title": "GDELT GKG fallback attributes NCAA football articles to soccer",
+      "severity": "P2",
+      "domain": "V17 news research acquisition / GDELT GKG sport path filtering",
+      "state": "FIX_IN_PROGRESS",
+      "postmortem_path": "artifacts/wow-engine/v17/postmortems/PM-2026-12-31-001__gdelt-gkg-fallback-attributes-ncaa-football-articles-to-soccer.md",
+      "engineering_fix_ids": [
+        "FIX-2026-12-31-001"
+      ],
+      "created_utc": "2026-12-31T18:45:40Z",
+      "updated_utc": "2026-12-31T18:45:50Z",
+      "team_contract_version": "1.0",
+      "primary_subsystem": "SLATE_IDENTITY",
+      "secondary_subsystems": [],
+      "reported_by": "operator",
+      "workflow_stage": "ENGINEERING",
+      "current_owner": "ENGINEERING_AGENT",
+      "reproduction_status": "REPRODUCED",
+      "root_cause_status": "CONFIRMED",
+      "acceptance_criteria": [
+        "NCAA football paths on ncaa.com and data.ncaa.com are rejected for soccer while still accepted for americanfootball_ncaaf.",
+        "Generic /football paths on other hosts still match soccer.",
+        "Existing NCAAF/NCAAB and neighboring news adapter tests still pass."
+      ],
+      "handoff_history": [
+        {
+          "from_stage": "REPORTER_INTAKE",
+          "from_role": "REPORTER_AGENT",
+          "to_stage": "RESEARCH_TRIAGE",
+          "to_role": "RESEARCH_TRIAGE_AGENT",
+          "timestamp_utc": "2026-12-31T18:45:50Z",
+          "evidence": "Reporter intake packet accepted by Research/Triage"
+        },
+        {
+          "from_stage": "RESEARCH_TRIAGE",
+          "from_role": "RESEARCH_TRIAGE_AGENT",
+          "to_stage": "ENGINEERING",
+          "to_role": "ENGINEERING_AGENT",
+          "timestamp_utc": "2026-12-31T18:45:50Z",
+          "evidence": "Reproduced before repair with _row_matches_sport('soccer', NCAA football URL, NCAA title) == True; PR #3437 adds host-path ownership guard and regression tests; 105 tests passed."
+        }
+      ],
+      "review": {
+        "status": "PENDING",
+        "system_architect_status": "PENDING"
+      },
+      "qa": {
+        "status": "PENDING"
+      },
+      "release": {
+        "status": "PENDING",
+        "production_verified": false
+      },
+      "reporter_closure": {
+        "status": "PENDING"
+      },
+      "learning": {
+        "failure_category": "CROSS_SPORT_PATH_MISCLASSIFICATION",
+        "why_existing_tests_missed_it": "NCAA.com tests covered NCAAB and NCAAF acceptance and lookalike rejection. Soccer was excluded from the cross-sport rejection list because its pre-existing /football path marker already accepted ncaa.com/news/football/; no test asserted that soccer rejects NCAA football paths.",
+        "regression_test_added": "artifacts/wow-engine/test_v17_gdelt_gkg_fallback.py::test_ncaa_com_paths_do_not_match_soccer and ::test_soccer_generic_football_path_still_matches",
+        "architecture_lesson": "A generic path marker for one sport can collide with a host+path prefix owned by another sport. Host-scoped ownership rules must take precedence over generic path markers.",
+        "preventive_control": "In v17/gdelt_gkg_fallback.py::_row_matches_sport, a host+path prefix owned by another sport in SPORT_HOST_PATH_PREFIXES now rejects generic SPORT_PATH_RE matches before the fallback. New ncaa.com sport paths must be added with both host and path plus a cross-sport rejection test.",
+        "similar_code_paths_reviewed": [
+          "artifacts/wow-engine/v17/gdelt_gkg_fallback.py::SPORT_PATH_RE",
+          "artifacts/wow-engine/v17/gdelt_gkg_fallback.py::SPORT_HOST_PATH_PREFIXES"
+        ],
+        "recurrence_of": null
+      },
+      "risk_class": "R1",
+      "protected_contracts_touched": [],
+      "root_cause": "_row_matches_sport in v17/gdelt_gkg_fallback.py checked SPORT_HOST_PATH_PREFIXES for the requested sport, then fell back to SPORT_PATH_RE. SPORT_PATH_RE['soccer'] contains the generic marker /football, so ncaa.com/news/football/ paths matched soccer even though that path prefix is owned by americanfootball_ncaaf. The title NCAA title had no soccer keyword, so the match came only from the cross-sport path marker.",
+      "root_cause_confidence": "HIGH",
+      "engineering_fixes": {
+        "FIX-2026-12-31-001": {
+          "title": "Block cross-sport ncaa.com path matches in GDELT GKG sport filter",
+          "risk": "R1",
+          "state": "FIX_IN_PROGRESS",
+          "path": "artifacts/wow-engine/v17/engineering-fixes/FIX-2026-12-31-001__block-cross-sport-ncaa-com-path-matches-in-gdelt-gkg-sport-filter.md",
+          "created_utc": "2026-12-31T18:45:50Z",
+          "updated_utc": "2026-12-31T18:45:50Z",
+          "implementation_owner": "ENGINEERING_AGENT",
+          "review_status": "PENDING",
+          "qa_status": "PENDING",
+          "release_status": "PENDING",
+          "pull_request": 3437,
+          "pull_request_url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3437",
+          "branch": "fix/2749-gdelt-soccer-ncaa-football-path",
+          "pr_head_sha": "2688e1019ea9981ac25222d960212f207f39bb05",
+          "base_commit": "0843d19972466e2567b16b9bace68f7b9b8f54ac",
+          "release_note": "PR #3437 opened on a new branch; not merged, not deployed. Independent review, QA and release authority pending."
+        }
+      }
     }
   ],
-  "updated_utc": "2026-11-28T04:40:27Z"
+  "updated_utc": "2026-12-31T18:45:50Z"
 }
