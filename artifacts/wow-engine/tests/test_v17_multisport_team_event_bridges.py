@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -26,7 +27,9 @@ from v17.team_event_model_registry_audit import (
 from v17.team_event_request_runtime import TeamEventRequest
 
 
-FUTURE_START = "2026-12-31T20:00:00Z"
+# The bridge compares the start with the real clock, so a fixed date would expire.
+_START = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+FUTURE_START = _START.isoformat().replace("+00:00", "Z")
 LATEST_UPDATE = "2026-09-18T12:00:00Z"
 CALIBRATION_FIT_END = "2026-09-17T23:59:59Z"
 
@@ -145,7 +148,7 @@ def _req(sport: str, *, evidence: dict | None = None, market_prior: dict | None 
     return TeamEventRequest(
         requester_host_identity="WOW_BETTING_ENGINE",
         research_run_id=f"test-{sport.lower()}",
-        requested_slate_date="2026-12-31",
+        requested_slate_date=_START.date().isoformat(),
         requested_timezone="UTC",
         scan_stage="PREGAME",
         candidate_family=("MATCH_WINNER" if sport == "TENNIS" else "FIGHT_WINNER" if sport == "MMA" else "OUTRIGHT_WINNER"),
