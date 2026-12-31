@@ -230,16 +230,17 @@ def _set_home_probability(tables, sport, home):
 
 
 def test_bound_above_its_own_probability_is_withheld_not_shown():
-    """Production 2026-12-16: p 0.928 was shown with lower bound 0.939.
+    """Production 2026-12-16: an NCAAB p of 0.928 was shown with lower bound 0.939.
 
-    The frozen NCAAB top bin pools 0.897-0.9999, so its Wilson lower exceeds the
-    probabilities at its low end. The forecast stays; the bound does not.
+    A frozen bin's Wilson lower can exceed the probabilities at its low end. The
+    forecast stays; the bound does not. NCAAB now has a reviewed interval rule
+    (tests/test_v17_ncaab_served_interval.py); every other sport still withholds.
     """
-    tables = _tables("NCAAB")
-    row = _set_home_probability(tables, "NCAAB", 0.928)
-    assert row["calibrated_lower_bound"] > 0.928  # the stored defect, unchanged
-    out = _score("NCAAB", tables)
-    assert out["selected_calibrated_probability"] == 0.928
+    tables = _tables("NCAAF")
+    row = _set_home_probability(tables, "NCAAF", 0.878)
+    assert row["calibrated_lower_bound"] > 0.878  # the stored defect, unchanged
+    out = _score("NCAAF", tables)
+    assert out["selected_calibrated_probability"] == 0.878
     assert not any(key.endswith("_lower_bound") for key in out)
     assert out["lower_bound_status"] == "WITHHELD_EXCEEDS_PROBABILITY"
     assert "FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY" in out["blockers"]
@@ -254,7 +255,11 @@ def test_any_bound_shown_is_at_or_below_its_probability(sport):
         row = _set_home_probability(tables, sport, step / 1000)
         out = _score(sport, tables)
         shown = out.get("selected_calibrated_lower_bound")
-        if shown is None:
+        if sport == "NCAAB":  # the reviewed interval rule: always shown, never above the frozen bound
+            assert shown <= row["calibrated_lower_bound"] == out["frozen_bin_wilson_lower"]
+            assert shown <= out["selected_calibrated_probability"]
+            assert out["lower_bound_status"] == "FROZEN_BIN_ENVELOPE"
+        elif shown is None:
             assert row["calibrated_lower_bound"] > out["selected_calibrated_probability"]
         else:
             assert shown == row["calibrated_lower_bound"] <= out["selected_calibrated_probability"]

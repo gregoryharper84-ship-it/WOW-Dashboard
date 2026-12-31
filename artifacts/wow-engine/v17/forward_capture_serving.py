@@ -7,7 +7,8 @@ team-event bridges never read those rows, so a game whose forecast already
 existed still ended as ``MODEL_INPUTS_INSUFFICIENT`` / ``MODEL_UNAVAILABLE``.
 
 This module only reads. It computes no probability, fits nothing and changes no
-threshold. It returns the stored forecast when event, ordered teams, start time,
+threshold. An NCAAB row carries the interval of ``v17.ncaab_served_interval``; an
+NCAAF row carries its stored lower bound. It returns the stored forecast when event, ordered teams, start time,
 artifact, chronology, history freshness and lower bound all check out, and a
 typed ``ForwardCaptureUnavailable`` otherwise. ``probability_publishable``,
 ``rank_eligible`` and ``can_execute`` stay false on every returned row, including
@@ -25,11 +26,13 @@ from v17.forward_evidence import (
     BOUND_CALIBRATOR_TABLE,  # noqa: F401 - the table resolve_bound_calibrator reads
     CAPTURE_TABLE,
     REGISTRATION_TABLE,
+    ForwardEvidenceBlocked,
     bound_lower_bound,
     resolve_bound_calibrator,
     validate_probabilities,
 )
 from v17.forward_evidence_adapters import NCAABResultFormAdapter, NCAAFResultFormAdapter
+from v17.ncaab_served_interval import INTERVAL_RULE_ID, served_interval
 
 CAN_EXECUTE = False
 HOLD_CODE = "MODEL_RESEARCH_ONLY_HOLD"
@@ -241,9 +244,21 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
 
     blockers = [f"{sport}_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"]
     # A frozen bin pools many probabilities, so its Wilson lower can exceed the
-    # probability of a forecast near the bin's low end. That is not a lower bound
-    # for this forecast: withhold it. Never cap or recompute it here.
-    if float(lower) <= probabilities[side]:
+    # probability of a forecast near the bin's low end. NCAAB has a reviewed rule
+    # for that. Any other sport withholds the bound: never cap or recompute it here.
+    if sport == "NCAAB":
+        try:
+            _, served_lower, _ = served_interval(probabilities, bins)
+        except ForwardEvidenceBlocked as exc:
+            raise ForwardCaptureUnavailable("FORWARD_CAPTURE_BOUND_UNAVAILABLE") from exc
+        bound = {
+            "selected_calibrated_lower_bound": served_lower,
+            f"calibrated_{side.lower()}_lower_bound": served_lower,
+            "lower_bound_status": "FROZEN_BIN_ENVELOPE",
+            "interval_rule": INTERVAL_RULE_ID,
+            "frozen_bin_wilson_lower": float(lower),
+        }
+    elif float(lower) <= probabilities[side]:
         # The frozen calibrator bounds the selected side only.
         bound = {
             "selected_calibrated_lower_bound": float(lower),
