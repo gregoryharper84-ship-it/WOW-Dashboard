@@ -1,0 +1,22 @@
+{
+  "can_execute": false,
+  "certification_status": "RESEARCH_ONLY",
+  "fitted_coefficients": false,
+  "frozen_means_hold_unchanged": true,
+  "model_family": "NBA_CURRENT_EVIDENCE_MINUTES_RATE_V1",
+  "probability_publishable": false,
+  "production_route_wired": false,
+  "rank_eligible": false,
+  "schema": "NBA_CURRENT_EVIDENCE_METHOD_MANIFEST_V1",
+  "sha256": {
+    "data/nba_current_evidence_prop_challenger/INPUT_AUDIT.md": "a5c6828b46d7b2fdd5f998255d2de3068795c94dfd1c37c12d25ed6fac56254b",
+    "data/nba_current_evidence_prop_challenger/PROTOCOL.md": "7531de3e974202d4f3c98d0968efeca6ef95b3520be65673796bab1f12be5393",
+    "data/nba_current_evidence_prop_challenger/identity_registry.json": "81d8023721d79c81884da8c08f179e485bd6ac319b2950c130663f8a5c5d5f24",
+    "tests/test_nba_current_evidence_prop_challenger.py": "a9983bc543cd253003a4bb27c339acb1317844cc69384a8ec772ec35dc38aa3e",
+    "v17/nba_current_evidence_prop_challenger.py": "aa29ad29e8895170601324657f225e1abfc214441db9a40252f70b852d0fcbeb",
+    "v17/nba_discrete_prop_distribution.py": "a398887addd95666a495a996f69335cd7178a2f041fe61aa5c71c0556c8eb854",
+    "v17/nba_player_identity_research.py": "c77ca8f3dd99351f6e1e19aa6775b94e6c37652b9250088f4064bdf5632c2a2c"
+  },
+  "training": "No coefficient fit. Deterministic minutes-rate projection from the snapshot ten-game box-score log.",
+  "untouched_forward_test": "NOT_OPENED"
+}

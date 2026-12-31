@@ -1,0 +1,1368 @@
+{
+  "can_execute": false,
+  "certification_status": "RESEARCH_ONLY",
+  "players": {
+    "1626157": {
+      "nba_person_id": "1626157",
+      "observation_n": 7,
+      "official_name": "Karl-Anthony Towns",
+      "verified_aliases": [
+        "Karl-Anthony Towns"
+      ]
+    },
+    "1626162": {
+      "nba_person_id": "1626162",
+      "observation_n": 5,
+      "official_name": "Kelly Oubre Jr.",
+      "verified_aliases": [
+        "Kelly Oubre",
+        "Kelly Oubre Jr."
+      ]
+    },
+    "1626164": {
+      "nba_person_id": "1626164",
+      "observation_n": 3,
+      "official_name": "Devin Booker",
+      "verified_aliases": [
+        "Devin Booker"
+      ]
+    },
+    "1626181": {
+      "nba_person_id": "1626181",
+      "observation_n": 3,
+      "official_name": "Norman Powell",
+      "verified_aliases": [
+        "Norman Powell"
+      ]
+    },
+    "1626204": {
+      "nba_person_id": "1626204",
+      "observation_n": 7,
+      "official_name": "Larry Nance Jr.",
+      "verified_aliases": [
+        "Larry Nance Jr."
+      ]
+    },
+    "1627734": {
+      "nba_person_id": "1627734",
+      "observation_n": 2,
+      "official_name": "Domantas Sabonis",
+      "verified_aliases": [
+        "Domantas Sabonis"
+      ]
+    },
+    "1627742": {
+      "nba_person_id": "1627742",
+      "observation_n": 15,
+      "official_name": "Brandon Ingram",
+      "verified_aliases": [
+        "Brandon Ingram",
+        "Brandon Ingram (LAC)"
+      ]
+    },
+    "1627749": {
+      "nba_person_id": "1627749",
+      "observation_n": 4,
+      "official_name": "Dejounte Murray",
+      "verified_aliases": [
+        "Dejounte Murray"
+      ]
+    },
+    "1627750": {
+      "nba_person_id": "1627750",
+      "observation_n": 3,
+      "official_name": "Jamal Murray",
+      "verified_aliases": [
+        "Jamal Murray"
+      ]
+    },
+    "1627751": {
+      "nba_person_id": "1627751",
+      "observation_n": 19,
+      "official_name": "Jakob Poeltl",
+      "verified_aliases": [
+        "Jakob Poeltl",
+        "Jakob Poeltl (TOR)"
+      ]
+    },
+    "1627759": {
+      "nba_person_id": "1627759",
+      "observation_n": 3,
+      "official_name": "Jaylen Brown",
+      "verified_aliases": [
+        "Jaylen Brown"
+      ]
+    },
+    "1627783": {
+      "nba_person_id": "1627783",
+      "observation_n": 4,
+      "official_name": "Pascal Siakam",
+      "verified_aliases": [
+        "Pascal Siakam"
+      ]
+    },
+    "1627826": {
+      "nba_person_id": "1627826",
+      "observation_n": 4,
+      "official_name": "Ivica Zubac",
+      "verified_aliases": [
+        "Ivica Zubac"
+      ]
+    },
+    "1627832": {
+      "nba_person_id": "1627832",
+      "observation_n": 9,
+      "official_name": "Fred VanVleet",
+      "verified_aliases": [
+        "Fred VanVleet",
+        "Fred VanVleet (HOU)"
+      ]
+    },
+    "1628369": {
+      "nba_person_id": "1628369",
+      "observation_n": 5,
+      "official_name": "Jayson Tatum",
+      "verified_aliases": [
+        "Jayson Tatum"
+      ]
+    },
+    "1628374": {
+      "nba_person_id": "1628374",
+      "observation_n": 1,
+      "official_name": "Lauri Markkanen",
+      "verified_aliases": [
+        "Lauri Markkanen"
+      ]
+    },
+    "1628378": {
+      "nba_person_id": "1628378",
+      "observation_n": 12,
+      "official_name": "Donovan Mitchell",
+      "verified_aliases": [
+        "Donovan Mitchell"
+      ]
+    },
+    "1628381": {
+      "nba_person_id": "1628381",
+      "observation_n": 4,
+      "official_name": "John Collins",
+      "verified_aliases": [
+        "John Collins"
+      ]
+    },
+    "1628384": {
+      "nba_person_id": "1628384",
+      "observation_n": 5,
+      "official_name": "OG Anunoby",
+      "verified_aliases": [
+        "OG Anunoby"
+      ]
+    },
+    "1628386": {
+      "nba_person_id": "1628386",
+      "observation_n": 7,
+      "official_name": "Jarrett Allen",
+      "verified_aliases": [
+        "Jarrett Allen"
+      ]
+    },
+    "1628389": {
+      "nba_person_id": "1628389",
+      "observation_n": 8,
+      "official_name": "Bam Adebayo",
+      "verified_aliases": [
+        "Bam Adebayo"
+      ]
+    },
+    "1628392": {
+      "nba_person_id": "1628392",
+      "observation_n": 3,
+      "official_name": "Isaiah Hartenstein",
+      "verified_aliases": [
+        "Isaiah Hartenstein"
+      ]
+    },
+    "1628401": {
+      "nba_person_id": "1628401",
+      "observation_n": 21,
+      "official_name": "Derrick White",
+      "verified_aliases": [
+        "Derrick White",
+        "Derrick White (BOS)"
+      ]
+    },
+    "1628404": {
+      "nba_person_id": "1628404",
+      "observation_n": 4,
+      "official_name": "Josh Hart",
+      "verified_aliases": [
+        "Josh Hart"
+      ]
+    },
+    "1628960": {
+      "nba_person_id": "1628960",
+      "observation_n": 10,
+      "official_name": "Grayson Allen",
+      "verified_aliases": [
+        "Grayson Allen"
+      ]
+    },
+    "1628969": {
+      "nba_person_id": "1628969",
+      "observation_n": 5,
+      "official_name": "Mikal Bridges",
+      "verified_aliases": [
+        "Mikal Bridges"
+      ]
+    },
+    "1628973": {
+      "nba_person_id": "1628973",
+      "observation_n": 7,
+      "official_name": "Jalen Brunson",
+      "verified_aliases": [
+        "Jalen Brunson"
+      ]
+    },
+    "1628976": {
+      "nba_person_id": "1628976",
+      "observation_n": 3,
+      "official_name": "Wendell Carter Jr.",
+      "verified_aliases": [
+        "Wendell Carter",
+        "Wendell Carter Jr."
+      ]
+    },
+    "1628983": {
+      "nba_person_id": "1628983",
+      "observation_n": 2,
+      "official_name": "Shai Gilgeous-Alexander",
+      "verified_aliases": [
+        "Shai Gilgeous-Alexander"
+      ]
+    },
+    "1628997": {
+      "nba_person_id": "1628997",
+      "observation_n": 3,
+      "official_name": "Caleb Martin",
+      "verified_aliases": [
+        "Caleb Martin"
+      ]
+    },
+    "1629001": {
+      "nba_person_id": "1629001",
+      "observation_n": 1,
+      "official_name": "De'Anthony Melton",
+      "verified_aliases": [
+        "De'Anthony Melton"
+      ]
+    },
+    "1629008": {
+      "nba_person_id": "1629008",
+      "observation_n": 8,
+      "official_name": "Michael Porter",
+      "verified_aliases": [
+        "Michael Porter",
+        "Michael Porter Jr."
+      ]
+    },
+    "1629012": {
+      "nba_person_id": "1629012",
+      "observation_n": 1,
+      "official_name": "Collin Sexton",
+      "verified_aliases": [
+        "Collin Sexton"
+      ]
+    },
+    "1629026": {
+      "nba_person_id": "1629026",
+      "observation_n": 4,
+      "official_name": "Kenrich Williams",
+      "verified_aliases": [
+        "Kenrich Williams"
+      ]
+    },
+    "1629027": {
+      "nba_person_id": "1629027",
+      "observation_n": 14,
+      "official_name": "Trae Young",
+      "verified_aliases": [
+        "Trae Young"
+      ]
+    },
+    "1629130": {
+      "nba_person_id": "1629130",
+      "observation_n": 11,
+      "official_name": "Duncan Robinson",
+      "verified_aliases": [
+        "Duncan Robinson",
+        "Duncan Robinson (DET)"
+      ]
+    },
+    "1629614": {
+      "nba_person_id": "1629614",
+      "observation_n": 5,
+      "official_name": "Andrew Nembhard",
+      "verified_aliases": [
+        "Andrew Nembhard"
+      ]
+    },
+    "1629622": {
+      "nba_person_id": "1629622",
+      "observation_n": 3,
+      "official_name": "Max Strus",
+      "verified_aliases": [
+        "Max Strus"
+      ]
+    },
+    "1629627": {
+      "nba_person_id": "1629627",
+      "observation_n": 7,
+      "official_name": "Zion Williamson",
+      "verified_aliases": [
+        "Zion Williamson"
+      ]
+    },
+    "1629628": {
+      "nba_person_id": "1629628",
+      "observation_n": 11,
+      "official_name": "RJ Barrett",
+      "verified_aliases": [
+        "RJ Barrett"
+      ]
+    },
+    "1629630": {
+      "nba_person_id": "1629630",
+      "observation_n": 3,
+      "official_name": "Ja Morant",
+      "verified_aliases": [
+        "Ja Morant"
+      ]
+    },
+    "1629632": {
+      "nba_person_id": "1629632",
+      "observation_n": 3,
+      "official_name": "Coby White",
+      "verified_aliases": [
+        "Coby White"
+      ]
+    },
+    "1629636": {
+      "nba_person_id": "1629636",
+      "observation_n": 4,
+      "official_name": "Darius Garland",
+      "verified_aliases": [
+        "Darius Garland"
+      ]
+    },
+    "1629638": {
+      "nba_person_id": "1629638",
+      "observation_n": 7,
+      "official_name": "Nickeil Alexander-Walker",
+      "verified_aliases": [
+        "Nickeil Alexander-Walker"
+      ]
+    },
+    "1629639": {
+      "nba_person_id": "1629639",
+      "observation_n": 2,
+      "official_name": "Tyler Herro",
+      "verified_aliases": [
+        "Tyler Herro"
+      ]
+    },
+    "1629646": {
+      "nba_person_id": "1629646",
+      "observation_n": 2,
+      "official_name": "Charles Bassey",
+      "verified_aliases": [
+        "Charles Bassey"
+      ]
+    },
+    "1629651": {
+      "nba_person_id": "1629651",
+      "observation_n": 8,
+      "official_name": "Nic Claxton",
+      "verified_aliases": [
+        "Nic Claxton",
+        "Nic Claxton (CHI)",
+        "Nicolas Claxton"
+      ]
+    },
+    "1629652": {
+      "nba_person_id": "1629652",
+      "observation_n": 12,
+      "official_name": "Luguentz Dort",
+      "verified_aliases": [
+        "Luguentz Dort",
+        "Luguentz Dort (ATL)"
+      ]
+    },
+    "1629655": {
+      "nba_person_id": "1629655",
+      "observation_n": 1,
+      "official_name": "Daniel Gafford",
+      "verified_aliases": [
+        "Daniel Gafford"
+      ]
+    },
+    "1629656": {
+      "nba_person_id": "1629656",
+      "observation_n": 1,
+      "official_name": "Quentin Grimes",
+      "verified_aliases": [
+        "Quentin Grimes"
+      ]
+    },
+    "1629661": {
+      "nba_person_id": "1629661",
+      "observation_n": 3,
+      "official_name": "Cameron Johnson",
+      "verified_aliases": [
+        "Cameron Johnson"
+      ]
+    },
+    "1629674": {
+      "nba_person_id": "1629674",
+      "observation_n": 4,
+      "official_name": "Neemias Queta",
+      "verified_aliases": [
+        "Neemias Queta"
+      ]
+    },
+    "1629675": {
+      "nba_person_id": "1629675",
+      "observation_n": 8,
+      "official_name": "Naz Reid",
+      "verified_aliases": [
+        "Naz Reid"
+      ]
+    },
+    "1629684": {
+      "nba_person_id": "1629684",
+      "observation_n": 1,
+      "official_name": "Grant Williams",
+      "verified_aliases": [
+        "Grant Williams"
+      ]
+    },
+    "1630163": {
+      "nba_person_id": "1630163",
+      "observation_n": 2,
+      "official_name": "LaMelo Ball",
+      "verified_aliases": [
+        "LaMelo Ball"
+      ]
+    },
+    "1630166": {
+      "nba_person_id": "1630166",
+      "observation_n": 6,
+      "official_name": "Deni Avdija",
+      "verified_aliases": [
+        "Deni Avdija"
+      ]
+    },
+    "1630168": {
+      "nba_person_id": "1630168",
+      "observation_n": 6,
+      "official_name": "Onyeka Okongwu",
+      "verified_aliases": [
+        "Onyeka Okongwu"
+      ]
+    },
+    "1630170": {
+      "nba_person_id": "1630170",
+      "observation_n": 10,
+      "official_name": "Devin Vassell",
+      "verified_aliases": [
+        "Devin Vassell"
+      ]
+    },
+    "1630171": {
+      "nba_person_id": "1630171",
+      "observation_n": 2,
+      "official_name": "Isaac Okoro",
+      "verified_aliases": [
+        "Isaac Okoro"
+      ]
+    },
+    "1630174": {
+      "nba_person_id": "1630174",
+      "observation_n": 7,
+      "official_name": "Aaron Nesmith",
+      "verified_aliases": [
+        "Aaron Nesmith"
+      ]
+    },
+    "1630178": {
+      "nba_person_id": "1630178",
+      "observation_n": 2,
+      "official_name": "Tyrese Maxey",
+      "verified_aliases": [
+        "Tyrese Maxey"
+      ]
+    },
+    "1630183": {
+      "nba_person_id": "1630183",
+      "observation_n": 3,
+      "official_name": "Jaden McDaniels",
+      "verified_aliases": [
+        "Jaden McDaniels"
+      ]
+    },
+    "1630193": {
+      "nba_person_id": "1630193",
+      "observation_n": 12,
+      "official_name": "Immanuel Quickley",
+      "verified_aliases": [
+        "Immanuel Quickley"
+      ]
+    },
+    "1630198": {
+      "nba_person_id": "1630198",
+      "observation_n": 5,
+      "official_name": "Isaiah Joe",
+      "verified_aliases": [
+        "Isaiah Joe",
+        "Isaiah Joe (DET)"
+      ]
+    },
+    "1630217": {
+      "nba_person_id": "1630217",
+      "observation_n": 6,
+      "official_name": "Desmond Bane",
+      "verified_aliases": [
+        "Desmond Bane"
+      ]
+    },
+    "1630224": {
+      "nba_person_id": "1630224",
+      "observation_n": 12,
+      "official_name": "Jalen Green",
+      "verified_aliases": [
+        "Jalen Green",
+        "Jalen Green (NOP)"
+      ]
+    },
+    "1630241": {
+      "nba_person_id": "1630241",
+      "observation_n": 23,
+      "official_name": "Sam Merrill",
+      "verified_aliases": [
+        "Sam Merrill",
+        "Sam Merrill (CLE)"
+      ]
+    },
+    "1630245": {
+      "nba_person_id": "1630245",
+      "observation_n": 9,
+      "official_name": "Ayo Dosunmu",
+      "verified_aliases": [
+        "Ayo Dosunmu"
+      ]
+    },
+    "1630530": {
+      "nba_person_id": "1630530",
+      "observation_n": 5,
+      "official_name": "Trey Murphy III",
+      "verified_aliases": [
+        "Trey Murphy",
+        "Trey Murphy III"
+      ]
+    },
+    "1630549": {
+      "nba_person_id": "1630549",
+      "observation_n": 6,
+      "official_name": "Day Ron Sharpe",
+      "verified_aliases": [
+        "Day Ron Sharpe",
+        "Day'Ron Sharpe"
+      ]
+    },
+    "1630558": {
+      "nba_person_id": "1630558",
+      "observation_n": 10,
+      "official_name": "Davion Mitchell",
+      "verified_aliases": [
+        "Davion Mitchell",
+        "Davion Mitchell (MIA)"
+      ]
+    },
+    "1630559": {
+      "nba_person_id": "1630559",
+      "observation_n": 6,
+      "official_name": "Austin Reaves",
+      "verified_aliases": [
+        "Austin Reaves"
+      ]
+    },
+    "1630577": {
+      "nba_person_id": "1630577",
+      "observation_n": 3,
+      "official_name": "Julian Champagnie",
+      "verified_aliases": [
+        "Julian Champagnie"
+      ]
+    },
+    "1630578": {
+      "nba_person_id": "1630578",
+      "observation_n": 11,
+      "official_name": "Alperen Sengun",
+      "verified_aliases": [
+        "Alperen Sengun"
+      ]
+    },
+    "1630581": {
+      "nba_person_id": "1630581",
+      "observation_n": 7,
+      "official_name": "Josh Giddey",
+      "verified_aliases": [
+        "Josh Giddey",
+        "Joshua Giddey"
+      ]
+    },
+    "1630591": {
+      "nba_person_id": "1630591",
+      "observation_n": 3,
+      "official_name": "Jalen Suggs",
+      "verified_aliases": [
+        "Jalen Suggs"
+      ]
+    },
+    "1630596": {
+      "nba_person_id": "1630596",
+      "observation_n": 12,
+      "official_name": "Evan Mobley",
+      "verified_aliases": [
+        "Evan Mobley",
+        "Evan Mobley (CLE)"
+      ]
+    },
+    "1630611": {
+      "nba_person_id": "1630611",
+      "observation_n": 1,
+      "official_name": "Gui Santos",
+      "verified_aliases": [
+        "Gui Santos"
+      ]
+    },
+    "1630631": {
+      "nba_person_id": "1630631",
+      "observation_n": 2,
+      "official_name": "Jose Alvarado",
+      "verified_aliases": [
+        "Jose Alvarado"
+      ]
+    },
+    "1630700": {
+      "nba_person_id": "1630700",
+      "observation_n": 10,
+      "official_name": "Dyson Daniels",
+      "verified_aliases": [
+        "Dyson Daniels"
+      ]
+    },
+    "1630702": {
+      "nba_person_id": "1630702",
+      "observation_n": 7,
+      "official_name": "Jaden Hardy",
+      "verified_aliases": [
+        "Jaden Hardy"
+      ]
+    },
+    "1631095": {
+      "nba_person_id": "1631095",
+      "observation_n": 6,
+      "official_name": "Jabari Smith",
+      "verified_aliases": [
+        "Jabari Smith",
+        "Jabari Smith (HOU)",
+        "Jabari Smith Jr."
+      ]
+    },
+    "1631105": {
+      "nba_person_id": "1631105",
+      "observation_n": 6,
+      "official_name": "Jalen Duren",
+      "verified_aliases": [
+        "Jalen Duren",
+        "Jalen Duren (DET)"
+      ]
+    },
+    "1631123": {
+      "nba_person_id": "1631123",
+      "observation_n": 7,
+      "official_name": "Jamaree Bouyea",
+      "verified_aliases": [
+        "Jamaree Bouyea"
+      ]
+    },
+    "1631124": {
+      "nba_person_id": "1631124",
+      "observation_n": 7,
+      "official_name": "Julian Strawther",
+      "verified_aliases": [
+        "Julian Strawther"
+      ]
+    },
+    "1631128": {
+      "nba_person_id": "1631128",
+      "observation_n": 3,
+      "official_name": "Christian Braun",
+      "verified_aliases": [
+        "Christian Braun"
+      ]
+    },
+    "1631217": {
+      "nba_person_id": "1631217",
+      "observation_n": 3,
+      "official_name": "Moussa Diabate",
+      "verified_aliases": [
+        "Moussa Diabate"
+      ]
+    },
+    "1631222": {
+      "nba_person_id": "1631222",
+      "observation_n": 1,
+      "official_name": "Jake Laravia",
+      "verified_aliases": [
+        "Jake Laravia"
+      ]
+    },
+    "1631260": {
+      "nba_person_id": "1631260",
+      "observation_n": 5,
+      "official_name": "AJ Green",
+      "verified_aliases": [
+        "A.J. Green",
+        "AJ Green"
+      ]
+    },
+    "1641705": {
+      "nba_person_id": "1641705",
+      "observation_n": 4,
+      "official_name": "Victor Wembanyama",
+      "verified_aliases": [
+        "Victor Wembanyama"
+      ]
+    },
+    "1641706": {
+      "nba_person_id": "1641706",
+      "observation_n": 14,
+      "official_name": "Brandon Miller",
+      "verified_aliases": [
+        "Brandon Miller"
+      ]
+    },
+    "1641707": {
+      "nba_person_id": "1641707",
+      "observation_n": 7,
+      "official_name": "Taylor Hendricks",
+      "verified_aliases": [
+        "Taylor Hendricks"
+      ]
+    },
+    "1641708": {
+      "nba_person_id": "1641708",
+      "observation_n": 7,
+      "official_name": "Amen Thompson",
+      "verified_aliases": [
+        "Amen Thompson"
+      ]
+    },
+    "1641709": {
+      "nba_person_id": "1641709",
+      "observation_n": 15,
+      "official_name": "Ausar Thompson",
+      "verified_aliases": [
+        "Ausar Thompson"
+      ]
+    },
+    "1641718": {
+      "nba_person_id": "1641718",
+      "observation_n": 2,
+      "official_name": "Keyonte George",
+      "verified_aliases": [
+        "Keyonte George"
+      ]
+    },
+    "1641731": {
+      "nba_person_id": "1641731",
+      "observation_n": 2,
+      "official_name": "Bilal Coulibaly",
+      "verified_aliases": [
+        "Bilal Coulibaly"
+      ]
+    },
+    "1641737": {
+      "nba_person_id": "1641737",
+      "observation_n": 2,
+      "official_name": "Adem Bona",
+      "verified_aliases": [
+        "Adem Bona"
+      ]
+    },
+    "1641739": {
+      "nba_person_id": "1641739",
+      "observation_n": 1,
+      "official_name": "Toumani Camara",
+      "verified_aliases": [
+        "Toumani Camara"
+      ]
+    },
+    "1641750": {
+      "nba_person_id": "1641750",
+      "observation_n": 9,
+      "official_name": "Ryan Kalkbrenner",
+      "verified_aliases": [
+        "Ryan Kalkbrenner",
+        "Ryan Kalkbrenner (CHA)"
+      ]
+    },
+    "1641764": {
+      "nba_person_id": "1641764",
+      "observation_n": 7,
+      "official_name": "Brandin Podziemski",
+      "verified_aliases": [
+        "Brandin Podziemski"
+      ]
+    },
+    "1641775": {
+      "nba_person_id": "1641775",
+      "observation_n": 2,
+      "official_name": "Jordan Walsh",
+      "verified_aliases": [
+        "Jordan Walsh"
+      ]
+    },
+    "1641783": {
+      "nba_person_id": "1641783",
+      "observation_n": 2,
+      "official_name": "Tristan da Silva",
+      "verified_aliases": [
+        "Tristan da Silva"
+      ]
+    },
+    "1641796": {
+      "nba_person_id": "1641796",
+      "observation_n": 8,
+      "official_name": "Pelle Larsson",
+      "verified_aliases": [
+        "Pelle Larsson",
+        "Pelle Larsson (MIA)"
+      ]
+    },
+    "1641824": {
+      "nba_person_id": "1641824",
+      "observation_n": 4,
+      "official_name": "Matas Buzelis",
+      "verified_aliases": [
+        "Matas Buzelis",
+        "Matas Buzelis (CHI)"
+      ]
+    },
+    "1642258": {
+      "nba_person_id": "1642258",
+      "observation_n": 2,
+      "official_name": "Zaccharie Risacher",
+      "verified_aliases": [
+        "Zaccharie Risacher"
+      ]
+    },
+    "1642259": {
+      "nba_person_id": "1642259",
+      "observation_n": 18,
+      "official_name": "Alexandre Sarr",
+      "verified_aliases": [
+        "Alex Sarr",
+        "Alex Sarr (WAS)",
+        "Alexandre Sarr"
+      ]
+    },
+    "1642260": {
+      "nba_person_id": "1642260",
+      "observation_n": 1,
+      "official_name": "Nikola Topic",
+      "verified_aliases": [
+        "Nikola Topic"
+      ]
+    },
+    "1642262": {
+      "nba_person_id": "1642262",
+      "observation_n": 1,
+      "official_name": "Cody Williams",
+      "verified_aliases": [
+        "Cody Williams"
+      ]
+    },
+    "1642264": {
+      "nba_person_id": "1642264",
+      "observation_n": 5,
+      "official_name": "Stephon Castle",
+      "verified_aliases": [
+        "Stephon Castle"
+      ]
+    },
+    "1642266": {
+      "nba_person_id": "1642266",
+      "observation_n": 10,
+      "official_name": "Ja'Kobe Walter",
+      "verified_aliases": [
+        "Ja'Kobe Walter",
+        "Ja'Kobe Walter (TOR)"
+      ]
+    },
+    "1642267": {
+      "nba_person_id": "1642267",
+      "observation_n": 3,
+      "official_name": "Carlton Carrington",
+      "verified_aliases": [
+        "Bub Carrington",
+        "Carlton Carrington"
+      ]
+    },
+    "1642270": {
+      "nba_person_id": "1642270",
+      "observation_n": 2,
+      "official_name": "Donovan Clingan",
+      "verified_aliases": [
+        "Donovan Clingan"
+      ]
+    },
+    "1642272": {
+      "nba_person_id": "1642272",
+      "observation_n": 4,
+      "official_name": "Jared McCain",
+      "verified_aliases": [
+        "Jared McCain"
+      ]
+    },
+    "1642273": {
+      "nba_person_id": "1642273",
+      "observation_n": 13,
+      "official_name": "Kyshawn George",
+      "verified_aliases": [
+        "KyShawn George",
+        "Kyshawn George",
+        "Kyshawn George (WAS)"
+      ]
+    },
+    "1642276": {
+      "nba_person_id": "1642276",
+      "observation_n": 2,
+      "official_name": "Kel'el Ware",
+      "verified_aliases": [
+        "Kel'el Ware",
+        "Kelel Ware"
+      ]
+    },
+    "1642285": {
+      "nba_person_id": "1642285",
+      "observation_n": 2,
+      "official_name": "Cam Spencer",
+      "verified_aliases": [
+        "Cam Spencer"
+      ]
+    },
+    "1642347": {
+      "nba_person_id": "1642347",
+      "observation_n": 11,
+      "official_name": "Jamal Shead",
+      "verified_aliases": [
+        "Jamal Shead",
+        "Jamal Shead (TOR)"
+      ]
+    },
+    "1642394": {
+      "nba_person_id": "1642394",
+      "observation_n": 14,
+      "official_name": "Baba Miller",
+      "verified_aliases": [
+        "Baba Miller"
+      ]
+    },
+    "1642450": {
+      "nba_person_id": "1642450",
+      "observation_n": 9,
+      "official_name": "Daniss Jenkins",
+      "verified_aliases": [
+        "Daniss Jenkins"
+      ]
+    },
+    "1642843": {
+      "nba_person_id": "1642843",
+      "observation_n": 4,
+      "official_name": "Cooper Flagg",
+      "verified_aliases": [
+        "Cooper Flagg"
+      ]
+    },
+    "1642844": {
+      "nba_person_id": "1642844",
+      "observation_n": 10,
+      "official_name": "Dylan Harper",
+      "verified_aliases": [
+        "Dylan Harper"
+      ]
+    },
+    "1642845": {
+      "nba_person_id": "1642845",
+      "observation_n": 2,
+      "official_name": "VJ Edgecombe",
+      "verified_aliases": [
+        "VJ Edgecombe"
+      ]
+    },
+    "1642846": {
+      "nba_person_id": "1642846",
+      "observation_n": 2,
+      "official_name": "Ace Bailey",
+      "verified_aliases": [
+        "Ace Bailey"
+      ]
+    },
+    "1642847": {
+      "nba_person_id": "1642847",
+      "observation_n": 8,
+      "official_name": "Jeremiah Fears",
+      "verified_aliases": [
+        "Jeremiah Fears",
+        "Jeremiah Fears (NOP)"
+      ]
+    },
+    "1642860": {
+      "nba_person_id": "1642860",
+      "observation_n": 3,
+      "official_name": "Will Riley",
+      "verified_aliases": [
+        "Will Riley"
+      ]
+    },
+    "1642864": {
+      "nba_person_id": "1642864",
+      "observation_n": 7,
+      "official_name": "Hugo Gonz\u00e1lez",
+      "verified_aliases": [
+        "Hugo Gonz\u00e1lez"
+      ]
+    },
+    "1642865": {
+      "nba_person_id": "1642865",
+      "observation_n": 11,
+      "official_name": "Yaxel Lendeborg",
+      "verified_aliases": [
+        "Yaxel Lendeborg"
+      ]
+    },
+    "1642867": {
+      "nba_person_id": "1642867",
+      "observation_n": 16,
+      "official_name": "Collin Murray-Boyles",
+      "verified_aliases": [
+        "Collin Murray-Boyles",
+        "Collin Murray-Boyles (TOR)"
+      ]
+    },
+    "1642874": {
+      "nba_person_id": "1642874",
+      "observation_n": 6,
+      "official_name": "Danny Wolf",
+      "verified_aliases": [
+        "Danny Wolf"
+      ]
+    },
+    "1642877": {
+      "nba_person_id": "1642877",
+      "observation_n": 1,
+      "official_name": "Micah Peavy",
+      "verified_aliases": [
+        "Micah Peavy"
+      ]
+    },
+    "1642892": {
+      "nba_person_id": "1642892",
+      "observation_n": 20,
+      "official_name": "Bennett Stirtz",
+      "verified_aliases": [
+        "Bennett Stirtz",
+        "Bennett Stirtz (OKC)"
+      ]
+    },
+    "1642907": {
+      "nba_person_id": "1642907",
+      "observation_n": 3,
+      "official_name": "Cedric Coward",
+      "verified_aliases": [
+        "Cedric Coward"
+      ]
+    },
+    "1642920": {
+      "nba_person_id": "1642920",
+      "observation_n": 1,
+      "official_name": "Kobe Sanders",
+      "verified_aliases": [
+        "Kobe Sanders"
+      ]
+    },
+    "1643257": {
+      "nba_person_id": "1643257",
+      "observation_n": 1,
+      "official_name": "Jayson Kent",
+      "verified_aliases": [
+        "Jayson Kent"
+      ]
+    },
+    "1643407": {
+      "nba_person_id": "1643407",
+      "observation_n": 21,
+      "official_name": "AJ Dybantsa",
+      "verified_aliases": [
+        "AJ Dybantsa"
+      ]
+    },
+    "1643411": {
+      "nba_person_id": "1643411",
+      "observation_n": 4,
+      "official_name": "Darius Acuff Jr",
+      "verified_aliases": [
+        "Darius Acuff Jr"
+      ]
+    },
+    "1643412": {
+      "nba_person_id": "1643412",
+      "observation_n": 9,
+      "official_name": "Kingston Flemings",
+      "verified_aliases": [
+        "Kingston Flemings",
+        "Kingston Flemings (ATL)"
+      ]
+    },
+    "1643413": {
+      "nba_person_id": "1643413",
+      "observation_n": 2,
+      "official_name": "Keaton Wagler",
+      "verified_aliases": [
+        "Keaton Wagler"
+      ]
+    },
+    "1643414": {
+      "nba_person_id": "1643414",
+      "observation_n": 5,
+      "official_name": "Mikel Brown",
+      "verified_aliases": [
+        "Mikel Brown",
+        "Mikel Brown Jr.",
+        "Mikel Brown Jr. (BKN)"
+      ]
+    },
+    "1643415": {
+      "nba_person_id": "1643415",
+      "observation_n": 3,
+      "official_name": "Brayden Burries",
+      "verified_aliases": [
+        "Brayden Burries"
+      ]
+    },
+    "1643417": {
+      "nba_person_id": "1643417",
+      "observation_n": 2,
+      "official_name": "Nate Ament",
+      "verified_aliases": [
+        "Nate Ament"
+      ]
+    },
+    "1643512": {
+      "nba_person_id": "1643512",
+      "observation_n": 7,
+      "official_name": "Allen Graves",
+      "verified_aliases": [
+        "Allen Graves",
+        "Allen Graves (TOR)"
+      ]
+    },
+    "1643515": {
+      "nba_person_id": "1643515",
+      "observation_n": 2,
+      "official_name": "Christian Anderson",
+      "verified_aliases": [
+        "Christian Anderson"
+      ]
+    },
+    "1643516": {
+      "nba_person_id": "1643516",
+      "observation_n": 1,
+      "official_name": "Morez Johnson",
+      "verified_aliases": [
+        "Morez Johnson"
+      ]
+    },
+    "1643530": {
+      "nba_person_id": "1643530",
+      "observation_n": 6,
+      "official_name": "Aday Mara",
+      "verified_aliases": [
+        "Aday Mara"
+      ]
+    },
+    "201142": {
+      "nba_person_id": "201142",
+      "observation_n": 3,
+      "official_name": "Kevin Durant",
+      "verified_aliases": [
+        "Kevin Durant"
+      ]
+    },
+    "201572": {
+      "nba_person_id": "201572",
+      "observation_n": 7,
+      "official_name": "Brook Lopez",
+      "verified_aliases": [
+        "Brook Lopez"
+      ]
+    },
+    "201599": {
+      "nba_person_id": "201599",
+      "observation_n": 2,
+      "official_name": "DeAndre Jordan",
+      "verified_aliases": [
+        "DeAndre Jordan"
+      ]
+    },
+    "201935": {
+      "nba_person_id": "201935",
+      "observation_n": 11,
+      "official_name": "James Harden",
+      "verified_aliases": [
+        "James Harden",
+        "James Harden (CLE)"
+      ]
+    },
+    "201939": {
+      "nba_person_id": "201939",
+      "observation_n": 1,
+      "official_name": "Stephen Curry",
+      "verified_aliases": [
+        "Stephen Curry"
+      ]
+    },
+    "202331": {
+      "nba_person_id": "202331",
+      "observation_n": 10,
+      "official_name": "Paul George",
+      "verified_aliases": [
+        "Paul George",
+        "Paul George (BOS)"
+      ]
+    },
+    "202691": {
+      "nba_person_id": "202691",
+      "observation_n": 12,
+      "official_name": "Klay Thompson",
+      "verified_aliases": [
+        "Klay Thompson",
+        "Klay Thompson (MIA)"
+      ]
+    },
+    "202696": {
+      "nba_person_id": "202696",
+      "observation_n": 2,
+      "official_name": "Nikola Vucevic",
+      "verified_aliases": [
+        "Nikola Vucevic"
+      ]
+    },
+    "203076": {
+      "nba_person_id": "203076",
+      "observation_n": 12,
+      "official_name": "Anthony Davis",
+      "verified_aliases": [
+        "Anthony Davis"
+      ]
+    },
+    "203081": {
+      "nba_person_id": "203081",
+      "observation_n": 1,
+      "official_name": "Damian Lillard",
+      "verified_aliases": [
+        "Damian Lillard"
+      ]
+    },
+    "203471": {
+      "nba_person_id": "203471",
+      "observation_n": 7,
+      "official_name": "Dennis Schroder",
+      "verified_aliases": [
+        "Dennis Schroder"
+      ]
+    },
+    "203507": {
+      "nba_person_id": "203507",
+      "observation_n": 4,
+      "official_name": "Giannis Antetokounmpo",
+      "verified_aliases": [
+        "Giannis Antetokounmpo"
+      ]
+    },
+    "203897": {
+      "nba_person_id": "203897",
+      "observation_n": 1,
+      "official_name": "Zach Lavine",
+      "verified_aliases": [
+        "Zach Lavine"
+      ]
+    },
+    "203932": {
+      "nba_person_id": "203932",
+      "observation_n": 15,
+      "official_name": "Aaron Gordon",
+      "verified_aliases": [
+        "Aaron Gordon",
+        "Aaron Gordon (LAC)"
+      ]
+    },
+    "203944": {
+      "nba_person_id": "203944",
+      "observation_n": 6,
+      "official_name": "Julius Randle",
+      "verified_aliases": [
+        "Julius Randle"
+      ]
+    },
+    "203954": {
+      "nba_person_id": "203954",
+      "observation_n": 1,
+      "official_name": "Joel Embiid",
+      "verified_aliases": [
+        "Joel Embiid"
+      ]
+    },
+    "203999": {
+      "nba_person_id": "203999",
+      "observation_n": 2,
+      "official_name": "Nikola Joki\u0107",
+      "verified_aliases": [
+        "Nikola Joki\u0107"
+      ]
+    },
+    "2544": {
+      "nba_person_id": "2544",
+      "observation_n": 10,
+      "official_name": "LeBron James",
+      "verified_aliases": [
+        "LeBron James"
+      ]
+    }
+  },
+  "probability_publishable": false,
+  "provenance": {
+    "captured_at_from": "2026-12-20T00:00:00Z",
+    "extracted_at_utc": "2026-12-31T17:45:00+00:00",
+    "identity_field": "role_status.player_id",
+    "name_field": "player",
+    "player_n": 163,
+    "row_pairs": 208,
+    "rule": "An alias is verified only when the same official player_id was stored with that display name. Team-tag suffixes and punctuation variants are aliases only under that shared id.",
+    "source": "public.wow_prop_evidence_snapshots",
+    "sport": "NBA"
+  },
+  "schema": "NBA_PLAYER_IDENTITY_REGISTRY_V1"
+}
