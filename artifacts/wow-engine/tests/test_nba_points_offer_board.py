@@ -75,8 +75,8 @@ class DB(base._DB):
 
 
 def record(db, data=FULL, now=NEAR, the_game=None, **receipt):
-    g = the_game or game()
-    return board.record_board(db, game=g, offers=intake._two_sided_offers(data, "991179", TIP, NEAR),
+    g, ambiguous = the_game or game(), []
+    return board.record_board(db, game=g, offers=intake._two_sided_offers(data, "991179", TIP, NEAR, ambiguous), ambiguous=ambiguous,
                               resolve=lambda o: intake._lineup_player(g, o),
                               odds_receipt={**RECEIPT, **receipt}, lineup_receipt=LINEUP, now=now)
 
@@ -130,6 +130,58 @@ def test_a_wrong_readback_or_an_unexpected_error_is_reported_not_raised():
     out = board.record_board(DB(), game=game(), offers=intake._two_sided_offers(FULL, "991179", TIP, NEAR),
                              resolve=broken, odds_receipt=RECEIPT, lineup_receipt=LINEUP, now=NEAR)
     assert out["stored"] == "FAILED_KeyError"
+
+
+TATUM = pair("Jayson Tatum", "nba:1628369", 27.5)
+
+
+@pytest.mark.parametrize("repeat", [
+    [base._outcome("Over", 120, 14.5, "Dyson Daniels", "nba:1630700")],
+    [base._outcome("Under", 120, 14.5, "Dyson Daniels", "nba:1630700")],
+    [base._outcome("Over", -115, 14.5, "Dyson Daniels", "nba:999")],
+])
+@pytest.mark.parametrize("first", [False, True])
+def test_a_conflicting_repeat_is_recorded_as_ambiguous_and_never_priced(repeat, first):
+    daniels = pair("Dyson Daniels", "nba:1630700", 14.5)
+    data = odds(("dk", (repeat + daniels if first else daniels + repeat) + TATUM))
+    assert [o["player"] for o in intake._two_sided_offers(data, "991179", TIP, NEAR)] == ["Jayson Tatum"]
+    db = DB(); out = record(db, data)
+    (row,) = db.boards.rows.values()
+    assert [o["player"] for o in row["offers"]] == ["Jayson Tatum"] and out["excluded"] == 1
+    assert row["excluded"] == [{"book": "dk", "player": "Dyson Daniels", "line": 14.5, "reason": "QUOTE_AMBIGUOUS"}]
+
+
+def test_a_conflict_across_two_markets_of_one_book_is_ambiguous_and_an_exact_repeat_is_one_offer():
+    data = odds(("dk", TATUM), ("dk", pair("Jayson Tatum", "nba:1628369", 27.5, -140, 110)))
+    ambiguous = []
+    assert intake._two_sided_offers(data, "991179", TIP, NEAR, ambiguous) == [] and len(ambiguous) == 1
+    ambiguous = []
+    assert len(intake._two_sided_offers(odds(("dk", TATUM + TATUM), ("dk", TATUM)), "991179", TIP, NEAR, ambiguous)) == 1 and not ambiguous
+    two_books = odds(("dk", TATUM), ("fd", pair("Jayson Tatum", "nba:1628369", 27.5, -140, 110)))
+    assert len(intake._two_sided_offers(two_books, "991179", TIP, NEAR, ambiguous)) == 2 and not ambiguous
+
+
+def test_a_quote_too_old_when_frozen_is_excluded_with_its_reason():
+    db = DB(); record(db, now=NEAR + timedelta(minutes=5, seconds=1))  # quoted 5 minutes before the fetch
+    (row,) = db.boards.rows.values()
+    assert row["offers"] == [] and row["offer_count"] == 0 and {x["reason"] for x in row["excluded"]} == {"QUOTE_STALE_AT_CAPTURE"}
+    assert len(row["excluded"]) == 4 and not any("price" in key for x in row["excluded"] for key in x)
+
+
+@pytest.mark.parametrize("status", ["confirmed", "Confirmed", "official", "expected"])
+def test_the_lineup_word_is_kept_exactly_as_sent(status):
+    g = game(); g["teams"][0]["players"][0]["status"] = status
+    db = DB(); record(db, the_game=g)
+    words = {o["lineup_status"] for r in db.boards.rows.values() for o in r["offers"] if o["identity"] == board.MATCHED}
+    assert status in words
+
+
+def test_nothing_is_fetched_or_stored_without_the_owner_source_permit(monkeypatch):
+    permit = intake.SOURCE_USE_PERMIT
+    assert {"ODDS_PLAYER_PROPS", "LINEUPS"} <= permit.purposes and permit.retention and not permit.republication
+    monkeypatch.setattr(intake, "SOURCE_USE_PERMIT", None)
+    calls, db = [], DB(); base._run(db, permit=None, calls=calls)
+    assert calls == [] and not db.boards.rows
 
 
 def near_pass(db, monkeypatch, calls=None):
