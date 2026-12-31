@@ -44,6 +44,7 @@ from urllib.parse import quote, urlencode
 import httpx
 
 from v17 import nba_confirmed_lineup_evidence as _lineups
+from v17 import nba_points_offer_board as _board
 from v17 import nba_prop_auto_hydration as _official_hydration
 from v17 import nba_propline_lineup_probe as _probe
 
@@ -340,7 +341,13 @@ def _lineup_game(
     return schedule_lookup(game, tip)
 
 
-def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datetime) -> list[dict[str, Any]]:
+def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datetime,
+                      ambiguous: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Fresh offers with both sides quoted.
+
+    A book that quotes one player, line and side twice with different terms has no single
+    price. That offer is never returned; it goes to ``ambiguous`` when the caller asks.
+    """
     if not isinstance(odds, Mapping) or str(odds.get("id") or "") != event_id:
         raise _Hold("ODDS_EVENT_IDENTITY_CONFLICT")
     if _utc(odds.get("commence_time")) != tip:
@@ -348,7 +355,12 @@ def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datet
     books = odds.get("bookmakers")
     if not isinstance(books, list):
         raise _Hold("ODDS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(odds))
-    offers = []
+    offers: dict[tuple[str, str, float], dict[str, Any]] = {}
+    conflicts: set[tuple[str, str, float]] = set()
+
+    def terms(outcome: Mapping[str, Any]) -> tuple[Any, str]:
+        return outcome.get("price"), str(outcome.get("player_id") or "")
+
     for book in sorted((b for b in books if isinstance(b, Mapping)), key=lambda b: str(b.get("key") or "")):
         book_key = str(book.get("key") or "").strip()
         for market in book.get("markets") or []:
@@ -367,13 +379,25 @@ def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datet
                 if (side not in ("OVER", "UNDER") or not player or _count(point) is None
                         or isinstance(price, bool) or not isinstance(price, int) or abs(price) < 100):
                     continue
-                sides.setdefault((player, float(point)), {})[side] = outcome
+                pair = sides.setdefault((player, float(point)), {})
+                if side in pair and terms(pair[side]) != terms(outcome):
+                    conflicts.add((book_key, player, float(point)))
+                pair[side] = outcome
             for (player, point), pair in sorted(sides.items()):
-                if set(pair) == {"OVER", "UNDER"}:
-                    offers.append({"book": book_key, "book_title": str(book.get("title") or "")[:48] or None,
-                                   "market_key": MARKET_KEY, "market_last_update": updated.isoformat(),
-                                   "player": player, "line": point, "over": pair["OVER"], "under": pair["UNDER"]})
-    return offers
+                if set(pair) != {"OVER", "UNDER"}:
+                    continue
+                key = (book_key, player, point)
+                earlier = offers.get(key)
+                if earlier and any(terms(earlier[s.lower()]) != terms(pair[s]) for s in ("OVER", "UNDER")):
+                    conflicts.add(key)
+                if earlier and _utc(earlier["market_last_update"]) >= updated:
+                    continue
+                offers[key] = {"book": book_key, "book_title": str(book.get("title") or "")[:48] or None,
+                               "market_key": MARKET_KEY, "market_last_update": updated.isoformat(),
+                               "player": player, "line": point, "over": pair["OVER"], "under": pair["UNDER"]}
+    if ambiguous is not None:
+        ambiguous.extend({"book": b, "player": p, "line": line} for b, p, line in sorted(conflicts))
+    return [offer for key, offer in offers.items() if key not in conflicts]
 
 
 def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any], str]:
@@ -865,15 +889,22 @@ def capture_nba_points_offer(
                 odds_calls += 1
                 odds, odds_receipt = _get_json(ODDS_URL.format(event_id=event_id), {"markets": MARKET_KEY},
                                                key, fetch, clock, "ODDS")
-                offers = _two_sided_offers(odds, event_id, tip, _utc(odds_receipt["fetched_at"]))
+                ambiguous: list[dict[str, Any]] = []
+                offers = _two_sided_offers(odds, event_id, tip, _utc(odds_receipt["fetched_at"]), ambiguous)
             except _Hold as hold:
                 game_outcome["reason"] = hold.code
                 out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
                 continue
+            # Evidence only: every offer in this response, which the one snapshot below cannot hold.
+            if offers or ambiguous:
+                out.setdefault("offer_boards", []).append(_board.record_board(
+                    db, game=game, offers=offers, resolve=lambda offer, game=game: _lineup_player(game, offer),
+                    odds_receipt=odds_receipt, lineup_receipt=lineup_receipt, ambiguous=ambiguous,
+                    now=clock().astimezone(timezone.utc)))
             if not offers:
                 game_outcome["reason"] = "NO_TWO_SIDED_POINTS_OFFER"
                 out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_POINTS_OFFER",
-                                     "books": len(odds.get("bookmakers") or [])})
+                                     "books": len(odds.get("bookmakers") or []), "ambiguous": len(ambiguous)})
                 continue
             for offer in _confirmed_first_offers(game, offers):
                 if game_log_calls >= history_ceiling:
