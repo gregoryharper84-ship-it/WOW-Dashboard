@@ -11,7 +11,9 @@ attempt ledger. It is productive only when that row is:
 The Package I contract defines a cycle by its delivered PR, so only repair
 cycles count toward the target. Verification cycles are reported beside them:
 they neither count nor break the streak. Every other row (policy hold, failure,
-not repairable) breaks it. A run
+not repairable) breaks it. While it works, a run also writes interim rows with
+role ``conductor``; its delivery row replaces them. A run with interim rows only
+has no recorded delivery and breaks the streak until the recorder adds it. A run
 that did nothing writes no row and counts for nothing. A person starting the run
 makes it attended, so it is left out. This reports evidence; it accepts nothing.
 """
@@ -29,6 +31,7 @@ from v17.engineering_incident_verification import REPO, _gh
 TARGET = 2
 AUTOMATIC_ACTOR = "github-actions[bot]"
 PRODUCTIVE = {"PR_CREATED": "REPAIR", "FIXED_AND_VERIFIED": "VERIFICATION"}
+INTERIM_ROLE = "conductor"
 _RUN = re.compile(r"github-actions:([1-9][0-9]*):([1-9][0-9]*):(anthropic|verifier:[1-9][0-9]*)\Z")
 
 
@@ -43,7 +46,15 @@ def unattended(run: dict[str, Any]) -> bool:
 
 def summarize(rows: list[dict[str, Any]], read_run: Callable[[str, str], dict[str, Any]]) -> dict[str, Any]:
     cycles = []
-    matched = [(_RUN.fullmatch(str(row.get("worker_run_id"))), row) for row in rows]
+    delivered = {row.get("worker_run_id") for row in rows if row.get("role") != INTERIM_ROLE}
+    pending: set[str] = set()
+    matched = []
+    for row in rows:
+        if row.get("role") == INTERIM_ROLE:
+            if row["worker_run_id"] in delivered | pending:
+                continue
+            pending.add(row["worker_run_id"])
+        matched.append((_RUN.fullmatch(str(row.get("worker_run_id"))), row))
     # Order by run: the recorder can store a later run before an earlier one.
     for match, row in sorted((m for m in matched if m[0]), key=lambda m: int(m[0].group(1))):
         if not unattended(read_run(match.group(1), match.group(2))):
