@@ -113,6 +113,7 @@ SPORT_PATH_RE: dict[str, re.Pattern[str]] = {
 # evidence). Prefixes are lowercase and boundary-anchored with a trailing "/".
 SPORT_HOST_PATH_PREFIXES: dict[str, tuple[tuple[str, str], ...]] = {
     "basketball_ncaab": (("ncaa.com", "/news/basketball-men/"),),
+    "americanfootball_ncaaf": (("ncaa.com", "/news/football/"),),
 }
 
 

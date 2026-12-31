@@ -300,6 +300,48 @@ def test_ncaa_com_mens_basketball_path_does_not_widen_other_sports(sport_key):
     assert not gkg._row_matches_sport(sport_key, url, NCAA_TITLE)
 
 
+@pytest.mark.parametrize("url", [
+    "https://www.ncaa.com/news/football/article/2026-11-24/rankings",
+    "https://data.ncaa.com/news/football/article/x",
+    "https://ncaa.com/news/football/article/x",
+    "https://WWW.NCAA.COM/News/Football/Article/x",
+])
+def test_ncaa_com_football_path_matches_ncaaf(url):
+    assert gkg._row_matches_sport("americanfootball_ncaaf", url, NCAA_TITLE)
+    kept = gkg.parse_gkg_articles(
+        _gkg_row(url=url, title=NCAA_TITLE).encode() + b"\n",
+        sport_key="americanfootball_ncaaf", observed_at=NOW)
+    assert len(kept) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.notncaa.com/news/football/article/x",
+    "https://evilncaa.com/news/football/article/x",
+    "https://ncaa.com.evil.com/news/football/article/x",
+    "https://example.org/other?u=ncaa.com/news/football/article/x",
+    "https://example.org/ncaa.com/news/football/article/x",
+    "https://www.ncaa.com/news/basketball-men/article/x",
+    "https://www.ncaa.com/news/basketball-women/article/x",
+    "https://www.ncaa.com/news/footballx-x",
+    "https://www.ncaa.com/news/football",
+    "https://www.ncaa.com/news/football/",
+    "https://www.ncaa.com/x/news/football/article/x",
+])
+def test_ncaa_com_football_rule_rejects_lookalikes_and_other_paths(url):
+    assert not gkg._row_matches_sport("americanfootball_ncaaf", url, NCAA_TITLE)
+
+
+# soccer is excluded: its pre-existing /football path regex already accepts
+# this URL (separate finding, neither widened nor tightened here).
+@pytest.mark.parametrize("sport_key", [
+    "basketball_ncaab", "americanfootball_nfl", "basketball_nba",
+    "basketball_wnba", "icehockey_nhl", "baseball_mlb",
+])
+def test_ncaa_com_football_path_does_not_widen_other_sports(sport_key):
+    url = "https://www.ncaa.com/news/football/article/x"
+    assert not gkg._row_matches_sport(sport_key, url, NCAA_TITLE)
+
+
 def test_stream_error_is_not_shadowed_by_http_error(monkeypatch):
     monkeypatch.setattr(gkg, "_now", lambda: NOW)
 
