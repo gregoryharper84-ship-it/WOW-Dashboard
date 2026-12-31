@@ -1,0 +1,42 @@
+{
+ "can_execute": false,
+ "dispositions": {
+  "GAME_NOT_FINAL": 2,
+  "GRADED": 41,
+  "NOT_A_STARTER": 6
+ },
+ "games": 31,
+ "graded": 41,
+ "more_won": 16,
+ "offers_read": 72,
+ "p_more_3423": {
+  "brier": 0.2138816873777036,
+  "challenger_minus": [
+   0.014814133726182514,
+   -0.006129806620623989,
+   0.0356333621481648
+  ],
+  "mean_p": 0.45121951219512196,
+  "n": 41,
+  "sd_of_difference": 0.09140916505369241
+ },
+ "p_more_book_novig": {
+  "brier": 0.2517384679736007,
+  "challenger_minus": [
+   -0.0046432063950660706,
+   -0.02588939795250535,
+   0.015141474697718054
+  ],
+  "mean_p": 0.4975133915313483,
+  "n": 36,
+  "sd_of_difference": 0.07433579355931019
+ },
+ "p_more_challenger": {
+  "brier": 0.22869582110388606,
+  "mean_p": 0.46886753921275787,
+  "n": 41
+ },
+ "player_games": 49,
+ "status": "USED_OFFERS_DESCRIPTIVE_ONLY",
+ "table_sha256": "d96dfc7ef68c1fba4cd7135371429775015a7b57e9b6657c5096dcaf8c77543e"
+}

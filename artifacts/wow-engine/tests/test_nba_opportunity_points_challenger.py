@@ -128,3 +128,10 @@ def test_earlier_results_and_tonights_lineup_do_change_features():
 def test_no_runtime_module_imports_the_challenger():
     users = {p.name for p in ROOT.rglob("*.py") if "nba_opportunity_points" in p.read_text(errors="ignore")}
     assert users == {"nba_opportunity_points_refit.py", "nba_opportunity_points_offers.py", "test_nba_opportunity_points_challenger.py"}
+
+
+def test_the_failed_rule_and_the_verdict_are_recorded():
+    report = json.loads((DATA / "holdout_report.json").read_text())
+    assert report["verdict"] == "NOT_SUPPORTED" and report["can_execute"] is False
+    assert [name for name, ok in report["rules"].items() if not ok] == ["H5_calibration_slope_0.8_to_1.2"]
+    assert json.loads((DATA / "used_offers_summary.json").read_text())["status"] == "USED_OFFERS_DESCRIPTIVE_ONLY"
