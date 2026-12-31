@@ -23,10 +23,13 @@ def _eligible_snapshots_live_schema(
     *,
     sport: str,
     stat_type: str,
-    limit: int,
+    limit: int | None,
     now: Any,
+    excluded: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = runtime._db_call(
+    # Read every upcoming row: a newest-first row cap hides the theses that have
+    # waited longest once refreshes and same-kickoff games fill the window.
+    rows = runtime._paginate(
         f"wow_prop_evidence_snapshots.select_universal_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_prop_evidence_snapshots")
         .select(
@@ -39,13 +42,15 @@ def _eligible_snapshots_live_schema(
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
         .order("captured_at", desc=True)
-        .limit(limit * 10)
-        .execute().data or [],
+        .order("source_snapshot_id"),
     )
+    # A row inserted between page reads can repeat one; that is not a capture tie.
+    rows = list({str(row.get("source_snapshot_id")): row for row in rows}.values())
     # score_prop rebinds to the latest exact-identity snapshot. Request that
     # snapshot so the NFL package can prove the scored id.
     return select_latest_pregame_snapshots(
         rows, limit=limit, now=now, aware=runtime._aware, key_fn=runtime.thesis_key,
+        oldest_first=True, excluded=excluded,
     )
 
 

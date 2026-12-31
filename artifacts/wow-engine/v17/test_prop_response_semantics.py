@@ -106,3 +106,29 @@ def test_reconciliation_dimensions_are_not_presented_as_a_funnel():
     assert rec["input_or_identity_failures"] == 1
     assert rec["model_capability_failures"] == 1
     assert rec["dimensions_are_orthogonal_not_a_funnel"] is True
+
+
+def _install_score_engine(monkeypatch, calibrate, scored):
+    import sys
+    import prop_discrete_engine as engine
+    from v17 import prop_response_semantics as semantics
+    market = SimpleNamespace(score_discrete_prop_end_to_end=lambda **_k: scored)
+    monkeypatch.setitem(sys.modules, "api_prod_market", market)
+    for name in ("pick_request_runtime", "calibration_publication_api"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setattr(engine, "_calibrate", calibrate)
+    semantics.install_prop_response_semantics()
+    return market.score_discrete_prop_end_to_end
+
+
+def test_requested_side_calibration_is_reused_not_recomputed(monkeypatch):
+    """Each bootstrap costs ~0.9 s in production; the scored side was run twice."""
+    for direction, other_probability in (("MORE", 0.36), ("LESS", 0.64)):
+        calls = []
+        scored = SimpleNamespace(row=None, inference=None, calibration="SCORED_SIDE",
+                                 line_probabilities=SimpleNamespace(probability_more=0.64, probability_less=0.36))
+        score = _install_score_engine(monkeypatch, lambda _i, p, *_a: calls.append(p) or "OTHER_SIDE", scored)
+        result = score(direction=direction, features={}, seed=7)
+        other = "LESS" if direction == "MORE" else "MORE"
+        assert calls == [other_probability]
+        assert result.directional_calibrations == {direction: "SCORED_SIDE", other: "OTHER_SIDE"}

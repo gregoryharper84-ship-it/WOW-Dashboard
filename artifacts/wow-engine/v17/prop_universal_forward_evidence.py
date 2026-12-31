@@ -225,10 +225,13 @@ def _eligible_snapshots(
     *,
     sport: str,
     stat_type: str,
-    limit: int,
+    limit: int | None,
     now: datetime,
+    excluded: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = _db_call(
+    # Read every upcoming row: a newest-first row cap hides the theses that have
+    # waited longest once refreshes and same-kickoff games fill the window.
+    rows = _paginate(
         f"wow_prop_evidence_snapshots.select_universal_{sport.lower()}_{stat_type.lower()}",
         lambda: db.table("wow_prop_evidence_snapshots")
         .select(
@@ -241,11 +244,13 @@ def _eligible_snapshots(
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
         .order("captured_at", desc=True)
-        .limit(limit * 10)
-        .execute().data or [],
+        .order("source_snapshot_id"),
     )
+    # A row inserted between page reads can repeat one; that is not a capture tie.
+    rows = list({str(row.get("source_snapshot_id")): row for row in rows}.values())
     return select_latest_pregame_snapshots(
         rows, limit=limit, now=now, aware=_aware, key_fn=thesis_key,
+        oldest_first=True, excluded=excluded,
     )
 
 
@@ -843,7 +848,9 @@ def run_generic_forward_route(
     skip_theses: frozenset[tuple[str, str, str, str]] = frozenset(),
     should_stop: Callable[[], bool] | None = None,
     source_snapshot_id: str | None = None,
+    queue: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    # queue: eligible snapshots the caller already read and ordered.
     # skip_theses: theses the caller knows are already captured for the active
     # artifact, so a bounded run moves on to unscored theses instead of
     # rescoring the soonest ones. Empty by default (unchanged behaviour).
@@ -872,7 +879,7 @@ def run_generic_forward_route(
                     hold_code=hold_code or "EXACT_NBA_SNAPSHOT_INELIGIBLE",
                 )
     else:
-        snapshots = _eligible_snapshots(
+        snapshots = queue if queue is not None else _eligible_snapshots(
             db, sport=sport, stat_type=stat_type, limit=max_snapshots + len(skip_theses), now=now
         )
     eligible_snapshot_count = len(snapshots)
@@ -885,7 +892,7 @@ def run_generic_forward_route(
             if isinstance(role, Mapping):
                 snapshot["team"] = snapshot.get("team") or role.get("team")
                 snapshot["opponent"] = snapshot.get("opponent") or role.get("opponent")
-    if skip_theses:
+    if skip_theses or queue is not None:
         snapshots = [row for row in snapshots if thesis_key(row) not in skip_theses][:max_snapshots]
     existing = _existing_thesis_directions(db, sport, stat_type)
     rows: list[dict[str, Any]] = []

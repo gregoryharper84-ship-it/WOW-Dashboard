@@ -37,11 +37,20 @@ def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
 def select_latest_pregame_snapshots(
     rows: list[dict[str, Any]],
     *,
-    limit: int,
+    limit: int | None,
     now: datetime,
     aware: Callable[[Any], datetime | None],
     key_fn: Callable[[dict[str, Any]], tuple[str, str, str, str] | None] = thesis_key,
+    oldest_first: bool = False,
+    excluded: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
+    """Return each thesis's unique latest snapshot, at most ``limit`` of them.
+
+    Default order is the order of ``rows``. ``oldest_first`` orders theses by
+    kickoff and then by when each was *first* captured, so a refresh or a newer
+    thesis never overtakes one already waiting. ``excluded`` receives a count
+    per typed reason for theses whose latest observation cannot be scored.
+    """
     grouped: dict[tuple[str, str, str, str], list[tuple[datetime, dict[str, Any]]]] = {}
     order: list[tuple[str, str, str, str]] = []
     for raw in rows:
@@ -58,17 +67,32 @@ def select_latest_pregame_snapshots(
             order.append(key)
         grouped[key].append((captured, row))
 
+    if oldest_first:
+        order.sort(key=lambda key: (
+            aware(max(grouped[key], key=lambda item: item[0])[1]["event_start_time"]),
+            min(captured for captured, _row in grouped[key]),
+            key,
+        ))
+
+    def exclude(reason: str) -> None:
+        if excluded is not None:
+            excluded[reason] = excluded.get(reason, 0) + 1
+
     selected: list[dict[str, Any]] = []
     for key in order:
         observations = grouped[key]
         latest_at = max(captured for captured, _row in observations)
         latest = [row for captured, row in observations if captured == latest_at]
         if len(latest) != 1:
+            exclude("HELD_LATEST_SNAPSHOT_TIED")
             continue
         row = latest[0]
         if row.get("blockers") or not row.get("source_snapshot_id"):
+            exclude("HELD_LATEST_SNAPSHOT_BLOCKED")
             continue
+        if oldest_first:
+            row["first_captured_at"] = min(captured for captured, _row in observations).isoformat()
         selected.append(row)
-        if len(selected) >= limit:
+        if limit is not None and len(selected) >= limit:
             break
     return selected
