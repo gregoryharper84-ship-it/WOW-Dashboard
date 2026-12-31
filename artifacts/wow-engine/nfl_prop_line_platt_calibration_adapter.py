@@ -48,6 +48,7 @@ from calibration import (
     compute_predictive_bounds,
     phase_b_platt,
 )
+from nfl_prop_bootstrap import side_probabilities
 from nfl_prop_model_adapter import _vector_from_pairs, distribution_for_vector, history_pairs
 from prop_discrete_engine import PropCalibrationOutput, PropCalibrationUnavailable
 from prop_distribution_contract import LineProbabilities
@@ -199,6 +200,7 @@ def load_line_replay_calibrator(path: str, calibrator_version: str) -> LineRepla
 
 
 def _probability_more(payload: Mapping[str, Any], pairs: Sequence[tuple[float, float]], line: float) -> float:
+    """Used by scripts/build_nfl_prop_line_platt_replay_evidence.py."""
     support, _ = distribution_for_vector(payload, _vector_from_pairs(pairs))
     return float(sum(p for k, p in support.items() if float(k) > line))
 
@@ -249,17 +251,14 @@ def nfl_prop_line_platt_replay_adapter(
     more = math.isclose(raw_probability, line_probs.probability_more, rel_tol=0.0, abs_tol=1e-10)
     payload = inference.artifact.artifact_payload
 
-    def candidate_sampler(rng) -> float:
-        idx = rng.integers(0, len(pairs), size=len(pairs))
-        return _probability_more(payload, [pairs[int(j)] for j in idx], line)
-
     point_more = bucket.coefficients.apply(float(line_probs.probability_more))
     try:
         bounds = compute_predictive_bounds(
             method=CalibrationStatus.PLATT_TIME_SPLIT_V1,
             historical_rows=bucket.rows,
             candidate_as_of=inference.distribution.inference_timestamp,
-            candidate_raw_probability_sampler=candidate_sampler,
+            candidate_draw_size=len(pairs),
+            candidate_raw_from_draws=lambda draws: side_probabilities(payload, pairs, line, draws)[0],
             full_data_calibrated_probability=point_more,
             rng_seed=int(seed),
         )

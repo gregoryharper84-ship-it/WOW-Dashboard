@@ -415,3 +415,95 @@ def test_a_failed_route_is_named_in_the_backlog_log(monkeypatch, caplog):
     run_pregame_forward_scoring(_db(_nfl_snapshot("00000000-0000-0000-0000-00000000f802")), _Market(), [NFL_ROUTE], now=NOW)
     line = next(r.getMessage() for r in caplog.records if "WOW_PRIORITY_PREGAME_BACKLOG" in r.getMessage())
     assert '"failed_routes": ["NFL:RECEIVING_YARDS"]' in line
+
+
+# --- bounded continuation (#491 capacity) ------------------------------------
+
+def _two_route_db(n):
+    db = _db(*[_captured(_nfl_snapshot(f"00000000-0000-0000-0000-0000000a{i:04d}", player=f"Receiver {i}"), 300 - i)
+               for i in range(n)],
+             *[_captured({**_rush_snapshot(f"00000000-0000-0000-0000-0000000b{i:04d}"), "player": f"Rusher {i}"}, 200 - i)
+               for i in range(n)])
+    db.tables["wow_prop_fitted_model_artifacts"].append(
+        {**db.tables["wow_prop_fitted_model_artifacts"][0], "stat_type": "RUSHING_YARDS"})
+    return db
+
+
+def _receipts(db):
+    return [(r["stat_type"], r["player"], r["direction"]) for r in db.tables["wow_predictions"]]
+
+
+def test_repeated_bounded_runs_drain_every_route_without_duplicate_receipts():
+    db, backlog = _two_route_db(7), []
+    for _ in range(12):
+        t = [0.0]
+        out = run_pregame_forward_scoring(db, _SlowMarket(t), [NFL_ROUTE, "NFL:RUSHING_YARDS"], now=NOW,
+                                          deadline_seconds=45, clock=lambda: t[0])
+        backlog.append(out["deferred_theses"])
+        assert t[0] <= 45 + 30  # one in-flight prop is the most a run can overshoot
+        if not backlog[-1]:
+            break
+    assert backlog == sorted(backlog, reverse=True) and len(set(backlog)) == len(backlog) and backlog[-1] == 0
+    receipts = _receipts(db)
+    assert len(receipts) == len(set(receipts)) == 2 * 14
+    before = [dict(r) for r in db.tables["wow_predictions"]]
+    run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE, "NFL:RUSHING_YARDS"], now=NOW)
+    assert db.tables["wow_predictions"] == before
+
+
+def test_an_urgent_kickoff_in_the_other_route_goes_first():
+    t = [0.0]
+    db = _two_route_db(3)
+    db.tables["wow_prop_evidence_snapshots"].append(
+        _captured(_rush_snapshot("00000000-0000-0000-0000-0000000bffff", hours_to_start=0.5), 1))
+    out = run_pregame_forward_scoring(db, _SlowMarket(t), [NFL_ROUTE, "NFL:RUSHING_YARDS"], now=NOW,
+                                      deadline_seconds=10, clock=lambda: t[0])
+    assert out["routes"][0]["route"] == "NFL:RUSHING_YARDS"
+    assert {r["source_snapshot_id"] for r in db.tables["wow_predictions"]} == {"00000000-0000-0000-0000-0000000bffff"}
+
+
+def test_a_run_killed_between_sides_resumes_with_only_the_missing_side():
+    class Killed(_Market):
+        calls = 0
+
+        def score_prop(self, req, identity):
+            Killed.calls += 1
+            if Killed.calls == 2:
+                raise KeyboardInterrupt  # the worker dies; not a scorer error
+            return super().score_prop(req, identity)
+    db = _two_route_db(2)
+    with pytest.raises(KeyboardInterrupt):
+        run_pregame_forward_scoring(db, Killed(), [NFL_ROUTE], now=NOW)
+    assert _receipts(db) == [("RECEIVING_YARDS", "Receiver 0", "MORE")]
+    scored = []
+
+    class Recording(_Market):
+        def score_prop(self, req, identity):
+            scored.append((req.payload["player"], req.payload["direction"]))
+            return super().score_prop(req, identity)
+    out = run_pregame_forward_scoring(db, Recording(), [NFL_ROUTE], now=NOW)
+    assert scored == [("Receiver 0", "LESS"), ("Receiver 1", "MORE"), ("Receiver 1", "LESS")]
+    assert out["routes"][0]["thesis_disposition"]["SCORED"] == 2
+    assert len(_receipts(db)) == len(set(_receipts(db))) == 4
+
+
+def test_deferral_and_resume_point_are_saved_on_the_durable_health_row(monkeypatch):
+    from v17.prop_lifecycle_autopilot import _persistence_rows
+    monkeypatch.setattr(run_pregame_forward_scoring, "__kwdefaults__",
+                        {**run_pregame_forward_scoring.__kwdefaults__, "max_snapshots": 1})
+    out = run_priority_durable_audit(PriorityPropDurableAuditRequest(routes=[NFL_ROUTE]), db=_two_route_db(2),
+                                     market_api=_Market(), now=NOW)
+    rows = [r for r in _persistence_rows("cycle", out["dashboard"]) if "pregame_scoring" in r["payload"]]
+    assert len(rows) == 1 and (rows[0]["sport"], rows[0]["stat_type"]) == ("NFL", "RECEIVING_YARDS")
+    saved = rows[0]["payload"]["pregame_scoring"]
+    assert saved["thesis_disposition"]["DEFERRED_ROUTE_CAP"] == 1 and saved["can_execute"] is False
+    assert saved["next_source_snapshot_id"] == "00000000-0000-0000-0000-0000000a0001"
+
+
+def test_a_new_artifact_still_scores_both_sides_of_a_half_finished_prop():
+    db = _two_route_db(1)
+    run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    db.tables["wow_predictions"] = [r for r in db.tables["wow_predictions"] if r["direction"] == "MORE"]
+    db.tables["wow_prop_fitted_model_artifacts"][0]["model_artifact_version"] = "NEW_ARTIFACT_V2"
+    route = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)["routes"][0]
+    assert route["captured_forward_predictions"] == 2 and route["skipped_already_captured"] == 0
