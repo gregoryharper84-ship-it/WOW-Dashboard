@@ -43,6 +43,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
+from v17 import nba_confirmed_lineup_evidence as _lineups
 from v17 import nba_prop_auto_hydration as _official_hydration
 from v17 import nba_propline_lineup_probe as _probe
 
@@ -836,6 +837,9 @@ def capture_nba_points_offer(
                 game_outcome.update(status="HELD", reason="OFFICIAL_GAME_START_TIME_UNVERIFIED")
                 out["holds"].append({"propline_event_id": event_id, "code": "OFFICIAL_GAME_START_TIME_UNVERIFIED"})
                 continue
+            # Evidence only, from the response already in hand; it never affects the offer below.
+            out.setdefault("lineup_evidence", []).append(
+                _lineups.record_lineup(db, slate=slate, game=game, now=clock().astimezone(timezone.utc)))
             if skip_reason:
                 game_outcome["reason"] = skip_reason
                 continue
