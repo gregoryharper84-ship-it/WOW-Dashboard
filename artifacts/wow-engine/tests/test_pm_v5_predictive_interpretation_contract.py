@@ -100,3 +100,77 @@ def test_retrospective_never_invents_submitted_entries_or_pregame_receipts():
         "No automatic probability, calibration, threshold, specialist or model-weight changes",
     ):
         assert phrase.lower() in text.lower()
+
+def test_pm_operational_hardening_locks_event_and_full_slate_identity():
+    text = PROPS.read_text(encoding="utf-8")
+    for phrase in (
+        "official event ID",
+        "`match=` identifier",
+        "verify its mapping to the official event",
+        "complete current-date slate",
+        "Do not begin from a narrow three-game",
+        "A partial view must be labeled partial",
+    ):
+        assert phrase.lower() in text.lower()
+
+
+def test_pm_operational_hardening_invalidates_normal_rotation_baselines_after_absences():
+    text = PROPS.read_text(encoding="utf-8")
+    for phrase in (
+        "material teammates",
+        "`OUT`",
+        "`QUESTIONABLE`",
+        "normal-rotation historical baseline unchanged",
+        "regime-mismatched",
+        "A QUESTIONABLE teammate is not silently treated",
+        "Re-evaluate both directions",
+    ):
+        assert phrase.lower() in text.lower()
+
+
+def test_pm_less_requires_opportunity_suppression_not_cold_shooting():
+    text = PROPS.read_text(encoding="utf-8")
+    for phrase in (
+        "Require opportunity suppression—not cold shooting",
+        "attempts (3PA) from makes/conversion",
+        "stable or rising 3PA is not, by itself, evidence for LESS",
+        "separate volume/opportunity from conversion/efficiency",
+        "opportunity mechanism is absent",
+    ):
+        assert phrase.lower() in text.lower()
+
+
+def test_pm_blowout_paths_are_checked_for_both_more_and_less():
+    text = PROPS.read_text(encoding="utf-8")
+    for phrase in (
+        "Stress both directions against blowout and rotation tails",
+        "early starter exit",
+        "garbage-time or replacement minutes",
+        "Do not invent scenario weights",
+    ):
+        assert phrase.lower() in text.lower()
+
+
+def test_pm_card_construction_defaults_to_two_or_three_without_filler():
+    text = PROPS.read_text(encoding="utf-8")
+    for phrase in (
+        "Default to a maximum of 2–3 legs",
+        "A user-requested larger card is a target only",
+        "shrink the card or return `HOLD / NO_SLIP`",
+        "one model observation plus additional exposure",
+        "never multiply marginal probabilities as if legs were independent",
+    ):
+        assert phrase.lower() in text.lower()
+
+
+def test_pm_blocked_v17_never_promotes_research_to_high_confidence():
+    text = PROPS.read_text(encoding="utf-8")
+    for phrase in (
+        "RESEARCH_ONLY / PROVISIONAL",
+        "cannot become a high-confidence pick",
+        "V17_TERMINAL_REDUCER",
+        "can_execute=false",
+        "Preserve the backend-native failure",
+    ):
+        assert phrase.lower() in text.lower()
+
