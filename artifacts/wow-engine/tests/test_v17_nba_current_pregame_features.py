@@ -18,6 +18,7 @@ from nba_fit_corpus_window import (
     NBA_SEASON_RESET_LAST3_SEASONS,
     NBA_STD_LAST3_SEASONS,
     SEASON_RESET_FORM,
+    apply_fit_corpus_regime,
     build_fit_features,
 )
 from nba_season_isolated_features import FEATURE_SCHEMA_VERSION as SEASON_RESET_SCHEMA
@@ -38,7 +39,6 @@ from test_v17_nba_current_pregame_scorer import (
     TEST_NBA_SPECIALIST,
     W3RESET_VERSION,
     _champion_artifact,
-    _certification,
     _identity_resolver,
     _valid_nba_calibration_artifact,
     _w3reset_certification,
@@ -78,6 +78,8 @@ def _game(
 
 def _history(provider: str = "SPORTSDATAVERSE_ESPN") -> list[TrainingGame]:
     return [
+        _game("p0", 2024, date(2024, 4, 1), "espn-1", "espn-3", 100, 90, provider=provider),
+        _game("p5", 2025, date(2025, 4, 1), "espn-2", "espn-4", 100, 90, provider=provider),
         _game("p1", 2026, date(2026, 4, 1), "espn-1", "espn-3", 110, 100, provider=provider),
         _game("p2", 2026, date(2026, 4, 2), "espn-2", "espn-4", 105, 95, provider=provider),
         _game("p3", 2026, date(2026, 4, 5), "espn-4", "espn-1", 101, 98, provider=provider),
@@ -103,19 +105,33 @@ def _fixed_identity(**_kwargs):
 
 def test_w3reset_current_features_match_training_and_replay_arithmetic():
     history = _history()
+    # A 2026 non-standings game must not enter form or the audit digest.
+    excluded = _game("401838140", 2026, date(2026, 4, 3), "espn-1", "espn-2", 200, 1)
     values, audit = build_nba_season_reset_current_features(
+        [*history, excluded],
+        target_date=TARGET_DATE,
+        home_team_id="espn-1",
+        away_team_id="espn-2",
+    )
+    clean_values, clean_audit = build_nba_season_reset_current_features(
         history,
         target_date=TARGET_DATE,
         home_team_id="espn-1",
         away_team_id="espn-2",
     )
+    assert values == clean_values
+    assert audit["prior_history_sha256"] == clean_audit["prior_history_sha256"]
 
     target = TrainingGame(
         game_id="__target__", sport="NBA", season=2027, game_date=TARGET_DATE,
         home_team_id="espn-1", away_team_id="espn-2", home_score=120, away_score=100,
     )
+    regime = NBA_SEASON_RESET_LAST3_SEASONS
+    filtered = apply_fit_corpus_regime(history, regime) + [
+        game for game in history if game.season > max(regime.seasons)
+    ]
     rows = build_fit_features(
-        [*history, target], "NBA", NBA_SEASON_RESET_LAST3_SEASONS, build_pregame_features
+        [*filtered, target], "NBA", regime, build_pregame_features
     )
     training = next(row for row in rows if row.game_id == "__target__")
     expected = dict(zip(FEATURE_NAMES, (float(value) for value in training.values)))
@@ -283,7 +299,12 @@ def test_active_nba_fit_regime_detects_w3reset_only(monkeypatch):
 def _dynamic_history(target_date: date, target_season: int) -> list[TrainingGame]:
     previous = target_season - 1
     prior_day = date(previous, 3, 1)
+    window = [
+        _game(f"window-{season}", season, date(season - 1, 11, 1), "espn-1", "espn-3", 100, 90)
+        for season in (2024, 2025, 2026)
+    ]
     return [
+        *window,
         _game(f"prev-home-{previous}", previous, prior_day, "espn-1", "espn-3", 110, 100),
         _game(f"prev-home2-{previous}", previous, prior_day + timedelta(days=1), "espn-2", "espn-4", 105, 95),
         _game(f"prev-away-{previous}", previous, prior_day + timedelta(days=4), "espn-4", "espn-1", 101, 98),
@@ -401,6 +422,27 @@ def test_server_hydration_selects_w3reset_producer_and_scorer_consumes_package(m
     assert result["can_execute"] is False
     assert result["probability_publishable"] is False
     assert result["rank_eligible"] is False
+
+
+def test_w3reset_producer_failure_does_not_fall_back_to_cumulative(monkeypatch):
+    monkeypatch.setattr(hydration, "_active_nba_fit_regime", lambda _db: NBA_SEASON_RESET_LAST3_SEASONS)
+    monkeypatch.setattr(features, "resolve_nba_current_event_identity", _fixed_identity)
+    monkeypatch.setattr(features, "load_games", lambda _db, _sport: [])
+    monkeypatch.setattr(
+        forward_features, "hydrate_current_basketball_features",
+        lambda *args, **kwargs: pytest.fail("W3RESET failure must not use cumulative features"),
+    )
+    req = SimpleNamespace(
+        official_event_id="espn-401950001",
+        event_start_time_utc=EVENT_START,
+        home_team="espn-1",
+        away_team="espn-2",
+    )
+    with pytest.raises(NBACurrentPregameFeatureError) as caught:
+        hydration.hydrate_nba_features(
+            object(), req, source_authorized=True, load_capture=lambda _package: None
+        )
+    assert caught.value.code == "NBA_SEASON_RESET_HISTORY_UNAVAILABLE"
 
 
 def test_hydration_falls_back_to_cumulative_for_non_w3reset_active_regime(monkeypatch):

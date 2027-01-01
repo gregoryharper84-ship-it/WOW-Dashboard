@@ -30,7 +30,9 @@ from basketball_team_event_specialist import (
 from nba_fit_corpus_window import (
     FitCorpusRegime,
     NBA_SEASON_RESET_LAST3_SEASONS,
+    NbaFitCorpusError,
     SEASON_RESET_FORM,
+    apply_fit_corpus_regime,
     build_fit_features,
     fit_feature_schema_version,
     is_season_reset,
@@ -148,7 +150,18 @@ def build_nba_season_reset_current_features(
         seen.add(game.game_id)
         normalized.append(game)
 
-    history = [game for game in normalized if game.game_date < target_date]
+    # Match the fitted corpus exactly: standings-only rows inside the fitted
+    # window, plus every later season final. Non-standings rows in the window
+    # must not change current form or the audit digest.
+    try:
+        window = apply_fit_corpus_regime(normalized, fit_regime)
+    except NbaFitCorpusError as exc:
+        raise NBACurrentPregameFeatureError(exc.code, exc.detail) from None
+    last_fit_season = max(fit_regime.seasons)
+    regime_history = window + [
+        game for game in normalized if game.season > last_fit_season
+    ]
+    history = [game for game in regime_history if game.game_date < target_date]
     teams = (home, away)
     for team in teams:
         if not any(
@@ -304,7 +317,14 @@ def hydrate_nba_regime_current_features(
             "mixed, missing, or BallDontLie team identity provenance",
         )
 
-    target_date = target.astimezone(ZoneInfo("America/New_York")).date()
+    raw_game_date = str(identity.get("game_date") or "").strip()
+    if raw_game_date:
+        try:
+            target_date = date.fromisoformat(raw_game_date[:10])
+        except ValueError as exc:
+            raise NBACurrentPregameFeatureError("NBA_CURRENT_GAME_DATE_INVALID") from exc
+    else:
+        target_date = target.astimezone(ZoneInfo("America/New_York")).date()
     features, audit = build_nba_season_reset_current_features(
         games,
         target_date=target_date,
