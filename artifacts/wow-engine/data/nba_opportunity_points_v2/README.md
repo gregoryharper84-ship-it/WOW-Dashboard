@@ -1,6 +1,6 @@
 # NBA POINTS opportunity-first version 2
 
-**Status: HOLD, not tested forward. No verdict.** Whole-number lines were corrected on 2026-12-31. Research only, wired to nothing. Rules: `PROTOCOL.md`.
+**Status: HOLD, not tested forward. No verdict.** Whole-number lines were corrected on 2026-12-31. Research only, wired to nothing. Rules: `PROTOCOL.md`, revision 3; its open questions are for the reviewer.
 
 Calibration slope of version 1 on 2025-26 games, by stand-in line (1.0 is ideal; below 1 is overconfident):
 
