@@ -27,6 +27,9 @@ EVIDENCE_VERSION = "NBA_TEN_CONFIRMED_STARTERS_V1"
 NEAR_TIP = timedelta(minutes=60)
 _PERSON = re.compile(r"nba:([0-9]{1,12})")
 _REASON = re.compile(r"[A-Z0-9_]{1,64}")
+# Keep exact lineup fetch identity; only transient schedule observation metadata
+# is immaterial when the canonical event, tip and schedule authority agree.
+_SCHEDULE_OBSERVATION_FIELDS = frozenset({"bytes", "http_date", "observed_at", "sha256"})
 
 
 class LineupHold(ValueError):
@@ -98,8 +101,13 @@ def lineup_row(*, slate: Mapping[str, Any], game: Mapping[str, Any], frozen_at: 
         row.update(status="CONFIRMED", reason="CONFIRMED", home_starters=home, away_starters=away, starters_sha256=_digest(ids))
     except LineupHold as hold:
         row.update(status="HELD", reason=str(hold), home_starters=[], away_starters=[], starters_sha256=None)
-    # The same response read twice is one observation, so the freeze time stays out of the key.
-    row["observation_sha256"] = _digest(row)
+    # Preserve the full schedule receipt in the row, but do not key a lineup
+    # observation on a refresh of that same official schedule.
+    identity = dict(row)
+    identity["official_tip_receipt"] = {
+        k: v for k, v in row["official_tip_receipt"].items() if k not in _SCHEDULE_OBSERVATION_FIELDS
+    }
+    row["observation_sha256"] = _digest(identity)
     row["frozen_at"] = _utc(frozen_at).isoformat()
     return row
 
