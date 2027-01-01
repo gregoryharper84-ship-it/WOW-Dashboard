@@ -26,13 +26,11 @@ from v17.multisport_team_event_calibration import (
     verify_calibration_payload_digest,
 )
 from nba_fit_corpus_window import (
+    APPROVED_FIT_REGIMES,
     SEASON_RESET_FORM,
     fit_feature_schema_version,
     fit_regime_for_version,
     is_season_reset,
-)
-from nba_season_isolated_features import (
-    FEATURE_SCHEMA_VERSION as NBA_SEASON_RESET_FEATURE_SCHEMA,
 )
 from v17.team_event_capability_manifest import CERTIFIED_TEAM_EVENT_SPORTS
 from v17.nba_event_identity import (
@@ -42,7 +40,8 @@ from v17.nba_event_identity import (
 
 CAN_EXECUTE = False
 NBA_FEATURE_SCHEMAS = frozenset(
-    {FEATURE_SCHEMA_VERSION, NBA_SEASON_RESET_FEATURE_SCHEMA}
+    {FEATURE_SCHEMA_VERSION}
+    | {fit_feature_schema_version(regime) for regime in APPROVED_FIT_REGIMES}
 )
 CONFIRMED_ROTATION_STATES = frozenset({"CONFIRMED", "OFFICIAL", "COMPLETE", "PASS"})
 
