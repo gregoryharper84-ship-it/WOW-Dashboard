@@ -13,11 +13,12 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 try:
     from v17.gdelt_gkg_fallback import (
         SPORT_TITLE_RE,
+        TITLE_NAV_SUFFIX_RE,
         _row_matches_sport,
         fetch_gdelt_gkg_news,
     )
@@ -26,6 +27,7 @@ try:
 except ModuleNotFoundError:
     from gdelt_gkg_fallback import (
         SPORT_TITLE_RE,
+        TITLE_NAV_SUFFIX_RE,
         _row_matches_sport,
         fetch_gdelt_gkg_news,
     )
@@ -85,30 +87,30 @@ ACTIVE_SPORTS_BY_MONTH: dict[int, tuple[str, ...]] = {
 DOC_FALLBACK_CODES = frozenset({"SOURCE_RATE_LIMITED", "SOURCE_TIMEOUT"})
 
 # High-confidence off-topic markers for DOC ArtList rows. The DOC query path
-# has no local sport filter, so it can return crime, health, year-review and
-# other-sport stories. Keep unknown but plausible sports headlines; reject
-# clear noise. NCAAB requires positive men's college basketball evidence
-# because the open query often returns women's, pro and other-sport results.
+# can return crime, health, year-review and other-sport stories. Keep unknown
+# but plausible sports headlines; reject only clear noise. NCAAB requires
+# positive men's college basketball evidence because the open query often
+# returns women's, pro and other-sport results.
 _DOC_NCAAB_STRICT = "basketball_ncaab"
+_DOC_TENNIS_TITLE_RE = re.compile(
+    r"\b(?:wimbledon|davis\s+cup|roland\s+garros|atp|wta)\b",
+    re.IGNORECASE,
+)
 _DOC_NON_SPORT_TITLE_RE = re.compile(
     r"\b(?:crime|omicidio|homicidio|murder|rapina|who\s+died|obituar\w*|"
     r"year\s+at\s+a\s+glance|year\s+in\s+review|retrospectiva|"
-    r"acontecimentos\s+que\s+marcaram|op-?ed|sleep|sonno|insomnia|"
-    r"concussion\w*|attivist\w*|scholar\s+athlete|sukob\w*)\b"
+    r"acontecimentos\s+que\s+marcaram|op-?ed)\b"
     r"|\bthanksgiving\b.{0,80}\b(?:parade|show)\b"
     r"|\b(?:parade|show)\b.{0,80}\bthanksgiving\b",
     re.IGNORECASE,
 )
 _DOC_NON_SPORT_PATH_RE = re.compile(
-    r"/(?:salute|life|(?:my)?blogs?|cultura|opinion|oped|contests?)(?:/|$)",
-    re.IGNORECASE,
-)
+    r"/(?:salute|opinion|oped|contests?)(?:/|$)", re.IGNORECASE)
 _DOC_OTHER_SPORT_TITLE_RE = re.compile(
-    r"\b(?:futsal|ajedrez|chess|schach|[ée]checs|wimbledon|atp|wta|"
+    r"\b(?:futsal|ajedrez|chess|schach|[ée]checs|"
     r"nadador\w*|swim\w*|nataci[oó]n|nata[cç][aã]o|nuot\w*|schwimm\w*)\b"
-    r"|\bdavis\s+cup\b|\broland\s+garros\b"
     r"|乒乓|乒坛|[男女]乒|国乒|乒超"
-    r"|미식축구|여자프로농구|여자\s*농구|프로농구",
+    r"|미식축구|여자\s*농구|프로농구",
     re.IGNORECASE,
 )
 _DOC_BETTING_PATH_RE = re.compile(r"/(?:betting|odds)(?:/|$)", re.IGNORECASE)
@@ -120,19 +122,26 @@ def _doc_article_matches_sport(sport_key: str, url: object, title: object) -> bo
         return False
     url = url if isinstance(url, str) else ""
     title = title if isinstance(title, str) else ""
+    clean_title = TITLE_NAV_SUFFIX_RE.sub("", title)
     target_match = _row_matches_sport(sport_key, url, title)
     if sport_key == _DOC_NCAAB_STRICT:
         return target_match
     if target_match:
         return True
-    if (_DOC_NON_SPORT_TITLE_RE.search(title)
-            or _DOC_NON_SPORT_PATH_RE.search(url)
-            or _DOC_OTHER_SPORT_TITLE_RE.search(title)):
+    if _DOC_TENNIS_TITLE_RE.search(clean_title):
+        return sport_key == "tennis"
+    try:
+        url_path = urlsplit(url).path
+    except ValueError:
+        url_path = ""
+    if (_DOC_NON_SPORT_TITLE_RE.search(clean_title)
+            or _DOC_NON_SPORT_PATH_RE.search(url_path)
+            or _DOC_OTHER_SPORT_TITLE_RE.search(clean_title)):
         return False
     for other_sport in SPORT_TITLE_RE:
         if other_sport != sport_key and _row_matches_sport(other_sport, url, title):
             return False
-    return not _DOC_BETTING_PATH_RE.search(url)
+    return not _DOC_BETTING_PATH_RE.search(url_path)
 
 
 # DOC 429/timeout is common on shared Actions egress. Same-run DOC retry is

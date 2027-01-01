@@ -30,15 +30,12 @@ STORED_WRONG_DOC_ARTICLES = (
     ("soccer", "https://mymotherlode.com/news/world/11346726/alcaraz-and-spain-through-to-davis-cup-final-after-2-0-win-against-britain.html", "Alcaraz and Spain through to Davis Cup final after 2 - 0 win against Britain"),
     ("soccer", "https://www.elconfidencial.com/cultura/2026-11-28/las-historias-mas-sorprendentes-del-ajedrez_4465941/", "De un cadáver en un río a las partidas con Bogart : las historias más sorprendentes del ajedrez"),
     ("soccer", "https://www.courant.com/2026/11/27/postponed-macys-100th-thanksgiving-parade-mostly-the-same-but-now-with-ll-cool-j-and-gloria-gaynor/", "Postponed Macy 100th Thanksgiving parade mostly the same , but now with LL Cool J and Gloria Gaynor – Hartford Courant"),
-    ("soccer", "https://vreme.com/vreme/sukobi-u-nama-i-oko-nas/", "Zašto su sukobi neizbežni i kako da se nosimo sa njima ?"),
     ("soccer", "https://www.correiodopovo.com.br/blogs/h%c3%a1-um-s%c3%a9culo-no-cp/o-crime-brutal-que-chocou-porto-alegre-1.1767296", "O crime brutal que chocou Porto Alegre"),
     ("soccer", "https://www.ultimahora.es/deportes/palma-futsal/2026/11/25/2757017/dennis-cavalcanti-portero-goleador-del-palma-futsal.html", "Dennis Cavalcanti , el portero - goleador del Palma Futsal"),
     ("soccer", "https://www.ilgazzettino.it/nordest/omicidio_favaretto_castelmenardo_rapina_preganziol-9910569.html", "Omicidio di via Castelmenardo , due dei giovani della baby gang a processo accusati anche di aver pestato e rapinato un 16enne dieci giorni prima"),
     ("soccer", "https://www.mundodeportivo.com/baloncesto/nba/20261125/1004255205/dos-dias-vestuario-campeones-knicks-bailes-bromas-personaje.html", "Dos días dentro del vestuario de los campeones Knicks : bailes , bromas y mucho  personaje"),
     ("soccer", "https://blog.wenxuecity.com/myblog/80947/202611/19586.html", "青烟一缕入大漠 ( 一百一十二 ) 女乒教练 - 招兵买马 - 博客"),
-    ("soccer", "https://www.wsbtv.com/news/local/atlanta/how-doctors-are-changing-way-student-athletes-recover-concussions/FB4PJNFLMZHJLNLWCBGZ65VLSE/", "How young athletes recover from concussions today - WSB - TV Channel 2"),
     ("soccer", "https://wbt.com/1652635/the-tj-ritchie-show-the-real-story-behind-thanksgiving/", "The TJ Ritchie Show : The Real Story Behind Thanksgiving"),
-    ("soccer", "https://www.informazionecorretta.com/main.php?mediaId=329&sez=120&id=105051", "Informazione Corretta - Berlino , aggredita Preisler , attivista pro Israele"),
     ("baseball_mlb", "https://nypost.com/2026/11/20/betting/puca-nacua-fantasy-outlook-davante-adams-is-the-ultimate-fantasy-league-winner-after-stunning-surgery-news/", "Puka Nacua fantasy outlook : Davante Adams is the ultimate fantasy league winner after stunning surgery news"),
 )
 
@@ -70,6 +67,38 @@ def test_doc_filter_rejects_stored_wrong_sport_and_non_sport_articles(
 
 @pytest.mark.parametrize("sport_key,url,title", STORED_TRUE_DOC_ARTICLES)
 def test_doc_filter_keeps_stored_on_target_articles(sport_key, url, title):
+    assert runner._doc_article_matches_sport(sport_key, url, title) is True
+
+
+# Plausible sports headlines without an explicit league marker must not be
+# dropped by ambiguous words, blog/life paths, query strings or nav lists.
+VALID_DOC_ARTICLES = (
+    ("americanfootball_nfl",
+     "https://www.azfamily.com/2026/11/20/cardinals-quarterback-concussion-protocol/",
+     "Cardinals quarterback clears concussion protocol"),
+    ("soccer",
+     "https://www.example.com/blogs/match-report/",
+     "Late goal seals derby win in stoppage time"),
+    ("soccer",
+     "https://www.example.com/life/player-profile/",
+     "Midfielder opens up about long recovery"),
+    ("soccer",
+     "https://www.example.com/story/derby?ref=/betting/",
+     "Late goal seals derby win"),
+    ("soccer",
+     "https://www.example.com/article/1",
+     "Late goal seals derby win - Sports , NBA , Opinion , Weather"),
+    ("tennis",
+     "https://www.example.com/story/wimbledon-preview/",
+     "Wimbledon final preview : key matchups"),
+    ("tennis",
+     "https://www.example.com/story/davis-cup-final/",
+     "Alcaraz and Spain through to Davis Cup final"),
+)
+
+
+@pytest.mark.parametrize("sport_key,url,title", VALID_DOC_ARTICLES)
+def test_doc_filter_keeps_valid_sport_headlines(sport_key, url, title):
     assert runner._doc_article_matches_sport(sport_key, url, title) is True
 
 
