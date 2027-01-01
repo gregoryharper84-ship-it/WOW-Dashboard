@@ -10,6 +10,7 @@ from v17.daily_response_contract import compact_row
 from v17.daily_snapshot_runtime import _is_row_certified
 from v17.official_publication_reporting import (
     annotate_phase_a_prop_publication,
+    official_prop_direction_publication_allowed,
     official_prop_publication_allowed,
     sporting_probability_publishable,
 )
@@ -73,6 +74,50 @@ def _official_proof_payload() -> dict:
 
 def test_official_publication_requires_explicit_governed_proof():
     assert official_prop_publication_allowed(_official_proof_payload()) is True
+
+
+def _completed_direction(**overrides) -> dict:
+    outcome = {
+        "direction": "MORE",
+        "status": "COMPLETED",
+        "payload": _official_proof_payload(),
+    }
+    outcome.update(overrides)
+    return outcome
+
+
+def test_direction_publication_accepts_complete_valid_proof():
+    assert official_prop_direction_publication_allowed(_completed_direction()) is True
+
+
+def test_direction_publication_accepts_matching_completed_status_fields():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(status="COMPLETED", stage_status="COMPLETED", can_execute=False)
+    ) is True
+
+
+def test_direction_publication_rejects_rejected_direction():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(status="REJECTED")
+    ) is False
+
+
+def test_direction_publication_rejects_completed_status_with_rejected_stage_status():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(status="COMPLETED", stage_status="REJECTED")
+    ) is False
+
+
+def test_direction_publication_rejects_explicit_direction_hold_over_inner_approval():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(official_publication_allowed=False)
+    ) is False
+
+
+def test_direction_publication_rejects_contradictory_execution_flags():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(can_execute=True)
+    ) is False
 
 
 def test_artifact_nonpublishable_blocks_official_publication_even_with_other_proof():
