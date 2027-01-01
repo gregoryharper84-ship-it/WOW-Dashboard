@@ -7,6 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY
+from nba_fit_corpus_window import NBA_SEASON_RESET_LAST3_SEASONS
+from nba_season_isolated_features import (
+    FEATURE_SCHEMA_VERSION as NBA_SEASON_RESET_FEATURE_SCHEMA,
+)
 from v17.fitted_team_event_certification import TeamEventCertificationError
 from v17.multisport_team_event_calibration import CalibrationArtifactInvalid
 from v17.nba_current_pregame_scorer import (
@@ -21,6 +25,7 @@ from v17.team_event_capability_manifest import CERTIFIED_TEAM_EVENT_SPORTS
 EVENT_START = "2026-10-22T23:00:00Z"
 FEATURE_TIMESTAMP = "2026-10-22T16:00:00Z"
 TEST_NBA_SPECIALIST = "NBA_GAME_WIN_PROBABILITY_EXPERT_V1"
+W3RESET_VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_W3RESET_2024_2026_20270101T131348Z"
 
 
 def test_overflowing_feature_holds_before_model_resolution():
@@ -92,17 +97,20 @@ def _lineup(update_at="2026-10-22T15:59:00Z", rotation="CONFIRMED"):
     }
 
 
-def _certification():
+def _certification(
+    model_version="NBA_MODEL_V1",
+    feature_schema_version=FEATURE_SCHEMA_VERSION,
+):
     certification = SimpleNamespace(
         certification_id="nba-cert-1",
         sport="NBA",
         league_scope="NBA",
         controlling_specialist=TEST_NBA_SPECIALIST,
         model_family=MODEL_FAMILY,
-        model_version="NBA_MODEL_V1",
+        model_version=model_version,
         artifact_id="nba-artifact-1",
         artifact_sha256="",
-        feature_schema_version=FEATURE_SCHEMA_VERSION,
+        feature_schema_version=feature_schema_version,
         calibration_artifact_id="nba-calibrator-1",
         calibration_sha256="b" * 64,
         calibration_method="PLATT_TIME_SPLIT_V1",
@@ -114,12 +122,19 @@ def _certification():
     return certification
 
 
+def _w3reset_certification():
+    return _certification(
+        model_version=W3RESET_VERSION,
+        feature_schema_version=NBA_SEASON_RESET_FEATURE_SCHEMA,
+    )
+
+
 def _artifact_payload(certification):
     payload = {
         "sport": "NBA",
         "model_family": MODEL_FAMILY,
         "model_artifact_version": certification.model_version,
-        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_schema_version": certification.feature_schema_version,
         "feature_names": list(FEATURE_NAMES),
         "intercept": 0.0,
         "coefficients": [0.0] * len(FEATURE_NAMES),
@@ -159,10 +174,18 @@ def _champion_artifact(certification):
         "sport": "NBA",
         "model_family": MODEL_FAMILY,
         "model_artifact_version": certification.model_version,
-        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_schema_version": certification.feature_schema_version,
         "artifact_checksum": certification.artifact_sha256,
         "artifact_payload": _artifact_payload(certification),
     }
+
+
+def _w3reset_feature_package():
+    package = _feature_package()
+    package["feature_schema_version"] = NBA_SEASON_RESET_FEATURE_SCHEMA
+    package["feature_audit"]["feature_design"] = "SEASON_RESET_FORM"
+    package["feature_audit"]["fit_regime_tag"] = NBA_SEASON_RESET_LAST3_SEASONS.tag
+    return package
 
 
 def _enable_certified_nba_test_lane(monkeypatch):
@@ -1110,3 +1133,280 @@ def test_public_nba_route_requires_real_server_hydration_not_caller_verified_lab
     assert caught.value.detail["model_invoked"] is False
     assert caught.value.detail["probability_publishable"] is False
     assert caught.value.detail["can_execute"] is False
+
+
+def test_w3reset_certified_artifact_reaches_scored_receipt_with_dynamic_bounds(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _w3reset_certification()
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_w3reset_feature_package(),
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda _client, cert: _champion_artifact(cert),
+        calibration_artifact_resolver=lambda _client, _cert: _valid_nba_calibration_artifact(),
+    )
+
+    assert result["status"] == "SCORED"
+    assert result["code"] == "NBA_PREGAME_SCORED"
+    assert result["model_artifact_version"] == W3RESET_VERSION
+    assert result["raw_probability"] == pytest.approx(0.5)
+    assert result["calibrated_probability"] == pytest.approx(0.5)
+    assert result["calibrated_lower_bound"] == pytest.approx(0.45)
+    assert result["calibrated_upper_bound"] == pytest.approx(0.55)
+    assert result["probability_publishable"] is False
+    assert result["rank_eligible"] is False
+    assert result["can_execute"] is False
+
+
+def test_w3reset_artifact_rejects_cumulative_feature_package(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _w3reset_certification()
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_feature_package(),
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda *_args: pytest.fail(
+            "schema mismatch must hold before model resolution"
+        ),
+    )
+
+    assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert result["blockers"] == ["NBA_FEATURE_SCHEMA_MISMATCH"]
+    assert result["raw_probability"] is None
+    assert result["can_execute"] is False
+
+
+def test_legacy_artifact_rejects_w3reset_feature_package(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _certification()
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_w3reset_feature_package(),
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda *_args: pytest.fail(
+            "schema mismatch must hold before model resolution"
+        ),
+    )
+
+    assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert result["blockers"] == ["NBA_FEATURE_SCHEMA_MISMATCH"]
+    assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        ("feature_design", None),
+        ("feature_design", "CUMULATIVE_FORM"),
+        ("fit_regime_tag", None),
+        ("fit_regime_tag", "W3STD_2024_2026"),
+    ],
+)
+def test_w3reset_feature_package_requires_exact_fit_regime_marker(monkeypatch, mutation):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _w3reset_certification()
+    package = _w3reset_feature_package()
+    field, value = mutation
+    if value is None:
+        package["feature_audit"].pop(field)
+    else:
+        package["feature_audit"][field] = value
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=package,
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda *_args: pytest.fail(
+            "mismatched feature regime must hold before model resolution"
+        ),
+    )
+
+    assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert result["blockers"] == ["NBA_FEATURE_REGIME_MISMATCH"]
+    assert result["can_execute"] is False
+
+
+def test_cumulative_artifact_rejects_season_reset_design_marker(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _certification()
+    package = _feature_package()
+    package["feature_audit"]["feature_design"] = "SEASON_RESET_FORM"
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=package,
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda *_args: pytest.fail(
+            "mismatched feature regime must hold before model resolution"
+        ),
+    )
+
+    assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert result["blockers"] == ["NBA_FEATURE_REGIME_MISMATCH"]
+    assert result["can_execute"] is False
+
+
+def test_w3reset_certification_schema_must_match_version_regime(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _certification(
+        model_version=W3RESET_VERSION,
+        feature_schema_version=FEATURE_SCHEMA_VERSION,
+    )
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_w3reset_feature_package(),
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda *_args: pytest.fail(
+            "mismatched certification schema must hold before model resolution"
+        ),
+    )
+
+    assert result["code"] == "MODEL_UNAVAILABLE"
+    assert result["blockers"] == ["NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH"]
+    assert result["can_execute"] is False
+
+
+def test_champion_resolver_binds_w3reset_schema_and_rejects_cumulative_row():
+    certification = _w3reset_certification()
+    row = {
+        "sport": "NBA",
+        "model_family": MODEL_FAMILY,
+        "model_artifact_version": W3RESET_VERSION,
+        "feature_schema_version": NBA_SEASON_RESET_FEATURE_SCHEMA,
+        "artifact_checksum": certification.artifact_sha256,
+        "artifact_payload": {"sport": "NBA"},
+    }
+    assert resolve_nba_champion_artifact(_Client([row]), certification) == row
+
+    wrong = dict(row, feature_schema_version=FEATURE_SCHEMA_VERSION)
+    with pytest.raises(ValueError, match="NBA_CERTIFIED_MODEL_ARTIFACT_CERTIFICATION_MISMATCH"):
+        resolve_nba_champion_artifact(_Client([wrong]), certification)
+
+
+def test_w3reset_payload_schema_mismatch_cannot_emit_research_score(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _w3reset_certification()
+    payload = _artifact_payload(certification)
+    payload["feature_schema_version"] = FEATURE_SCHEMA_VERSION
+    certification.artifact_sha256 = _artifact_checksum(payload)
+    artifact = {
+        "sport": "NBA",
+        "model_family": MODEL_FAMILY,
+        "model_artifact_version": W3RESET_VERSION,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "artifact_checksum": certification.artifact_sha256,
+        "artifact_payload": payload,
+    }
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_w3reset_feature_package(),
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda _client, _cert: artifact,
+    )
+
+    assert result["code"] == "MODEL_OUTPUT_INVALID"
+    assert result["blockers"] == ["NBA_CERTIFIED_MODEL_ARTIFACT_PAYLOAD_MISMATCH"]
+    assert result["raw_probability"] is None
+    assert result["probability_publishable"] is False
+    assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_blocker"),
+    [
+        (
+            lambda package: package.__setitem__("official_event_id", "espn-401999002"),
+            "NBA_FEATURE_EVENT_IDENTITY_MISMATCH",
+        ),
+        (
+            lambda package: package.__setitem__("event_start_time_utc", "2026-10-23T00:00:00Z"),
+            "NBA_FEATURE_EVENT_TIME_MISMATCH",
+        ),
+        (
+            lambda package: package["feature_audit"].__setitem__("feature_as_of", "2026-10-23"),
+            "NBA_FEATURE_AS_OF_AFTER_CUTOFF",
+        ),
+    ],
+)
+def test_w3reset_cross_game_or_stale_features_hold_before_model(monkeypatch, mutation, expected_blocker):
+    _enable_certified_nba_test_lane(monkeypatch)
+    package = _w3reset_feature_package()
+    mutation(package)
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=package,
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: pytest.fail(
+            "invalid current inputs must hold before certification"
+        ),
+    )
+
+    assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert result["blockers"] == [expected_blocker]
+    assert result["can_execute"] is False
+
+
+def test_w3reset_unconfirmed_rotation_holds_before_model(monkeypatch):
+    _enable_certified_nba_test_lane(monkeypatch)
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_w3reset_feature_package(),
+        lineup_evidence=_lineup(rotation="CHANGED"),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: pytest.fail(
+            "unconfirmed rotation must hold before certification"
+        ),
+    )
+
+    assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert result["blockers"] == ["NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED"]
+    assert result["can_execute"] is False
