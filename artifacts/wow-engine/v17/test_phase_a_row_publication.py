@@ -104,6 +104,9 @@ def test_install_routes_phase_a_to_original_and_other_states_to_fallback(monkeyp
     result = market.score_prop(req, "WOW_BETTING_ENGINE")
     assert result["source"] == "original"
     assert result["probability_publishable"] is True
+    assert result["sporting_probability_publishable"] is True
+    assert result["governed_publishable"] is False
+    assert result["official_publication_allowed"] is False
     assert result["can_execute"] is False
     assert len(original_calls) == 1
     assert market.fallback_calls == []

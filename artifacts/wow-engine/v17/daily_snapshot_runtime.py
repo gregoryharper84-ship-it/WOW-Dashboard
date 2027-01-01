@@ -44,6 +44,11 @@ from v17.daily_terminal_reduction import (
     classify_stage_status,
     reduce_row_terminal,
 )
+from v17.official_publication_reporting import (
+    official_prop_publication_allowed,
+    prop_publication_visibility,
+    sporting_probability_publishable,
+)
 from v17.team_event_probability_preservation import _annotate_probability_visibility
 from v17.detailed_evidence_install import install_v17_detailed_evidence
 from v17.prop_evidence_acquisition_scheduler import run_prop_evidence_acquisition_loop
@@ -457,12 +462,20 @@ def _is_row_certified(row: dict[str, Any], evaluated: bool) -> bool:
             or result.get("rank_eligible") is not True
             or row.get("probability_publishable") is not True
             or row.get("rank_eligible") is not True
+            or row.get("official_publication_allowed") is not True
+            or result.get("official_publication_allowed") is not True
         ):
             return False
         outcomes = result.get("outcomes")
         return bool(
             isinstance(outcomes, list)
-            and any(_prop_outcome_certified(o) for o in outcomes)
+            and any(
+                _prop_outcome_certified(o)
+                and official_prop_publication_allowed(
+                    o.get("payload") if isinstance(o, dict) else None
+                )
+                for o in outcomes
+            )
         )
     if (
         result.get("model_invoked") is not True
@@ -1589,12 +1602,28 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
                 "market_card_eligible": False,
                 "can_execute": False,
             }
+            official_publication_allowed = any(
+                official_prop_publication_allowed(x.get("payload"))
+                for x in outcomes
+                if isinstance(x, dict)
+            )
+            sporting_publishable = any(
+                sporting_probability_publishable(x.get("payload"))
+                for x in outcomes
+                if isinstance(x, dict)
+            )
             terminal_row = _terminal_row(
                 "PROPS", identity,
                 {
                     "outcomes": outcomes,
                     "probability_publishable": publishable,
                     "rank_eligible": publishable,
+                    "sporting_probability_publishable": sporting_publishable,
+                    "official_publication_allowed": official_publication_allowed,
+                    "probability_visibility_status": prop_publication_visibility(
+                        sporting_publishable=sporting_publishable,
+                        official_publication_allowed=official_publication_allowed,
+                    ),
                     "market_offer_verification": offer_receipt,
                     "market_value_edge_eligible": False,
                     "market_card_eligible": False,
@@ -1604,6 +1633,12 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             )
             terminal_row["market_offer_verification"] = offer_receipt
             terminal_row["market_card_eligible"] = False
+            terminal_row["sporting_probability_publishable"] = sporting_publishable
+            terminal_row["official_publication_allowed"] = official_publication_allowed
+            terminal_row["probability_visibility_status"] = prop_publication_visibility(
+                sporting_publishable=sporting_publishable,
+                official_publication_allowed=official_publication_allowed,
+            )
             rows.append(terminal_row)
 
     if "PROPS" in requested_lanes:

@@ -604,6 +604,21 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         ),
         "can_execute": False,
     }
+    if row.get("lane") == "PROPS":
+        sporting = (
+            row.get("sporting_probability_publishable") is True
+            or result.get("sporting_probability_publishable") is True
+            or row.get("probability_publishable") is True
+        )
+        official = (
+            row.get("official_publication_allowed") is True
+            and result.get("official_publication_allowed") is True
+        )
+        compact["sporting_probability_publishable"] = sporting
+        compact["official_publication_allowed"] = official
+        compact["probability_visibility_status"] = (
+            "OFFICIAL_QUALIFIED" if official else "MODELED_HELD" if sporting else "BLOCKED_UNSCORED"
+        )
     directional_publication = row.get("directional_publication")
     if isinstance(directional_publication, dict):
         compact["directional_publication"] = directional_publication

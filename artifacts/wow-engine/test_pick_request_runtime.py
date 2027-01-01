@@ -208,7 +208,7 @@ def test_k_alias_freezes_snapshot_and_reaches_certified_pitcher_route(monkeypatc
     assert audit["specialist_execution_identity_match"] is True
     assert audit["raw_probability_produced"] is True
     assert audit["calibrator_invoked"] is True
-    assert audit["publication_allowed"] is True
+    assert audit["publication_allowed"] is False
     assert audit["rank_eligible"] is True
     assert audit["exact_blocker"] is None
     assert audit["can_execute"] is False
@@ -235,7 +235,7 @@ def test_k_alias_freezes_snapshot_and_reaches_certified_pitcher_route(monkeypatc
     assert summary["rows_model_family_adapter_confirmed"] == 1
     assert summary["rows_calibrator_confirmed"] == 1
     assert summary["rows_raw_probability_produced"] == 1
-    assert summary["rows_publication_allowed"] == 1
+    assert summary["rows_publication_allowed"] == 0
     assert summary["rows_rank_eligible"] == 1
     assert summary["can_execute"] is False
 
