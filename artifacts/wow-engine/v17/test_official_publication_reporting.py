@@ -8,9 +8,13 @@ import numpy as np
 from nfl_event_model_v17 import CertifiedNFLModel, score_feature_row
 from v17.daily_response_contract import compact_row
 from v17.daily_snapshot_runtime import _is_row_certified
+from copy import deepcopy
+
 from v17.official_publication_reporting import (
     annotate_phase_a_prop_publication,
+    official_prop_direction_publication_allowed,
     official_prop_publication_allowed,
+    official_prop_row_publication_allowed,
     sporting_probability_publishable,
 )
 
@@ -73,6 +77,50 @@ def _official_proof_payload() -> dict:
 
 def test_official_publication_requires_explicit_governed_proof():
     assert official_prop_publication_allowed(_official_proof_payload()) is True
+
+
+def _completed_direction(**overrides) -> dict:
+    outcome = {
+        "direction": "MORE",
+        "status": "COMPLETED",
+        "payload": _official_proof_payload(),
+    }
+    outcome.update(overrides)
+    return outcome
+
+
+def test_direction_publication_accepts_complete_valid_proof():
+    assert official_prop_direction_publication_allowed(_completed_direction()) is True
+
+
+def test_direction_publication_accepts_matching_completed_status_fields():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(status="COMPLETED", stage_status="COMPLETED", can_execute=False)
+    ) is True
+
+
+def test_direction_publication_rejects_rejected_direction():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(status="REJECTED")
+    ) is False
+
+
+def test_direction_publication_rejects_completed_status_with_rejected_stage_status():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(status="COMPLETED", stage_status="REJECTED")
+    ) is False
+
+
+def test_direction_publication_rejects_explicit_direction_hold_over_inner_approval():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(official_publication_allowed=False)
+    ) is False
+
+
+def test_direction_publication_rejects_contradictory_execution_flags():
+    assert official_prop_direction_publication_allowed(
+        _completed_direction(can_execute=True)
+    ) is False
 
 
 def test_artifact_nonpublishable_blocks_official_publication_even_with_other_proof():
@@ -258,6 +306,136 @@ def test_compact_replay_keeps_consistent_authoritative_official_decision():
     assert compact["official_publication_allowed"] is True
     assert compact["probability_visibility_status"] == "OFFICIAL_QUALIFIED"
     assert compact["can_execute"] is False
+
+
+def _official_completed_row(**overrides) -> dict:
+    row = {
+        "lane": "PROPS",
+        "identity": {"sport": "NFL"},
+        "row_status": "COMPLETED",
+        "probability_publishable": True,
+        "sporting_probability_publishable": True,
+        "official_publication_allowed": True,
+        "rank_eligible": True,
+        "can_execute": False,
+        "result": {
+            "probability_publishable": True,
+            "official_publication_allowed": True,
+            "governed_publishable": True,
+            "rank_eligible": True,
+            "can_execute": False,
+            "outcomes": [
+                {
+                    "direction": "MORE",
+                    "status": "COMPLETED",
+                    "payload": _official_proof_payload(),
+                }
+            ],
+        },
+    }
+    row.update(overrides)
+    return row
+
+
+def test_row_publication_rejects_row_can_execute_true_over_safe_result():
+    row = _official_completed_row(can_execute=True)
+    source = deepcopy(row)
+    compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
+    assert official_prop_row_publication_allowed(row) is False
+    assert compact["official_publication_allowed"] is False
+    assert compact["probability_visibility_status"] == "MODELED_HELD"
+    assert compact["can_execute"] is False
+    assert row == source
+    assert row["can_execute"] is True
+
+
+def test_row_publication_rejects_result_governed_publishable_false():
+    row = _official_completed_row()
+    row["result"]["governed_publishable"] = False
+    compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
+    assert official_prop_row_publication_allowed(row) is False
+    assert compact["official_publication_allowed"] is False
+    assert compact["can_execute"] is False
+
+
+def _persisted_official_prop_row() -> dict:
+    payload = {
+        **_official_proof_payload(),
+        "prediction": {
+            "prediction_id": "pred-nfl-recv-yds-snap-3446-more",
+            "sport": "NFL",
+            "stat_type": "RECEIVING_YARDS",
+            "direction": "MORE",
+            "can_execute": False,
+        },
+        "backend_traversal": {
+            "requester_model": "WOW_BETTING_ENGINE",
+            "render": "PASS",
+            "supabase_capability": "PASS",
+            "supabase_evidence": "PASS",
+            "controlling_specialist": "PASS",
+            "exact_route_artifact": "PASS",
+            "governed_model": "PASS",
+            "prediction_ledger_write": "PASS",
+        },
+        "global_terminal_authority": "V17_TERMINAL_REDUCER",
+        "terminal_label": "FINAL_APPROVED",
+    }
+    return {
+        "lane": "PROPS",
+        "identity": {
+            "sport": "NFL",
+            "player": "persisted-source-player",
+            "stat_type": "RECEIVING_YARDS",
+            "line": 45.5,
+            "source_snapshot_id": "snap-3446-persisted",
+        },
+        "row_status": "COMPLETED",
+        "probability_publishable": True,
+        "sporting_probability_publishable": True,
+        "official_publication_allowed": True,
+        "rank_eligible": True,
+        "can_execute": False,
+        "result": {
+            "probability_publishable": True,
+            "official_publication_allowed": True,
+            "governed_publishable": True,
+            "rank_eligible": True,
+            "can_execute": False,
+            "global_terminal_authority": "V17_TERMINAL_REDUCER",
+            "outcomes": [
+                {
+                    "direction": "MORE",
+                    "status": "COMPLETED",
+                    "stage_status": "COMPLETED",
+                    "payload": payload,
+                }
+            ],
+        },
+    }
+
+
+def test_persisted_row_replay_keeps_source_reducer_and_receipt_provenance():
+    row = _persisted_official_prop_row()
+    source = deepcopy(row)
+    payload = row["result"]["outcomes"][0]["payload"]
+    compact = compact_row(row, run_id="run-persisted", row_index=0, detail_available=False)
+    assert payload["prediction"]["prediction_id"] == "pred-nfl-recv-yds-snap-3446-more"
+    assert payload["backend_traversal"]["prediction_ledger_write"] == "PASS"
+    assert payload["global_terminal_authority"] == "V17_TERMINAL_REDUCER"
+    assert official_prop_row_publication_allowed(row) is True
+    assert compact["official_publication_allowed"] is True
+    assert compact["probability_visibility_status"] == "OFFICIAL_QUALIFIED"
+    assert compact["can_execute"] is False
+    assert row == source
+
+    missing_receipt = deepcopy(row)
+    missing_receipt["result"]["outcomes"][0]["payload"].pop("backend_traversal")
+    assert official_prop_row_publication_allowed(missing_receipt) is False
+
+    missing_reducer = deepcopy(row)
+    missing_reducer["result"]["outcomes"][0]["payload"].pop("global_terminal_authority")
+    assert official_prop_row_publication_allowed(missing_reducer) is False
 
 
 def test_held_row_with_rejected_direction_is_not_official():

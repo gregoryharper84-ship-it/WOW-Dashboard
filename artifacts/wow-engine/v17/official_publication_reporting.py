@@ -15,9 +15,13 @@ consistent:
 * ``global_terminal_authority`` is ``V17_TERMINAL_REDUCER``
 * the existing backend traversal and prediction-ledger receipt are present
 
-Missing, null, or contradictory proof fails closed. This module never scores,
-never mutates a sporting probability, never upgrades a terminal, and never
-authorizes execution. It does not create a new publication authority.
+Missing, null, or contradictory proof fails closed. Direction reporting also
+requires every supplied status field to be COMPLETED, rejects an explicit
+publication denial at the row, result, or direction level, and rejects any
+supplied execution flag that is not literal false.
+This module never scores, never mutates a sporting probability, never upgrades
+a terminal, and never authorizes execution. It does not create a new
+publication authority.
 """
 from __future__ import annotations
 
@@ -90,36 +94,102 @@ def official_prop_publication_allowed(payload: Any) -> bool:
     )
 
 
-def _direction_status(outcome: Mapping[str, Any]) -> str:
-    return str(outcome.get("status") or outcome.get("stage_status") or "").strip().upper()
+_DIRECTION_STATUS_FIELDS = ("status", "stage_status")
+_DIRECTION_PUBLICATION_DENIAL_FIELDS = (
+    "official_publication_allowed",
+    "governed_publishable",
+    "official_final_publishable",
+)
+
+
+def _supplied_status_values(mapping: Mapping[str, Any]) -> list[str]:
+    values: list[str] = []
+    for field in _DIRECTION_STATUS_FIELDS:
+        if field not in mapping:
+            continue
+        raw = mapping.get(field)
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if text:
+            values.append(text.upper())
+    return values
+
+
+def _direction_statuses_are_completed(outcome: Mapping[str, Any]) -> bool:
+    statuses = _supplied_status_values(outcome)
+    return bool(statuses) and all(status == "COMPLETED" for status in statuses)
+
+
+def _explicit_publication_denied(mapping: Mapping[str, Any]) -> bool:
+    return any(mapping.get(field) is False for field in _DIRECTION_PUBLICATION_DENIAL_FIELDS)
+
+
+def _supplied_execution_flag_is_false(mapping: Mapping[str, Any]) -> bool:
+    if "can_execute" not in mapping:
+        return True
+    return mapping.get("can_execute") is False
+
+
+def _execution_flags_allow_official_publication(
+    outcome: Mapping[str, Any],
+    payload: Mapping[str, Any],
+) -> bool:
+    outcome_has_flag = "can_execute" in outcome
+    payload_has_flag = "can_execute" in payload
+    if outcome_has_flag and outcome.get("can_execute") is not False:
+        return False
+    if payload_has_flag and payload.get("can_execute") is not False:
+        return False
+    if (
+        outcome_has_flag
+        and payload_has_flag
+        and outcome.get("can_execute") != payload.get("can_execute")
+    ):
+        return False
+    return True
 
 
 def official_prop_direction_publication_allowed(outcome: Any) -> bool:
-    """True only for a native COMPLETED direction with full official proof."""
+    """True only for a native COMPLETED direction with full official proof.
+
+    Every supplied status field must be COMPLETED. An explicit direction-level
+    publication denial, or a contradictory/true execution flag, fails closed
+    even when the inner payload otherwise looks officially publishable.
+    """
     if not isinstance(outcome, Mapping):
         return False
-    if _direction_status(outcome) != "COMPLETED":
+    if not _direction_statuses_are_completed(outcome):
+        return False
+    if _explicit_publication_denied(outcome):
         return False
     payload = outcome.get("payload") if isinstance(outcome.get("payload"), Mapping) else outcome
+    if not isinstance(payload, Mapping):
+        return False
+    if not _execution_flags_allow_official_publication(outcome, payload):
+        return False
     return official_prop_publication_allowed(payload)
 
 
 def official_prop_row_publication_allowed(row: Any) -> bool:
     """Recompute official row publication from one native-completed direction proof.
 
-    Copied row/result booleans are not proof. An explicit outer hold, a
-    contradiction between row and result flags, a non-COMPLETED row, or a
-    non-COMPLETED direction fails closed.
+    Copied row/result booleans are not proof. An explicit publication denial
+    or a supplied execution flag other than literal false at the row or result
+    envelope fails closed, as does a contradiction between row and result
+    flags, a non-COMPLETED row, or a non-COMPLETED direction.
     """
     if not isinstance(row, Mapping):
         return False
     if row.get("row_status") != "COMPLETED":
         return False
+    if not _supplied_execution_flag_is_false(row) or _explicit_publication_denied(row):
+        return False
     result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
+    if not _supplied_execution_flag_is_false(result) or _explicit_publication_denied(result):
+        return False
     row_flag = row.get("official_publication_allowed")
     result_flag = result.get("official_publication_allowed")
-    if row_flag is False or result_flag is False:
-        return False
     if row_flag is not None and result_flag is not None and row_flag != result_flag:
         return False
     outcomes = result.get("outcomes")
