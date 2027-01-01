@@ -89,11 +89,6 @@ STORED_TITLE_FALSE_POSITIVES = (
         "120 Hui Rd F I16 #Unit I16, Lahaina, HI 96761 | MLS# 411979",
     ),
     (
-        "soccer",
-        "https://www.example.org/listing/411978",
-        "42 Lake View Rd, MLS# 411978",
-    ),
-    (
         "mma",
         "https://www.15rounds.com/2026/12/09/not-id-enjoys-popular-observe-a-bit-straight-down-betting-conditions-affixed/",
         "not, I'd enjoys popular observe a bit straight down betting conditions affixed Boxing News - Boxing, UFC and MMA News, Fight Results, Schedule, Rankings, Videos and More",
@@ -102,6 +97,29 @@ STORED_TITLE_FALSE_POSITIVES = (
         "mma",
         "https://www.15rounds.com/2026/12/09/are-you-searching-for-a-miraculous-red-colored-promo-code-so-youre-able-to-discover-even-more-rewards/",
         "Are you searching for a miraculous Red-colored promo code so you're able to discover even more rewards? Boxing News - Boxing, UFC and MMA News, Fight Results, Schedule, Rankings, Videos and More",
+    ),
+)
+
+SITE_SUFFIX_TITLE_TRUE_POSITIVES = (
+    (
+        "soccer",
+        "https://www.example.org/story/1",
+        "Whitecaps win 1-0 | MLS Soccer",
+    ),
+    (
+        "mma",
+        "https://www.example.org/story/2",
+        "Fighter signs new deal - UFC News",
+    ),
+    (
+        "basketball_nba",
+        "https://www.example.org/story/3",
+        "Lakers beat Celtics | NBA News",
+    ),
+    (
+        "icehockey_nhl",
+        "https://www.example.org/story/4",
+        "Rangers win - NHL News",
     ),
 )
 
@@ -142,8 +160,20 @@ def test_parse_drops_stored_real_estate_and_spam_boilerplate_rows():
         assert articles == []
 
 
+def test_mls_listing_number_guard_does_not_need_a_title_separator():
+    assert gkg._row_matches_sport(
+        "soccer", "https://www.example.org/listing/411978",
+        "42 Lake View Rd, MLS# 411978",
+    ) is False
+
+
 @pytest.mark.parametrize("sport_key,url,title", STORED_TITLE_TRUE_POSITIVES)
 def test_title_markers_keep_stored_true_sport_examples(sport_key, url, title):
+    assert gkg._row_matches_sport(sport_key, url, title) is True
+
+
+@pytest.mark.parametrize("sport_key,url,title", SITE_SUFFIX_TITLE_TRUE_POSITIVES)
+def test_title_markers_keep_true_titles_in_site_suffix(sport_key, url, title):
     assert gkg._row_matches_sport(sport_key, url, title) is True
 
 
