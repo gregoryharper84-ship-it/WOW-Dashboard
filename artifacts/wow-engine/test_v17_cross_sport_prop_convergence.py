@@ -10,12 +10,14 @@ from v17.prop_capability_manifest import (
 )
 
 
-def test_nfl_direct_routes_preserve_governed_production_specialist():
+def test_nfl_direct_routes_are_prospective_shadow_hold_with_governed_specialist():
     for stat in ("PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"):
         cap = prop_capability("NFL", stat)
-        assert cap.lane_status == CERTIFIED_PRODUCTION
+        assert cap.lane_status == SUPPORTED_HOLD_ONLY
         assert cap.route_active is True
-        assert cap.publication_allowed is True
+        assert cap.publication_allowed is False
+        assert cap.declared_skill_status == "PROSPECTIVE_CERTIFIED"
+        assert cap.blocker == "NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE"
         assert cap.controlling_specialist == "wow.nfl-player-prop-probability-expert"
         assert cap.can_execute is False
 

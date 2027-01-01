@@ -33,6 +33,11 @@ from prop_auto_hydration import PropAutoHydrationError
 from v17 import interactive_pick_hydration as interactive_hydration
 from v17 import interactive_pick_parallel as interactive_parallel
 from v17 import prediction_receipt_lookup_runtime as receipt_runtime
+from v17.prop_capability_manifest import (
+    CERTIFIED_PRODUCTION,
+    SUPPORTED_HOLD_ONLY,
+    prop_capability,
+)
 
 
 _CANONICAL_NFL_EVENT_RE = re.compile(r"^\d{4}_\d{2}_[A-Z0-9]{2,3}_[A-Z0-9]{2,3}$")
@@ -164,6 +169,12 @@ def prop_lane_capability(market_api: Any, sport: str, stat_type: str) -> dict[st
     """Read-only exact lane preflight using existing specialist/artifact authority."""
     normalized_sport = _text(sport).upper()
     canonical_stat = pick_core._canonical_stat(normalized_sport, stat_type)
+    declared = prop_capability(normalized_sport, canonical_stat)
+    declared_fields = {
+        "declared_lane_status": declared.lane_status,
+        "declared_publication_allowed": declared.publication_allowed is True,
+        "declared_blocker": declared.blocker,
+    }
 
     try:
         specialist = market_api.prod.base_api._controlling_specialist_provider(
@@ -175,6 +186,7 @@ def prop_lane_capability(market_api: Any, sport: str, stat_type: str) -> dict[st
             "sport": normalized_sport,
             "requested_stat_type": stat_type,
             "canonical_stat_type": canonical_stat,
+            **declared_fields,
             "status": "BLOCKED",
             "code": "SPECIALIST_ROUTING_UNAVAILABLE",
             "error_type": type(exc).__name__,
@@ -227,8 +239,14 @@ def prop_lane_capability(market_api: Any, sport: str, stat_type: str) -> dict[st
         code = "PROP_PROBABILITY_UNAVAILABLE"
     elif not artifact_ready:
         code = str(artifact.get("code") or "PROP_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND")
-    else:
+    elif declared.lane_status == CERTIFIED_PRODUCTION and declared.publication_allowed is True:
         code = "PROP_LANE_CERTIFIED_PRODUCTION"
+    elif declared.lane_status == SUPPORTED_HOLD_ONLY:
+        # Shadow-ready: the fitted route can be scored for internal evidence,
+        # but the lane declaration still forbids probability publication.
+        code = "PROP_LANE_PROSPECTIVE_HOLD_NOT_PUBLISHABLE"
+    else:
+        code = "PROP_LANE_NON_PRODUCTION_NOT_PUBLISHABLE"
 
     scoreable = specialist_ready and aggregate_ready and artifact_ready
     provider = hydration_router.provider_for_sport(normalized_sport, canonical_stat)
@@ -238,6 +256,7 @@ def prop_lane_capability(market_api: Any, sport: str, stat_type: str) -> dict[st
         "canonical_stat_type": canonical_stat,
         "status": "AVAILABLE" if scoreable else "UNAVAILABLE",
         "code": code,
+        **declared_fields,
         "scoreable": scoreable,
         "controlling_specialist": specialist_name or "MODEL_UNAVAILABLE",
         "specialist_registered": specialist_ready,

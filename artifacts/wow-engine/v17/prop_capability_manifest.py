@@ -132,6 +132,22 @@ def _certified_mlb(stat_type: str, specialist: str, *, notes: str | None = None)
     )
 
 
+def _nfl_direct_prop_hold(stat_type: str, notes: str) -> PropCapability:
+    return PropCapability(
+        sport="NFL",
+        stat_type=stat_type,
+        lane_status=SUPPORTED_HOLD_ONLY,
+        controlling_specialist=NFL_PLAYER_PROP_EXPERT,
+        route_active=True,
+        declared_skill_status="PROSPECTIVE_CERTIFIED",
+        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT,
+        certified_line_support_source="wow_prop_fitted_model_artifacts",
+        publication_allowed=False,
+        blocker="NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE",
+        notes=notes,
+    )
+
+
 def _wnba_component_hold(stat_type: str) -> PropCapability:
     return PropCapability(
         sport="WNBA",
@@ -358,11 +374,13 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
         notes="Exact NBA first-half points route; the first-quarter model never certifies the half.",
     ),
 
-    # NFL direct-prop production routes from the governed NFL build.
-    ("NFL", NFL_PASSING_YARDS): _certified("NFL", NFL_PASSING_YARDS, NFL_PLAYER_PROP_EXPERT, "Validated rolling fitted NFL passing-yards route; runtime artifact/input/calibration gates remain mandatory."),
-    ("NFL", NFL_RUSHING_YARDS): _certified("NFL", NFL_RUSHING_YARDS, NFL_PLAYER_PROP_EXPERT, "Validated rolling fitted NFL rushing-yards route; runtime artifact/input/calibration gates remain mandatory."),
-    ("NFL", NFL_RECEIVING_YARDS): _certified("NFL", NFL_RECEIVING_YARDS, NFL_PLAYER_PROP_EXPERT, "Validated rolling fitted NFL receiving-yards route; runtime artifact/input/calibration gates remain mandatory."),
-    ("NFL", NFL_ANYTIME_TD): _certified("NFL", NFL_ANYTIME_TD, NFL_PLAYER_PROP_EXPERT, "Validated fitted NFL anytime-TD Bernoulli route; runtime artifact/input/calibration gates remain mandatory."),
+    # NFL direct-prop prospective routes from the governed NFL build (#1896 Option A).
+    # The fitted artifacts are promoted/active for shadow scoring, but publication
+    # stays forbidden until forward calibration and owner ratification.
+    ("NFL", NFL_PASSING_YARDS): _nfl_direct_prop_hold(NFL_PASSING_YARDS, "Validated rolling fitted NFL passing-yards route; prospective shadow hold pending forward calibration and publication ratification."),
+    ("NFL", NFL_RUSHING_YARDS): _nfl_direct_prop_hold(NFL_RUSHING_YARDS, "Validated rolling fitted NFL rushing-yards route; prospective shadow hold pending forward calibration and publication ratification."),
+    ("NFL", NFL_RECEIVING_YARDS): _nfl_direct_prop_hold(NFL_RECEIVING_YARDS, "Validated rolling fitted NFL receiving-yards route; prospective shadow hold pending forward calibration and publication ratification."),
+    ("NFL", NFL_ANYTIME_TD): _nfl_direct_prop_hold(NFL_ANYTIME_TD, "Validated fitted NFL anytime-TD Bernoulli route; prospective shadow hold pending forward calibration and publication ratification."),
     # NFL targets are a distinct opportunity lane. Receptions measure the
     # outcome; targets measure the opportunity. Neither model certifies the other.
     ("NFL", NFL_TARGETS): _build_required(
@@ -653,6 +671,7 @@ def declared_prop_lane_manifest() -> dict[str, Any]:
         "publication_allowed_lane_count": sum(1 for lane in lanes if lane["publication_allowed"]),
         "route_active_lane_count": sum(1 for lane in lanes if lane["route_active"]),
         "candidate_lane_count": sum(1 for lane in lanes if lane["lane_status"] == CANDIDATE_ONLY),
+        "supported_hold_lane_count": sum(1 for lane in lanes if lane["lane_status"] == SUPPORTED_HOLD_ONLY),
         "build_required_lane_count": sum(1 for lane in lanes if lane["lane_status"] == BUILD_REQUIRED),
         "sports_declared": sorted({lane["sport"] for lane in lanes}),
         "declaration_is_not_capability": True,

@@ -13,7 +13,7 @@ Every sport × market is explicitly accounted for. Unsupported routes remain str
 | Sport | Moneyline (ML) / Outright | Spread / Run Line / Puck Line | Props (Player / Scalar) | Totals (Over / Under) | Active Owner |
 |---|---|---|---|---|---|
 | **MLB** | CERTIFIED (`MLB_GAME_WIN_PROBABILITY_EXPERT`) | CANDIDATE (Run Line -1.5/+1.5, append-only market ledger) | 5 CERTIFIED (SO, Outs, Strikes, Balls, PA); 1 HELD (1IP); 2 CANDIDATE (DFS) | CANDIDATE (Game Totals) | CURSOR / CORE (Off-season) |
-| **NFL** | CANDIDATE (`nfl_event_model_v17`, 107 forward grades PASS) | CANDIDATE (PR #2633 spread registry + P2 features) | 4 CERTIFIED (Pass/Rush/Rec Yds, ATD); 1 CANDIDATE (DFS); 5 BUILD_REQ | CANDIDATE (Game Totals) | CODEX (#2490, #2422) |
+| **NFL** | CANDIDATE (`nfl_event_model_v17`, 107 forward grades PASS) | CANDIDATE (PR #2633 spread registry + P2 features) | 4 SUPPORTED_HOLD (Pass/Rush/Rec Yds, ATD; prospective, publication NO); 1 CANDIDATE (DFS); 7 BUILD_REQ | CANDIDATE (Game Totals) | CODEX (#2490, #2422) |
 | **NBA** | CANDIDATE (PR #2560 rebase, basketball specialist) | CANDIDATE (PR #2633 spread registry) | 8 CANDIDATE (Pts, Reb, Ast, PRA, P+R, P+A, R+A, DFS); 1 BUILD_REQ (3PM) | CANDIDATE (Game Totals) | CURSOR (#2560) |
 | **WNBA** | CANDIDATE (Bradley-Terry numerical bridge; fitted candidate) | CANDIDATE (PR #2633 spread registry) | 4 SUPPORTED_HOLD (Pts, Reb, Ast, 3PM); 5 CANDIDATE (PRA, P+R, P+A, R+A, DFS) | CANDIDATE (Game Totals) | CURSOR / MODEL FACTORY |
 | **NHL** | CANDIDATE (PR #2637 fitted specialist, Elo/goalie/rest) | CANDIDATE (Puck Line -1.5/+1.5, Regime Mixture totals) | 5 BUILD_REQ (Goals, Assists, Points, SOG, Saves) | CANDIDATE (PR #1952 / 12-season fixture verified) | CURSOR (#2637) |
@@ -125,16 +125,18 @@ Each unsupported family must progress through the governed 8-stage lifecycle:
 | NCAAF | RUSH_ATTEMPTS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NCAAF | RECEIVING_YARDS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NCAAF | RECEPTIONS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
-| NFL | PASSING_YARDS | CERTIFIED_PRODUCTION | YES | `wow.nfl-player-prop-probability-expert` | None (Certified) |
-| NFL | RUSHING_YARDS | CERTIFIED_PRODUCTION | YES | `wow.nfl-player-prop-probability-expert` | None (Certified) |
-| NFL | RECEIVING_YARDS | CERTIFIED_PRODUCTION | YES | `wow.nfl-player-prop-probability-expert` | None (Certified) |
-| NFL | ANYTIME_TD | CERTIFIED_PRODUCTION | YES | `wow.nfl-player-prop-probability-expert` | None (Certified) |
+| NFL | PASSING_YARDS | SUPPORTED_HOLD_ONLY | NO | `wow.nfl-player-prop-probability-expert` | `NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE` |
+| NFL | RUSHING_YARDS | SUPPORTED_HOLD_ONLY | NO | `wow.nfl-player-prop-probability-expert` | `NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE` |
+| NFL | RECEIVING_YARDS | SUPPORTED_HOLD_ONLY | NO | `wow.nfl-player-prop-probability-expert` | `NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE` |
+| NFL | ANYTIME_TD | SUPPORTED_HOLD_ONLY | NO | `wow.nfl-player-prop-probability-expert` | `NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE` |
 | NFL | FANTASY_SCORE | CANDIDATE_ONLY | NO | `wow.nfl-dfs-fantasy-score-expert` | `FANTASY_SCORE_CANDIDATE_NOT_PROMOTED` |
 | NFL | PASSING_TOUCHDOWNS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NFL | PASS_ATTEMPTS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NFL | COMPLETIONS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NFL | RUSH_ATTEMPTS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NFL | RECEPTIONS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
+| NFL | TARGETS | BUILD_REQUIRED | NO | None | `NFL_TARGETS_BUILD_REQUIRED` |
+| NFL | Q1_COMBINED_KICKER_FGM | BUILD_REQUIRED | NO | None | `B07_NFL_Q1_COMBINED_KICKER_UNBUILT` |
 | NHL | GOALS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NHL | ASSISTS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |
 | NHL | POINTS | BUILD_REQUIRED | NO | None | `PROP_FITTED_SPECIALIST_BUILD_REQUIRED` |

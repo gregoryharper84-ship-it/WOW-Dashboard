@@ -254,7 +254,22 @@ def test_sirt_declared_prop_lanes_truthfulness():
     manifest = declared_prop_lane_manifest()
     assert manifest["can_execute"] is False
     assert manifest["declared_lane_count"] == 93
-    assert manifest["publication_allowed_lane_count"] == 9  # 5 MLB + 4 NFL declared production
+    # 5 MLB certified-production lanes only. The four NFL direct-prop lanes are
+    # SUPPORTED_HOLD_ONLY (PROSPECTIVE_CERTIFIED, publication NO; #1896 Option A).
+    assert manifest["publication_allowed_lane_count"] == 5
+    nfl_publishable = [
+        lane for lane in manifest["lanes"]
+        if lane["sport"] == "NFL" and lane["publication_allowed"]
+    ]
+    assert nfl_publishable == []
+    nfl_hold = {
+        lane["stat_type"]: lane for lane in manifest["lanes"]
+        if lane["sport"] == "NFL" and lane["lane_status"] == "SUPPORTED_HOLD_ONLY"
+    }
+    assert set(nfl_hold) == {"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"}
+    for lane in nfl_hold.values():
+        assert lane["blocker"] == "NFL_PROP_PROSPECTIVE_NOT_PUBLISHABLE"
+        assert lane["declared_skill_status"] == "PROSPECTIVE_CERTIFIED"
     assert set(manifest["sports_declared"]) == {
         "NFL", "NBA", "NHL", "NCAAF", "NCAAB", "MLB", "WNBA",
         "SOCCER", "TENNIS", "PGA", "MMA", "BOXING", "CRICKET"
