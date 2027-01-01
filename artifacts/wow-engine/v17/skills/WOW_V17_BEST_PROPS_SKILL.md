@@ -206,3 +206,48 @@ PropsMadness remains a manually viewed discovery/context source. Its hit-rate ba
 - Research changes may alter inspection priority only unless an approved model change separately passes its own governance and validation.
 
 text invariants: can_execute=false; terminal_authority=V17_TERMINAL_REDUCER; probability_authority=GOVERNED_BACKEND_ONLY.
+
+## PropsMadness operational hardening — injury regimes, LESS quality, identity, and card discipline
+
+These controls make the existing V3.1/V5 research workflow explicit. They are discovery and process safeguards only; they do not create sporting probabilities, alter fitted features, calibrate outputs, or override V17.
+
+### 1. Lock the exact event before interpreting a board row
+- Start from the complete current-date slate in the user's timezone. Record the official event ID, event start/status, opponent, and the exact PropsMadness page/offer identity.
+- When the PropsMadness URL or UI exposes a `match=` identifier, capture that exact value and verify its mapping to the official event. A remembered matchup, player roster, or similar-looking game is not an identity match.
+- Recheck the exact player, market/stat, period, line, direction, platform, and current offer immediately before scoring/handoff. If the official event ID and PM match identity cannot be reconciled, or the event has started, HOLD/PURGE with the exact reason.
+- Do not begin from a narrow three-game or Matchup-sorted slice unless the user explicitly limits scope. Discover the full eligible slate and market inventory first; record visible totals, filters, pagination/access gaps, and retained/removed counts. A partial view must be labeled partial.
+
+### 2. Treat material teammate absences as a new opportunity regime
+- Before evaluating either MORE or LESS, verify current official injury/availability reports for the player and material teammates. Preserve each status (`OUT`, `QUESTIONABLE`, `AVAILABLE`, etc.), source, and as-of timestamp.
+- Explicitly identify whether absences change the player's minutes, starter/bench role, usage, touches, attempts, rebound chances, potential assists, routes, targets, carries, or other market-specific opportunities.
+- Do not apply a normal-rotation historical baseline unchanged when key teammates are OUT or materially questionable. Separate comparable games with similar roster/role conditions where evidence permits; otherwise label the baseline as regime-mismatched and lower research priority or HOLD.
+- A QUESTIONABLE teammate is not silently treated as either active or absent. If the uncertainty materially changes the thesis and cannot be resolved before lock, retain conditional research scenarios or HOLD; do not publish an unconditional high-confidence conclusion.
+- Re-evaluate both directions: an absence can strengthen MORE through added opportunity and simultaneously invalidate a LESS thesis based on the player's normal workload.
+
+### 3. Require opportunity suppression—not cold shooting—for a LESS thesis
+- For every LESS candidate, state the mechanism expected to suppress the exact statistic: reduced minutes/role, lower usage, fewer attempts/chances, reduced routes/targets/carries, matchup-driven opportunity loss, or another market-specific mechanism.
+- For three-pointers, separate attempts (3PA) from makes/conversion. A cold shooting streak with stable or rising 3PA is not, by itself, evidence for LESS. Require credible evidence of reduced attempt volume, minutes, role, or another causal opportunity constraint.
+- Apply the same distinction to other markets: separate volume/opportunity from conversion/efficiency. Recent misses, low hit rates, or a short cold streak cannot substitute for an opportunity-based explanation.
+- If the expected opportunity mechanism is absent, contradicted, or not verified, do not promote the LESS candidate. Keep it as research-only or HOLD.
+
+### 4. Stress both directions against blowout and rotation tails
+- For each material candidate, assess at least the competitive-game and blowout/uneven-rotation paths when the matchup and roster make them plausible.
+- For MORE, test whether an early starter exit, reduced fourth-quarter minutes, foul trouble, or shortened rotation can remove the required opportunity.
+- For LESS, test whether garbage-time or replacement minutes, depleted rotations, or opponent-extension can create extra bench opportunity and defeat the under.
+- Record the pregame evidence supporting each path. Do not invent scenario weights or turn narrative game scripts into probabilities. If a material path is not represented in the fitted specialist, keep it as an explicit research risk rather than applying a manual probability penalty.
+
+### 5. Build smaller cards; never fill a quota
+- Default to a maximum of 2–3 legs in a recommended PropsMadness research card. This is a construction guardrail, not a requirement to produce three legs.
+- A user-requested larger card is a target only. Do not add weaker legs to reach six; shrink the card or return `HOLD / NO_SLIP` when the remaining candidates do not independently qualify.
+- Before card construction, deduplicate exact canonical theses and audit shared player, team, event, lineup, injury, and game-script dependencies across all cards. Repeated copies of one thesis are one model observation plus additional exposure, not independent evidence.
+- Prefer distinct events where quality is otherwise comparable, but do not claim independence merely because players or games differ. Preserve the optimizer's dependence evidence; never multiply marginal probabilities as if legs were independent without a valid dependence method.
+
+### 6. Keep V17 authority and publication labels strict
+- If the exact controlling V17 specialist, required inputs, calibration, immutable pregame receipt, or terminal reducer is blocked, continue only permitted research and label every affected candidate `RESEARCH_ONLY / PROVISIONAL` or the exact typed HOLD.
+- A PM hit rate, recent sample, external projection, market price, or assistant narrative cannot become a high-confidence pick or replace a missing fitted probability/lower bound.
+- Preserve the backend-native failure: do not collapse missing inputs, unsupported routes, scorer failures, invalid outputs, or blocked Action invocation into a generic model-unavailable label.
+- The controlling specialist owns the numerical probability; `V17_TERMINAL_REDUCER` owns terminal disposition; `can_execute=false` remains invariant.
+
+### Required audit fields for these controls
+For each candidate retain: official event ID; exact PM `match=` value and verified mapping status; event/offer capture timestamps; player and material teammate statuses with source/as-of; role/opportunity regime; market-specific volume versus conversion evidence; MORE/LESS thesis mechanism; competitive and blowout failure paths; same-event/shared-assumption links; V17 specialist/receipt/calibration/terminal status; and final disposition. Missing evidence remains explicit and cannot be inferred from memory.
+
