@@ -19,6 +19,7 @@ from typing import Any, Optional
 from fastapi import Header
 
 import calibration_publication_api as lane_patch
+from v17.official_publication_reporting import annotate_phase_a_prop_publication
 
 _PHASE_A = "PHASE_A_PRECALIBRATION_SHRINKAGE"
 _HEALTHY = {"PASS", "AVAILABLE", "HEALTHY"}
@@ -78,8 +79,12 @@ def install_phase_a_row_publication(
         preflight = lane_patch._governed_preflight(market_api)
         if phase_a_row_scoring_permitted(preflight):
             # The original scorer remains sole owner of inference, calibration,
-            # predictive bounds, persistence, and probability_publishable.
-            return original(req, x_wow_model_identity)
+            # predictive bounds, persistence, and the sporting
+            # probability_publishable flag. Official publication stays held.
+            return annotate_phase_a_prop_publication(
+                original(req, x_wow_model_identity),
+                preflight,
+            )
         return fallback(req, x_wow_model_identity)
 
     market_api.score_prop = score_prop_phase_a

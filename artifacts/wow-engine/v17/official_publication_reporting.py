@@ -1,0 +1,177 @@
+"""Fail-closed official publication reporting for V17 prop surfaces.
+
+Sporting-package completeness and official publication are separate facts.
+A completed Phase-A prop score may still carry ``probability_publishable=True``
+because qualification treats that flag as a complete sporting package. Official
+publication is allowed only when every governed proof is explicit and
+consistent:
+
+* ``can_execute`` is false
+* ``artifact_probability_publishable`` is true
+* ``governed_publishable`` is true
+* ``official_publication_allowed`` is true
+* sporting ``probability_publishable`` is true
+* every present terminal label is ``FINAL_APPROVED``
+* ``global_terminal_authority`` is ``V17_TERMINAL_REDUCER``
+* the existing backend traversal and prediction-ledger receipt are present
+
+Missing, null, or contradictory proof fails closed. This module never scores,
+never mutates a sporting probability, never upgrades a terminal, and never
+authorizes execution. It does not create a new publication authority.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+CAN_EXECUTE = False
+V17_TERMINAL_REDUCER = "V17_TERMINAL_REDUCER"
+FINAL_APPROVED = "FINAL_APPROVED"
+
+
+def _present_terminal_labels(payload: Mapping[str, Any]) -> list[str]:
+    labels: list[str] = []
+    outer = payload.get("terminal_label")
+    if outer is not None and str(outer).strip():
+        labels.append(str(outer).strip().upper())
+    qualification = payload.get("probability_qualification")
+    if isinstance(qualification, Mapping):
+        nested = qualification.get("terminal_label")
+        if nested is not None and str(nested).strip():
+            labels.append(str(nested).strip().upper())
+    return labels
+
+
+def _native_terminal_is_final_approved(payload: Mapping[str, Any]) -> bool:
+    labels = _present_terminal_labels(payload)
+    return bool(labels) and all(label == FINAL_APPROVED for label in labels)
+
+
+def _authenticated_prop_receipt_present(payload: Mapping[str, Any]) -> bool:
+    traversal = payload.get("backend_traversal")
+    prediction = payload.get("prediction")
+    return bool(
+        isinstance(traversal, Mapping)
+        and traversal.get("governed_model") == "PASS"
+        and traversal.get("controlling_specialist") == "PASS"
+        and traversal.get("exact_route_artifact") == "PASS"
+        and traversal.get("prediction_ledger_write") == "PASS"
+        and isinstance(prediction, Mapping)
+        and str(prediction.get("prediction_id") or "").strip()
+    )
+
+
+def sporting_probability_publishable(payload: Any) -> bool:
+    """Return the sporting-package flag without treating it as official publication."""
+    if not isinstance(payload, Mapping):
+        return False
+    if payload.get("sporting_probability_publishable") is True:
+        return True
+    return payload.get("probability_publishable") is True
+
+
+def official_prop_publication_allowed(payload: Any) -> bool:
+    """True only when official prop publication is independently proven."""
+    if not isinstance(payload, Mapping):
+        return False
+    if payload.get("can_execute") is not False:
+        return False
+    if payload.get("artifact_probability_publishable") is not True:
+        return False
+    if payload.get("global_terminal_authority") != V17_TERMINAL_REDUCER:
+        return False
+    if not _native_terminal_is_final_approved(payload):
+        return False
+    if not _authenticated_prop_receipt_present(payload):
+        return False
+    return bool(
+        payload.get("governed_publishable") is True
+        and payload.get("official_publication_allowed") is True
+        and payload.get("probability_publishable") is True
+    )
+
+
+def _direction_status(outcome: Mapping[str, Any]) -> str:
+    return str(outcome.get("status") or outcome.get("stage_status") or "").strip().upper()
+
+
+def official_prop_direction_publication_allowed(outcome: Any) -> bool:
+    """True only for a native COMPLETED direction with full official proof."""
+    if not isinstance(outcome, Mapping):
+        return False
+    if _direction_status(outcome) != "COMPLETED":
+        return False
+    payload = outcome.get("payload") if isinstance(outcome.get("payload"), Mapping) else outcome
+    return official_prop_publication_allowed(payload)
+
+
+def official_prop_row_publication_allowed(row: Any) -> bool:
+    """Recompute official row publication from one native-completed direction proof.
+
+    Copied row/result booleans are not proof. An explicit outer hold, a
+    contradiction between row and result flags, a non-COMPLETED row, or a
+    non-COMPLETED direction fails closed.
+    """
+    if not isinstance(row, Mapping):
+        return False
+    if row.get("row_status") != "COMPLETED":
+        return False
+    result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
+    row_flag = row.get("official_publication_allowed")
+    result_flag = result.get("official_publication_allowed")
+    if row_flag is False or result_flag is False:
+        return False
+    if row_flag is not None and result_flag is not None and row_flag != result_flag:
+        return False
+    outcomes = result.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = row.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = row.get("directions")
+    if not isinstance(outcomes, list):
+        return False
+    return any(official_prop_direction_publication_allowed(outcome) for outcome in outcomes)
+
+
+def annotate_phase_a_prop_publication(
+    scored: Any,
+    preflight: Mapping[str, Any] | None = None,
+) -> Any:
+    """Attach official-publication reporting to a Phase-A sporting score.
+
+    The original scorer remains the owner of inference, calibration, bounds,
+    persistence, and the sporting ``probability_publishable`` flag. Official
+    publication stays held for the exact Phase-A state that permits scoring.
+    """
+    if not isinstance(scored, dict):
+        return scored
+    preflight = preflight or {}
+    annotated = dict(scored)
+    annotated["sporting_probability_publishable"] = sporting_probability_publishable(scored)
+    annotated["governed_publishable"] = False
+    annotated["official_publication_allowed"] = False
+    annotated["official_final_publishable"] = False
+    if "artifact_probability_publishable" in scored:
+        annotated["artifact_probability_publishable"] = scored.get(
+            "artifact_probability_publishable"
+        )
+    annotated["official_publication_capability"] = (
+        preflight.get("governed_publication_capability") or "PHASE_A_HELD"
+    )
+    annotated["probability_claim_status"] = (
+        preflight.get("probability_claim_status") or "CALIBRATION_BLOCKED_NO_PUBLISH"
+    )
+    annotated["terminal_ceiling"] = preflight.get("terminal_ceiling") or "MODEL_QUALIFIED_HOLD"
+    annotated["can_execute"] = False
+    return annotated
+
+
+def prop_publication_visibility(
+    *,
+    sporting_publishable: bool,
+    official_publication_allowed: bool,
+) -> str:
+    if official_publication_allowed:
+        return "OFFICIAL_QUALIFIED"
+    if sporting_publishable:
+        return "MODELED_HELD"
+    return "BLOCKED_UNSCORED"

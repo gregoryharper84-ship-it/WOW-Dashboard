@@ -338,6 +338,7 @@ def test_nfl_four_certified_prop_lanes_e2e_daily_qualification_and_receipts():
         assert row["row_status"] == "COMPLETED"
         assert row["probability_publishable"] is True
         assert row["rank_eligible"] is True
+        assert row["official_publication_allowed"] is False
         assert row["can_execute"] is False
         assert row["terminal_reduction"]["approved_stage_exception_applied"] is True
         more = next(o for o in row["result"]["outcomes"] if o["direction"] == "MORE")
@@ -350,19 +351,21 @@ def test_nfl_four_certified_prop_lanes_e2e_daily_qualification_and_receipts():
     assert atd_row["row_status"] == "COMPLETED"
     assert atd_row["probability_publishable"] is True
     assert atd_row["rank_eligible"] is True
+    assert atd_row["official_publication_allowed"] is False
     less = next(o for o in atd_row["result"]["outcomes"] if o["direction"] == "LESS")
     assert less["payload"]["probability_qualification"]["rank_eligible"] is True
     assert less["payload"]["model_evidence"]["calibrated_probability_lower_bound"] >= 0.60
 
-    # Stage progression monitor must accurately reflect hydrated, evaluated, certified, publishable.
+    # Sporting COMPLETED rows remain visible. Official certification and
+    # publication stay held because the fitted artifacts are not publishable.
     progression = result["stage_progression"]
     assert progression["discovered"] == 4
     assert progression["hydrated"] == 4
     assert progression["model_evaluated"] == 4
-    assert progression["certified"] == 4
-    assert progression["publishable"] == 4
-    assert result["scoring_run_status"] == "ALL_PUBLISHABLE"
-    assert result["stage_progression_by_sport"]["NFL"]["publishable"] == 4
+    assert progression["certified"] == 0
+    assert progression["publishable"] == 0
+    assert result["scoring_run_status"] == "ALL_HELD_ZERO_PUBLISHABLE"
+    assert result["stage_progression_by_sport"]["NFL"]["publishable"] == 0
 
 
 def test_nfl_prop_coin_flip_line_fails_closed_below_65_lower_bound():

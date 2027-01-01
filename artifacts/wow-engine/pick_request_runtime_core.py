@@ -37,6 +37,7 @@ from agent_runtime.runner_scout_research import execute_envelope
 from agent_runtime.schemas import WorkerJobEnvelope
 from agent_runtime.scout_research import RESEARCH_RECONCILER, RESEARCH_WORKERS, scout_lane
 from calibration_publication_api import _collect_blockers, _governed_preflight, _publication_only
+from v17.official_publication_reporting import official_prop_publication_allowed
 from mlb_1ip_specialist import CANONICAL_STAT_TYPE as MLB_1IP_STAT_TYPE
 from mlb_1ip_specialist import score_mlb_1ip, starter_changed
 from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
@@ -976,7 +977,10 @@ def _mark_scored_utilization(audit: dict[str, Any], scored: dict[str, Any]) -> N
             prediction.get("calibrated_probability_lower_bound"),
         )
     )
-    audit["publication_allowed"] = bool(scored.get("probability_publishable"))
+    # Sporting-package completeness is not official publication. A Phase-A
+    # MODEL_QUALIFIED_HOLD score may still be probability_publishable for
+    # qualification while governed publication remains held.
+    audit["publication_allowed"] = official_prop_publication_allowed(scored)
     audit["rank_eligible"] = bool(qualification.get("rank_eligible"))
 
 
@@ -1015,7 +1019,8 @@ def _mark_1ip_utilization(audit: dict[str, Any], outcome: dict[str, Any]) -> Non
             "calibrated_probability_lower_bound",
         )
     )
-    audit["publication_allowed"] = bool(outcome.get("probability_publishable"))
+    result = outcome.get("result") if isinstance(outcome.get("result"), dict) else outcome
+    audit["publication_allowed"] = official_prop_publication_allowed(result)
     audit["rank_eligible"] = bool(outcome.get("rank_eligible"))
     if outcome.get("terminal_status") == "HELD" and audit.get("exact_blocker") is None:
         audit["exact_blocker"] = str(outcome.get("code") or "UNKNOWN_BLOCKER")

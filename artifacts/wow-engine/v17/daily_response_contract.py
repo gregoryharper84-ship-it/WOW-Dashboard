@@ -32,6 +32,8 @@ from math import isfinite
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from v17.official_publication_reporting import official_prop_row_publication_allowed
+
 CAN_EXECUTE = False
 
 DAILY_ROW_DETAIL_TABLE = "wow_v17_daily_run_row_detail"
@@ -604,6 +606,18 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         ),
         "can_execute": False,
     }
+    if row.get("lane") == "PROPS":
+        sporting = (
+            row.get("sporting_probability_publishable") is True
+            or result.get("sporting_probability_publishable") is True
+            or row.get("probability_publishable") is True
+        )
+        official = official_prop_row_publication_allowed(row)
+        compact["sporting_probability_publishable"] = sporting
+        compact["official_publication_allowed"] = official
+        compact["probability_visibility_status"] = (
+            "OFFICIAL_QUALIFIED" if official else "MODELED_HELD" if sporting else "BLOCKED_UNSCORED"
+        )
     directional_publication = row.get("directional_publication")
     if isinstance(directional_publication, dict):
         compact["directional_publication"] = directional_publication
