@@ -5,6 +5,9 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 
 from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY
+from nba_season_isolated_features import (
+    FEATURE_SCHEMA_VERSION as NBA_SEASON_RESET_FEATURE_SCHEMA,
+)
 from v17.basketball_team_event_certification_replay import (
     ALREADY_CERTIFIED,
     ARTIFACT_MISSING,
@@ -28,6 +31,8 @@ CALIBRATOR = "NBA_TEAM_EVENT_PLATT_V1_20261201T193145Z"
 REGISTERED_VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"
 REGISTERED_CALIBRATOR = "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z"
 REGISTERED_CREATED_AT = "2026-11-24T13:34:04+00:00"
+W3RESET_VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_W3RESET_2024_2026_20270101T131348Z"
+W3RESET_CALIBRATOR = "NBA_TEAM_EVENT_PLATT_V1_W3RESET_2024_2026_20270101T131348Z"
 
 
 def _artifact(sport="NBA", **overrides):
@@ -594,3 +599,140 @@ def test_certified_status_cannot_use_inactive_calibrator():
     ).as_dict()
     assert result["status"] == STATE_INCONSISTENT
     assert result["promotion_state"] == "INCONSISTENT"
+
+
+def _w3reset_artifact():
+    return _artifact(
+        model_artifact_version=W3RESET_VERSION,
+        feature_schema_version=NBA_SEASON_RESET_FEATURE_SCHEMA,
+    )
+
+
+def _w3reset_calibrator():
+    return _calibrator(
+        calibrator_version=W3RESET_CALIBRATOR,
+        model_artifact_version=W3RESET_VERSION,
+    )
+
+
+def _w3reset_certification():
+    return _certification(
+        model_artifact_version=W3RESET_VERSION,
+        calibrator_version=W3RESET_CALIBRATOR,
+    )
+
+
+def test_w3reset_artifact_passes_acceptance_with_bound_receipt():
+    artifact = _w3reset_artifact()
+    calibrator = _w3reset_calibrator()
+    result = assess_basketball_lane(
+        "NBA",
+        artifact,
+        calibrator,
+        _w3reset_certification(),
+        certification_evidence_receipts=[_receipt(artifact, calibrator)],
+    ).as_dict()
+    assert result["status"] == PASS
+    assert result["blockers"] == []
+    assert result["independent_review_bound"] is True
+    assert result["can_execute"] is False
+    assert result["probability_publishable"] is False
+
+
+def test_w3reset_version_with_cumulative_schema_is_blocked():
+    artifact = _artifact(model_artifact_version=W3RESET_VERSION)
+    result = assess_basketball_lane(
+        "NBA",
+        artifact,
+        _w3reset_calibrator(),
+        _w3reset_certification(),
+        certification_evidence_receipts=[_receipt(artifact, _w3reset_calibrator())],
+    ).as_dict()
+    assert result["status"] == BLOCKED
+    assert "ARTIFACT_FEATURE_SCHEMA_UNSUPPORTED" in result["blockers"]
+    assert result["can_execute"] is False
+
+
+def test_legacy_nba_version_with_season_reset_schema_is_blocked():
+    artifact = _artifact(feature_schema_version=NBA_SEASON_RESET_FEATURE_SCHEMA)
+    result = assess_basketball_lane(
+        "NBA",
+        artifact,
+        _calibrator(),
+        _certification(),
+        certification_evidence_receipts=[_receipt(artifact)],
+    ).as_dict()
+    assert result["status"] == BLOCKED
+    assert "ARTIFACT_FEATURE_SCHEMA_UNSUPPORTED" in result["blockers"]
+
+
+def test_wnba_cumulative_schema_behavior_is_unchanged():
+    artifact = _artifact("WNBA")
+    calibrator = _calibrator("WNBA")
+    result = assess_basketball_lane(
+        "WNBA",
+        artifact,
+        calibrator,
+        _certification("WNBA"),
+        certification_evidence_receipts=[_receipt(artifact, calibrator)],
+    ).as_dict()
+    assert result["status"] == PASS
+    assert result["blockers"] == []
+
+
+def test_wnba_rejects_season_reset_schema():
+    version = "WNBA_TEAM_EVENT_LOGISTIC_V1_W3RESET_2024_2026_20270101T131348Z"
+    calibrator_version = "WNBA_TEAM_EVENT_PLATT_V1_W3RESET_2024_2026_20270101T131348Z"
+    artifact = _artifact(
+        "WNBA",
+        model_artifact_version=version,
+        feature_schema_version=NBA_SEASON_RESET_FEATURE_SCHEMA,
+    )
+    result = assess_basketball_lane(
+        "WNBA",
+        artifact,
+        _calibrator(
+            "WNBA",
+            calibrator_version=calibrator_version,
+            model_artifact_version=version,
+        ),
+        _certification(
+            "WNBA",
+            model_artifact_version=version,
+            calibrator_version=calibrator_version,
+        ),
+    ).as_dict()
+    assert result["status"] == BLOCKED
+    assert "ARTIFACT_FEATURE_SCHEMA_UNSUPPORTED" in result["blockers"]
+
+
+def test_w3reset_checksum_mismatch_is_blocked():
+    artifact = _artifact(
+        model_artifact_version=W3RESET_VERSION,
+        feature_schema_version=NBA_SEASON_RESET_FEATURE_SCHEMA,
+        artifact_checksum="b" * 64,
+    )
+    result = assess_basketball_lane(
+        "NBA",
+        artifact,
+        _w3reset_calibrator(),
+        _w3reset_certification(),
+        certification_evidence_receipts=[_receipt(artifact, _w3reset_calibrator())],
+    ).as_dict()
+    assert result["status"] == BLOCKED
+    assert "ARTIFACT_CHECKSUM_MISMATCH" in result["blockers"]
+    assert result["independent_review_bound"] is False
+
+
+def test_w3reset_payload_schema_mismatch_is_blocked():
+    artifact = _w3reset_artifact()
+    artifact["artifact_payload"]["feature_schema_version"] = FEATURE_SCHEMA_VERSION
+    result = assess_basketball_lane(
+        "NBA",
+        artifact,
+        _w3reset_calibrator(),
+        _w3reset_certification(),
+        certification_evidence_receipts=[_receipt(artifact, _w3reset_calibrator())],
+    ).as_dict()
+    assert result["status"] == BLOCKED
+    assert "ARTIFACT_PAYLOAD_INVALID" in result["blockers"]
