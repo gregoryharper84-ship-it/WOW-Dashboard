@@ -55,34 +55,61 @@ def test_sporting_package_is_not_official_publication():
     assert official_prop_publication_allowed(payload) is False
 
 
-def test_official_publication_requires_explicit_governed_proof():
-    payload = {
+def _official_proof_payload() -> dict:
+    return {
         **_sporting_hold_payload(),
         "terminal_label": "FINAL_APPROVED",
         "governed_publishable": True,
         "official_publication_allowed": True,
         "artifact_probability_publishable": True,
+        "global_terminal_authority": "V17_TERMINAL_REDUCER",
         "probability_qualification": {
             "terminal_label": "FINAL_APPROVED",
             "rank_eligible": True,
             "model_evaluated": True,
         },
     }
-    assert official_prop_publication_allowed(payload) is True
+
+
+def test_official_publication_requires_explicit_governed_proof():
+    assert official_prop_publication_allowed(_official_proof_payload()) is True
 
 
 def test_artifact_nonpublishable_blocks_official_publication_even_with_other_proof():
+    payload = {**_official_proof_payload(), "artifact_probability_publishable": False}
+    assert official_prop_publication_allowed(payload) is False
+
+
+def test_missing_or_null_artifact_proof_fails_closed():
+    missing = _official_proof_payload()
+    missing.pop("artifact_probability_publishable")
+    null_flag = {**_official_proof_payload(), "artifact_probability_publishable": None}
+    assert official_prop_publication_allowed(missing) is False
+    assert official_prop_publication_allowed(null_flag) is False
+
+
+def test_missing_terminal_authority_fails_closed():
+    payload = _official_proof_payload()
+    payload.pop("global_terminal_authority")
+    assert official_prop_publication_allowed(payload) is False
+
+
+def test_outer_final_approved_cannot_override_nested_hold():
     payload = {
-        **_sporting_hold_payload(),
+        **_official_proof_payload(),
         "terminal_label": "FINAL_APPROVED",
-        "governed_publishable": True,
-        "official_publication_allowed": True,
-        "artifact_probability_publishable": False,
         "probability_qualification": {
-            "terminal_label": "FINAL_APPROVED",
+            "terminal_label": "MODEL_QUALIFIED_HOLD",
             "rank_eligible": True,
+            "model_evaluated": True,
         },
     }
+    assert official_prop_publication_allowed(payload) is False
+
+
+def test_missing_authenticated_receipt_fails_closed():
+    payload = _official_proof_payload()
+    payload.pop("backend_traversal")
     assert official_prop_publication_allowed(payload) is False
 
 
@@ -98,6 +125,7 @@ def test_phase_a_annotation_preserves_sporting_flag_and_holds_official_publicati
     assert annotated["sporting_probability_publishable"] is True
     assert annotated["governed_publishable"] is False
     assert annotated["official_publication_allowed"] is False
+    assert annotated["artifact_probability_publishable"] is False
     assert annotated["terminal_ceiling"] == "MODEL_QUALIFIED_HOLD"
     assert annotated["can_execute"] is False
     assert official_prop_publication_allowed(annotated) is False
@@ -145,6 +173,61 @@ def test_daily_compact_prop_reports_modeled_held_when_sporting_flag_is_true():
     assert compact["sporting_probability_publishable"] is True
     assert compact["official_publication_allowed"] is False
     assert compact["probability_visibility_status"] == "MODELED_HELD"
+    assert compact["can_execute"] is False
+
+
+def test_compact_row_result_flags_without_eligible_direction_are_not_official():
+    row = {
+        "lane": "PROPS",
+        "identity": {"sport": "NFL"},
+        "row_status": "COMPLETED",
+        "probability_publishable": True,
+        "sporting_probability_publishable": True,
+        "official_publication_allowed": True,
+        "result": {
+            "probability_publishable": True,
+            "sporting_probability_publishable": True,
+            "official_publication_allowed": True,
+            "can_execute": False,
+            "outcomes": [
+                {
+                    "direction": "MORE",
+                    "status": "COMPLETED",
+                    "payload": _sporting_hold_payload(),
+                }
+            ],
+        },
+    }
+    compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
+    assert compact["official_publication_allowed"] is False
+    assert compact["probability_visibility_status"] == "MODELED_HELD"
+    assert compact["can_execute"] is False
+
+
+def test_compact_replay_uses_verified_direction_decision():
+    row = {
+        "lane": "PROPS",
+        "identity": {"sport": "NFL"},
+        "row_status": "COMPLETED",
+        "probability_publishable": True,
+        "sporting_probability_publishable": True,
+        "official_publication_allowed": False,
+        "result": {
+            "probability_publishable": True,
+            "official_publication_allowed": False,
+            "can_execute": False,
+            "outcomes": [
+                {
+                    "direction": "MORE",
+                    "status": "COMPLETED",
+                    "payload": _official_proof_payload(),
+                }
+            ],
+        },
+    }
+    compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
+    assert compact["official_publication_allowed"] is True
+    assert compact["probability_visibility_status"] == "OFFICIAL_QUALIFIED"
     assert compact["can_execute"] is False
 
 

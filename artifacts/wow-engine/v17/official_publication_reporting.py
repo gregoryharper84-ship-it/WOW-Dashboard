@@ -3,34 +3,61 @@
 Sporting-package completeness and official publication are separate facts.
 A completed Phase-A prop score may still carry ``probability_publishable=True``
 because qualification treats that flag as a complete sporting package. Official
-publication is allowed only when governed proof is explicit:
+publication is allowed only when every governed proof is explicit and
+consistent:
 
 * ``can_execute`` is false
+* ``artifact_probability_publishable`` is true
 * ``governed_publishable`` is true
 * ``official_publication_allowed`` is true
-* the native terminal is ``FINAL_APPROVED``
-* the fitted artifact flag is not false
+* sporting ``probability_publishable`` is true
+* every present terminal label is ``FINAL_APPROVED``
+* ``global_terminal_authority`` is ``V17_TERMINAL_REDUCER``
+* the existing backend traversal and prediction-ledger receipt are present
 
-Missing proof fails closed. This module never scores, never mutates a sporting
-probability, never upgrades a terminal, and never authorizes execution.
+Missing, null, or contradictory proof fails closed. This module never scores,
+never mutates a sporting probability, never upgrades a terminal, and never
+authorizes execution. It does not create a new publication authority.
 """
 from __future__ import annotations
 
 from typing import Any, Mapping
 
 CAN_EXECUTE = False
+V17_TERMINAL_REDUCER = "V17_TERMINAL_REDUCER"
+FINAL_APPROVED = "FINAL_APPROVED"
 
 
-def _terminal_label(payload: Mapping[str, Any]) -> str:
+def _present_terminal_labels(payload: Mapping[str, Any]) -> list[str]:
+    labels: list[str] = []
+    outer = payload.get("terminal_label")
+    if outer is not None and str(outer).strip():
+        labels.append(str(outer).strip().upper())
     qualification = payload.get("probability_qualification")
-    if not isinstance(qualification, Mapping):
-        qualification = {}
-    return str(
-        payload.get("terminal_label")
-        or qualification.get("terminal_label")
-        or payload.get("code")
-        or ""
-    ).strip().upper()
+    if isinstance(qualification, Mapping):
+        nested = qualification.get("terminal_label")
+        if nested is not None and str(nested).strip():
+            labels.append(str(nested).strip().upper())
+    return labels
+
+
+def _native_terminal_is_final_approved(payload: Mapping[str, Any]) -> bool:
+    labels = _present_terminal_labels(payload)
+    return bool(labels) and all(label == FINAL_APPROVED for label in labels)
+
+
+def _authenticated_prop_receipt_present(payload: Mapping[str, Any]) -> bool:
+    traversal = payload.get("backend_traversal")
+    prediction = payload.get("prediction")
+    return bool(
+        isinstance(traversal, Mapping)
+        and traversal.get("governed_model") == "PASS"
+        and traversal.get("controlling_specialist") == "PASS"
+        and traversal.get("exact_route_artifact") == "PASS"
+        and traversal.get("prediction_ledger_write") == "PASS"
+        and isinstance(prediction, Mapping)
+        and str(prediction.get("prediction_id") or "").strip()
+    )
 
 
 def sporting_probability_publishable(payload: Any) -> bool:
@@ -48,14 +75,44 @@ def official_prop_publication_allowed(payload: Any) -> bool:
         return False
     if payload.get("can_execute") is not False:
         return False
-    if payload.get("artifact_probability_publishable") is False:
+    if payload.get("artifact_probability_publishable") is not True:
+        return False
+    if payload.get("global_terminal_authority") != V17_TERMINAL_REDUCER:
+        return False
+    if not _native_terminal_is_final_approved(payload):
+        return False
+    if not _authenticated_prop_receipt_present(payload):
         return False
     return bool(
         payload.get("governed_publishable") is True
         and payload.get("official_publication_allowed") is True
         and payload.get("probability_publishable") is True
-        and _terminal_label(payload) == "FINAL_APPROVED"
     )
+
+
+def official_prop_row_publication_allowed(row: Any) -> bool:
+    """Recompute official row publication from direction payloads only.
+
+    Copied row/result booleans are not proof. Historical or malformed rows
+    without an eligible direction payload fail closed.
+    """
+    if not isinstance(row, Mapping):
+        return False
+    result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
+    outcomes = result.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = row.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = row.get("directions")
+    if not isinstance(outcomes, list):
+        return False
+    for outcome in outcomes:
+        if not isinstance(outcome, Mapping):
+            continue
+        payload = outcome.get("payload") if isinstance(outcome.get("payload"), Mapping) else outcome
+        if official_prop_publication_allowed(payload):
+            return True
+    return False
 
 
 def annotate_phase_a_prop_publication(
@@ -76,6 +133,7 @@ def annotate_phase_a_prop_publication(
     annotated["governed_publishable"] = False
     annotated["official_publication_allowed"] = False
     annotated["official_final_publishable"] = False
+    annotated["artifact_probability_publishable"] = False
     annotated["official_publication_capability"] = (
         preflight.get("governed_publication_capability") or "PHASE_A_HELD"
     )
