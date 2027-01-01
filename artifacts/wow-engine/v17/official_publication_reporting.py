@@ -90,15 +90,38 @@ def official_prop_publication_allowed(payload: Any) -> bool:
     )
 
 
-def official_prop_row_publication_allowed(row: Any) -> bool:
-    """Recompute official row publication from direction payloads only.
+def _direction_status(outcome: Mapping[str, Any]) -> str:
+    return str(outcome.get("status") or outcome.get("stage_status") or "").strip().upper()
 
-    Copied row/result booleans are not proof. Historical or malformed rows
-    without an eligible direction payload fail closed.
+
+def official_prop_direction_publication_allowed(outcome: Any) -> bool:
+    """True only for a native COMPLETED direction with full official proof."""
+    if not isinstance(outcome, Mapping):
+        return False
+    if _direction_status(outcome) != "COMPLETED":
+        return False
+    payload = outcome.get("payload") if isinstance(outcome.get("payload"), Mapping) else outcome
+    return official_prop_publication_allowed(payload)
+
+
+def official_prop_row_publication_allowed(row: Any) -> bool:
+    """Recompute official row publication from one native-completed direction proof.
+
+    Copied row/result booleans are not proof. An explicit outer hold, a
+    contradiction between row and result flags, a non-COMPLETED row, or a
+    non-COMPLETED direction fails closed.
     """
     if not isinstance(row, Mapping):
         return False
+    if row.get("row_status") != "COMPLETED":
+        return False
     result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
+    row_flag = row.get("official_publication_allowed")
+    result_flag = result.get("official_publication_allowed")
+    if row_flag is False or result_flag is False:
+        return False
+    if row_flag is not None and result_flag is not None and row_flag != result_flag:
+        return False
     outcomes = result.get("outcomes")
     if not isinstance(outcomes, list):
         outcomes = row.get("outcomes")
@@ -106,13 +129,7 @@ def official_prop_row_publication_allowed(row: Any) -> bool:
         outcomes = row.get("directions")
     if not isinstance(outcomes, list):
         return False
-    for outcome in outcomes:
-        if not isinstance(outcome, Mapping):
-            continue
-        payload = outcome.get("payload") if isinstance(outcome.get("payload"), Mapping) else outcome
-        if official_prop_publication_allowed(payload):
-            return True
-    return False
+    return any(official_prop_direction_publication_allowed(outcome) for outcome in outcomes)
 
 
 def annotate_phase_a_prop_publication(
@@ -133,7 +150,10 @@ def annotate_phase_a_prop_publication(
     annotated["governed_publishable"] = False
     annotated["official_publication_allowed"] = False
     annotated["official_final_publishable"] = False
-    annotated["artifact_probability_publishable"] = False
+    if "artifact_probability_publishable" in scored:
+        annotated["artifact_probability_publishable"] = scored.get(
+            "artifact_probability_publishable"
+        )
     annotated["official_publication_capability"] = (
         preflight.get("governed_publication_capability") or "PHASE_A_HELD"
     )

@@ -45,7 +45,8 @@ from v17.daily_terminal_reduction import (
     reduce_row_terminal,
 )
 from v17.official_publication_reporting import (
-    official_prop_publication_allowed,
+    official_prop_direction_publication_allowed,
+    official_prop_row_publication_allowed,
     prop_publication_visibility,
     sporting_probability_publishable,
 )
@@ -468,12 +469,11 @@ def _is_row_certified(row: dict[str, Any], evaluated: bool) -> bool:
             return False
         outcomes = result.get("outcomes")
         return bool(
-            isinstance(outcomes, list)
+            official_prop_row_publication_allowed(row)
+            and isinstance(outcomes, list)
             and any(
                 _prop_outcome_certified(o)
-                and official_prop_publication_allowed(
-                    o.get("payload") if isinstance(o, dict) else None
-                )
+                and official_prop_direction_publication_allowed(o)
                 for o in outcomes
             )
         )
@@ -1603,7 +1603,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
                 "can_execute": False,
             }
             official_publication_allowed = any(
-                official_prop_publication_allowed(x.get("payload"))
+                official_prop_direction_publication_allowed(x)
                 for x in outcomes
                 if isinstance(x, dict)
             )
@@ -1635,10 +1635,20 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             terminal_row["market_card_eligible"] = False
             terminal_row["sporting_probability_publishable"] = sporting_publishable
             terminal_row["official_publication_allowed"] = official_publication_allowed
+            if isinstance(terminal_row.get("result"), dict):
+                terminal_row["result"]["official_publication_allowed"] = official_publication_allowed
+            official_publication_allowed = official_prop_row_publication_allowed(terminal_row)
+            terminal_row["official_publication_allowed"] = official_publication_allowed
+            if isinstance(terminal_row.get("result"), dict):
+                terminal_row["result"]["official_publication_allowed"] = official_publication_allowed
             terminal_row["probability_visibility_status"] = prop_publication_visibility(
                 sporting_publishable=sporting_publishable,
                 official_publication_allowed=official_publication_allowed,
             )
+            if isinstance(terminal_row.get("result"), dict):
+                terminal_row["result"]["probability_visibility_status"] = terminal_row[
+                    "probability_visibility_status"
+                ]
             rows.append(terminal_row)
 
     if "PROPS" in requested_lanes:

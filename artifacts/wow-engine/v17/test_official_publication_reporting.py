@@ -125,7 +125,7 @@ def test_phase_a_annotation_preserves_sporting_flag_and_holds_official_publicati
     assert annotated["sporting_probability_publishable"] is True
     assert annotated["governed_publishable"] is False
     assert annotated["official_publication_allowed"] is False
-    assert annotated["artifact_probability_publishable"] is False
+    assert "artifact_probability_publishable" not in annotated
     assert annotated["terminal_ceiling"] == "MODEL_QUALIFIED_HOLD"
     assert annotated["can_execute"] is False
     assert official_prop_publication_allowed(annotated) is False
@@ -204,7 +204,7 @@ def test_compact_row_result_flags_without_eligible_direction_are_not_official():
     assert compact["can_execute"] is False
 
 
-def test_compact_replay_uses_verified_direction_decision():
+def test_explicit_outer_official_hold_is_not_overridden_by_inner_payload():
     row = {
         "lane": "PROPS",
         "identity": {"sport": "NFL"},
@@ -226,9 +226,94 @@ def test_compact_replay_uses_verified_direction_decision():
         },
     }
     compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
+    assert compact["official_publication_allowed"] is False
+    assert compact["probability_visibility_status"] == "MODELED_HELD"
+    assert compact["can_execute"] is False
+
+
+def test_compact_replay_keeps_consistent_authoritative_official_decision():
+    row = {
+        "lane": "PROPS",
+        "identity": {"sport": "NFL"},
+        "row_status": "COMPLETED",
+        "probability_publishable": True,
+        "sporting_probability_publishable": True,
+        "official_publication_allowed": True,
+        "rank_eligible": True,
+        "result": {
+            "probability_publishable": True,
+            "official_publication_allowed": True,
+            "rank_eligible": True,
+            "can_execute": False,
+            "outcomes": [
+                {
+                    "direction": "MORE",
+                    "status": "COMPLETED",
+                    "payload": _official_proof_payload(),
+                }
+            ],
+        },
+    }
+    compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
     assert compact["official_publication_allowed"] is True
     assert compact["probability_visibility_status"] == "OFFICIAL_QUALIFIED"
     assert compact["can_execute"] is False
+
+
+def test_held_row_with_rejected_direction_is_not_official():
+    row = {
+        "lane": "PROPS",
+        "identity": {"sport": "NFL"},
+        "row_status": "HELD",
+        "probability_publishable": True,
+        "sporting_probability_publishable": True,
+        "official_publication_allowed": True,
+        "rank_eligible": True,
+        "result": {
+            "probability_publishable": True,
+            "official_publication_allowed": True,
+            "rank_eligible": True,
+            "can_execute": False,
+            "outcomes": [
+                {
+                    "direction": "MORE",
+                    "status": "REJECTED",
+                    "payload": _official_proof_payload(),
+                }
+            ],
+        },
+    }
+    compact = compact_row(row, run_id="run-1", row_index=0, detail_available=False)
+    assert compact["official_publication_allowed"] is False
+    assert compact["probability_visibility_status"] == "MODELED_HELD"
+    assert compact["row_status"] == "HELD"
+    assert compact["can_execute"] is False
+    assert _is_row_certified(row, evaluated=True) is False
+
+
+def test_phase_a_annotation_preserves_source_artifact_flag():
+    held = annotate_phase_a_prop_publication(
+        {
+            "probability_publishable": True,
+            "can_execute": False,
+            "artifact_probability_publishable": False,
+        },
+        _phase_a_preflight(),
+    )
+    published_artifact = annotate_phase_a_prop_publication(
+        {
+            "probability_publishable": True,
+            "can_execute": False,
+            "artifact_probability_publishable": True,
+        },
+        _phase_a_preflight(),
+    )
+    assert held["artifact_probability_publishable"] is False
+    assert published_artifact["artifact_probability_publishable"] is True
+    assert held["official_publication_allowed"] is False
+    assert published_artifact["official_publication_allowed"] is False
+    assert held["probability_publishable"] is True
+    assert published_artifact["can_execute"] is False
 
 
 def test_nfl_winner_score_copies_unpublished_artifact_flag():
