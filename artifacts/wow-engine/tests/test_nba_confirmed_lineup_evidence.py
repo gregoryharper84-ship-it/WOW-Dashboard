@@ -175,6 +175,40 @@ def test_the_same_response_is_stored_once():
     assert len(db.lineups.rows) == 1
 
 
+def test_identical_bytes_at_distinct_fetch_times_preserve_both_observations():
+    db, data = DB(), lineups()
+    first, second = slate(data, NOW), slate(data, NOW + timedelta(minutes=5))
+    assert first["body"] == second["body"]
+    assert evidence.record_lineup(db, slate=first, game=game(data), now=NOW)["stored"] == "READBACK_VERIFIED"
+    assert evidence.record_lineup(db, slate=second, game=game(data), now=NOW + timedelta(minutes=5))["stored"] == "READBACK_VERIFIED"
+    assert len(db.lineups.rows) == 2
+    assert {row["source_fetched_at"] for row in db.lineups.rows.values()} == {first["fetched_at"], second["fetched_at"]}
+
+
+def test_schedule_refresh_preserves_first_receipt_without_orphaning_board():
+    db, data = DB(), lineups()
+    capture = slate(data)
+    first, second = game(data), game(data)
+    first["official_schedule_receipt"].update(observed_at=NOW.isoformat(), sha256="a"*64, bytes=100, http_date=format_datetime(NOW, usegmt=True))
+    second["official_schedule_receipt"].update(observed_at=(NOW + timedelta(seconds=30)).isoformat(), sha256="b"*64, bytes=101, http_date=format_datetime(NOW + timedelta(seconds=30), usegmt=True))
+    assert evidence.record_lineup(db, slate=capture, game=first, now=NOW)["stored"] == "READBACK_VERIFIED"
+    assert evidence.record_lineup(db, slate=capture, game=second, now=NOW + timedelta(seconds=30))["stored"] == "READBACK_VERIFIED"
+    (stored,) = db.lineups.rows.values()
+    assert stored["source_fetched_at"] == capture["fetched_at"]
+    assert stored["official_tip_receipt"] == first["official_schedule_receipt"]
+
+
+def test_material_schedule_identity_changes_do_not_deduplicate():
+    data = lineups()
+    first, second, third = game(data), game(data), game(data)
+    second["official_start_time_utc"] = (TIP + timedelta(minutes=5)).isoformat()
+    third["official_schedule_receipt"]["source"] = "OTHER_SOURCE"
+    a = evidence.lineup_row(slate=slate(data), game=first, frozen_at=NOW)
+    for changed in (second, third):
+        b = evidence.lineup_row(slate=slate(data), game=changed, frozen_at=NOW)
+        assert a["observation_sha256"] != b["observation_sha256"]
+
+
 def stored(data, minutes):
     at = NOW + timedelta(minutes=minutes); row = build(data, at)
     return {**row, "received_at": at.isoformat()}
