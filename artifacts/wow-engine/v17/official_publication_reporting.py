@@ -17,7 +17,8 @@ consistent:
 
 Missing, null, or contradictory proof fails closed. Direction reporting also
 requires every supplied status field to be COMPLETED, rejects an explicit
-direction-level publication denial, and rejects contradictory execution flags.
+publication denial at the row, result, or direction level, and rejects any
+supplied execution flag that is not literal false.
 This module never scores, never mutates a sporting probability, never upgrades
 a terminal, and never authorizes execution. It does not create a new
 publication authority.
@@ -124,6 +125,12 @@ def _explicit_publication_denied(mapping: Mapping[str, Any]) -> bool:
     return any(mapping.get(field) is False for field in _DIRECTION_PUBLICATION_DENIAL_FIELDS)
 
 
+def _supplied_execution_flag_is_false(mapping: Mapping[str, Any]) -> bool:
+    if "can_execute" not in mapping:
+        return True
+    return mapping.get("can_execute") is False
+
+
 def _execution_flags_allow_official_publication(
     outcome: Mapping[str, Any],
     payload: Mapping[str, Any],
@@ -167,19 +174,22 @@ def official_prop_direction_publication_allowed(outcome: Any) -> bool:
 def official_prop_row_publication_allowed(row: Any) -> bool:
     """Recompute official row publication from one native-completed direction proof.
 
-    Copied row/result booleans are not proof. An explicit outer hold, a
-    contradiction between row and result flags, a non-COMPLETED row, or a
-    non-COMPLETED direction fails closed.
+    Copied row/result booleans are not proof. An explicit publication denial
+    or a supplied execution flag other than literal false at the row or result
+    envelope fails closed, as does a contradiction between row and result
+    flags, a non-COMPLETED row, or a non-COMPLETED direction.
     """
     if not isinstance(row, Mapping):
         return False
     if row.get("row_status") != "COMPLETED":
         return False
+    if not _supplied_execution_flag_is_false(row) or _explicit_publication_denied(row):
+        return False
     result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
+    if not _supplied_execution_flag_is_false(result) or _explicit_publication_denied(result):
+        return False
     row_flag = row.get("official_publication_allowed")
     result_flag = result.get("official_publication_allowed")
-    if row_flag is False or result_flag is False:
-        return False
     if row_flag is not None and result_flag is not None and row_flag != result_flag:
         return False
     outcomes = result.get("outcomes")
