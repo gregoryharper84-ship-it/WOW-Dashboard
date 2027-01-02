@@ -75,6 +75,108 @@ def test_parse_rejects_titleless_gkg_rows():
     assert articles == []
 
 
+# Stored wow-v17-gdelt-public-news receipt examples (Dec 7-31, 2026) that
+# matched soccer or MMA only through title markers.
+STORED_TITLE_FALSE_POSITIVES = (
+    (
+        "soccer",
+        "https://www.hawaiilife.com/listings/4000-wailea-alanui-dr-12021204-kihei-hi-96753",
+        "4000 Wailea Alanui Dr, Kihei, HI 96753 | MLS# 411978",
+    ),
+    (
+        "soccer",
+        "https://www.hawaiilife.com/listings/120-hui-rd-f-i16-unit-i16-lahaina-hi-96761",
+        "120 Hui Rd F I16 #Unit I16, Lahaina, HI 96761 | MLS# 411979",
+    ),
+    (
+        "mma",
+        "https://www.15rounds.com/2026/12/09/not-id-enjoys-popular-observe-a-bit-straight-down-betting-conditions-affixed/",
+        "not, I'd enjoys popular observe a bit straight down betting conditions affixed Boxing News - Boxing, UFC and MMA News, Fight Results, Schedule, Rankings, Videos and More",
+    ),
+    (
+        "mma",
+        "https://www.15rounds.com/2026/12/09/are-you-searching-for-a-miraculous-red-colored-promo-code-so-youre-able-to-discover-even-more-rewards/",
+        "Are you searching for a miraculous Red-colored promo code so you're able to discover even more rewards? Boxing News - Boxing, UFC and MMA News, Fight Results, Schedule, Rankings, Videos and More",
+    ),
+)
+
+SITE_SUFFIX_TITLE_TRUE_POSITIVES = (
+    (
+        "soccer",
+        "https://www.example.org/story/1",
+        "Whitecaps win 1-0 | MLS Soccer",
+    ),
+    (
+        "mma",
+        "https://www.example.org/story/2",
+        "Fighter signs new deal - UFC News",
+    ),
+    (
+        "basketball_nba",
+        "https://www.example.org/story/3",
+        "Lakers beat Celtics | NBA News",
+    ),
+    (
+        "icehockey_nhl",
+        "https://www.example.org/story/4",
+        "Rangers win - NHL News",
+    ),
+)
+
+STORED_TITLE_TRUE_POSITIVES = (
+    (
+        "soccer",
+        "https://www.aol.co.uk/articles/mls-cup-fallout-martinez-official-203327000.html",
+        "MLS Cup Fallout + Martinez Official + Bad Holiday Gifts",
+    ),
+    (
+        "soccer",
+        "https://www.clickorlando.com/news/2026/12/19/laborda-scores-and-the-whitecaps-defeat-the-revolution-1-0-for-the-mls-cup/",
+        "Laborda scores and the Whitecaps defeat the Revolution 1-0 for the MLS Cup",
+    ),
+    (
+        "soccer",
+        "https://interior-news.com/2026/12/18/vancouver-whitecaps-beat-new-england-1-0-to-capture-mls-cup-crown/",
+        "Vancouver Whitecaps beat New England 1-0 to capture MLS Cup crown | The Interior News",
+    ),
+    (
+        "mma",
+        "https://thesource.com/2026/12/09/dana-white-reveals-he-apologized-to-the-obamas-for-ufc-fighter-who-made-inappropriate-joke-about-michelle-obama/",
+        "Dana White Reveals He Apologized to the Obamas for UFC Fighter Who Made Inappropriate Joke About Michelle Obama",
+    ),
+)
+
+
+@pytest.mark.parametrize("sport_key,url,title", STORED_TITLE_FALSE_POSITIVES)
+def test_title_markers_reject_stored_real_estate_and_spam_examples(sport_key, url, title):
+    assert gkg._row_matches_sport(sport_key, url, title) is False
+
+
+def test_parse_drops_stored_real_estate_and_spam_boilerplate_rows():
+    for sport_key, url, title in STORED_TITLE_FALSE_POSITIVES:
+        csv = _gkg_row(url=url, title=title) + "\n"
+        articles = gkg.parse_gkg_articles(csv.encode(), sport_key=sport_key,
+                                          observed_at=NOW)
+        assert articles == []
+
+
+def test_mls_listing_number_guard_does_not_need_a_title_separator():
+    assert gkg._row_matches_sport(
+        "soccer", "https://www.example.org/listing/411978",
+        "42 Lake View Rd, MLS# 411978",
+    ) is False
+
+
+@pytest.mark.parametrize("sport_key,url,title", STORED_TITLE_TRUE_POSITIVES)
+def test_title_markers_keep_stored_true_sport_examples(sport_key, url, title):
+    assert gkg._row_matches_sport(sport_key, url, title) is True
+
+
+@pytest.mark.parametrize("sport_key,url,title", SITE_SUFFIX_TITLE_TRUE_POSITIVES)
+def test_title_markers_keep_true_titles_in_site_suffix(sport_key, url, title):
+    assert gkg._row_matches_sport(sport_key, url, title) is True
+
+
 def test_fetch_gkg_fallback_from_dump(monkeypatch):
     monkeypatch.setattr(gkg, "_now", lambda: NOW)
     zip_payload = _zip_bytes(NBA_ROW + "\n" + NHL_ROW + "\n")
