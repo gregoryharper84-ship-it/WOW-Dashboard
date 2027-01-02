@@ -53,7 +53,45 @@ def install_isolated_writer_fixture():
         );
         GRANT ALL ON public.wow_engineering_incident_writer_leases TO service_role;
         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;""")
-        db.execute(MIGRATION.read_text())
+        # Exercise a nonempty legacy store before installing the new fence.
+        db.execute("""INSERT INTO public.wow_engineering_incident_writer_leases
+            (incident_id,owner_id,epoch,lease_group,state,acquired_at,expires_at,updated_at)
+            VALUES (1701,%s,4,'GLOBAL-P0','RELEASED',now()-interval '2 hours',now()-interval '1 hour',now()),
+                   (1702,%s,7,'NBA-P0','HELD',now()-interval '2 hours',now()-interval '1 hour',now())""",
+                   (OWNER, OWNER))
+        migration = MIGRATION.read_text()
+        with pytest.raises(psycopg.Error, match="WRITER_CUTOVER_INVENTORY_UNVERIFIED"):
+            db.execute(migration)
+        db.execute("ROLLBACK")
+        assert db.execute("SELECT to_regclass('public.wow_engineering_closed_writer_epochs')").fetchone()[0] is None
+        db.execute("SELECT set_config('wow.writer_fence_cutover_inventory','[]',false)")
+        with pytest.raises(psycopg.Error, match="WRITER_CUTOVER_INVENTORY_UNVERIFIED"):
+            db.execute(migration)
+        db.execute("ROLLBACK")
+        db.execute("UPDATE public.wow_engineering_incident_writer_leases SET expires_at=now()+interval '1 hour' WHERE incident_id=1702")
+        with pytest.raises(psycopg.Error, match="WRITER_CUTOVER_ACTIVE_OR_INVALID_LEASE"):
+            db.execute(migration)
+        db.execute("ROLLBACK")
+        db.execute("UPDATE public.wow_engineering_incident_writer_leases SET expires_at=now()-interval '1 hour' WHERE incident_id=1702")
+        db.execute("SET TIME ZONE 'UTC'")
+        approved = db.execute("""SELECT jsonb_agg(to_jsonb(l) ORDER BY incident_id)::text
+            FROM public.wow_engineering_incident_writer_leases l""").fetchone()[0]
+        # Synthetic isolated fixture only; no real provider or external writes.
+        db.execute("SELECT set_config('wow.writer_fence_cutover_inventory',%s,false)", (approved,))
+        db.execute(migration)
+        db.execute("RESET wow.writer_fence_cutover_inventory")
+        assert db.execute("SELECT incident_id,epoch,lease_group FROM public.wow_engineering_closed_writer_epochs ORDER BY incident_id").fetchall() == [(1701,4,'GLOBAL-P0'),(1702,7,'NBA-P0')]
+        for incident, epoch in [(1701,5),(1702,8)]:
+            db.execute("""INSERT INTO public.wow_engineering_incident_writer_leases AS l
+                (incident_id,owner_id,epoch,lease_group,state,acquired_at,expires_at,updated_at)
+                VALUES (%s,%s,1,'GLOBAL','HELD',now(),now()+interval '1 hour',now())
+                ON CONFLICT (incident_id) DO UPDATE SET owner_id=excluded.owner_id,
+                epoch=l.epoch+1,lease_group=excluded.lease_group,state='HELD',
+                expires_at=excluded.expires_at WHERE l.state='RELEASED' OR l.expires_at<=clock_timestamp()""",
+                (incident,OWNER))
+            assert db.execute("SELECT epoch FROM public.wow_engineering_incident_writer_leases WHERE incident_id=%s",(incident,)).fetchone()[0] == epoch
+            assert close(db, incident=incident, epoch=epoch) == "DRAINED"
+            db.execute("UPDATE public.wow_engineering_incident_writer_leases SET state='RELEASED',expires_at=now() WHERE incident_id=%s",(incident,))
         yield
         # No production cleanup path: all objects live in the service container.
 
