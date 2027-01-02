@@ -387,9 +387,10 @@ def test_provider_worker_checkout_is_pinned_before_credential_mint() -> None:
         checkout = "Checkout exact dispatch SHA (no persisted credential)"
         stale_guard = "Reject stale queued worker before credential mint"
         credential = "Mint wow-engineering App token"
-        assert text.count(checkout) == 1
-        assert text.count(stale_guard) == 1
-        assert text.index(checkout) < text.index(stale_guard) < text.index(credential)
+        assert text.count(checkout) == 4
+        assert text.count(stale_guard) == 2
+        assert text.index(checkout) < text.index(stale_guard) < text.index("Claim canonical writer admission lease")
+        assert text.index(stale_guard) < text.index(credential)
         pre_credentials = text[text.index(checkout):text.index(credential)]
         assert "ref: ${{ github.sha }}" in pre_credentials
         assert "persist-credentials: false" in pre_credentials

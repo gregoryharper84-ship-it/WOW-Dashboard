@@ -22,42 +22,59 @@ def test_no_new_writer_only_protected_lease_fenced_amrt_worker_step(path):
     workflow = yaml.safe_load(source)
     steps = workflow["jobs"]["multi-agent-engineering"]["steps"]
     by_name = {step.get("name"): (i, step) for i, step in enumerate(steps)}
+    deliver = workflow["jobs"]["deliver-writer"]["steps"]
+    deliver_by_name = {step.get("name"): (i, step) for i, step in enumerate(deliver)}
     assert source.count("- name: Record lease-fenced AMRT specialist decisions") == 1
     init_idx, _ = by_name["Initialize persistent-worker safety state"]
     gate_idx, _ = by_name["Enforce mutation safety gate"]
     checkout_idx, checkout = by_name["Checkout protected AMRT integration source"]
-    handoff_idx, handoff = by_name["Record lease-fenced AMRT specialist decisions"]
     impl_idx, _ = by_name["Implementation agent"]
-    assert init_idx < gate_idx < checkout_idx < handoff_idx < impl_idx
+    assert init_idx < gate_idx < checkout_idx < impl_idx
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["ref"] == "$" + "{{ github.sha }}"
     assert checkout["with"]["persist-credentials"] is False
     assert "github.ref == 'refs/heads/main'" in checkout["if"]
-    assert "steps.mutation_gate.outputs.allowed == 'true'" in handoff["if"]
-    assert "github.ref == 'refs/heads/main'" in handoff["if"]
-    # An admitted AMRT persistence/readback failure must fail this existing job.
+    handoff_idx, handoff = deliver_by_name["Record lease-fenced AMRT specialist decisions"]
+    push_idx, _ = deliver_by_name["Push the exact implementation commit through the fenced gateway"]
+    assert handoff_idx < push_idx
+    assert "needs.multi-agent-engineering.outputs.amrt_allowed == 'true'" in handoff["if"]
+    # An admitted AMRT persistence/readback failure must fail the trusted delivery job.
     assert handoff.get("continue-on-error", False) is False
     assert "set -euo pipefail" in handoff["run"]
     assert handoff["env"]["WOW_CAN_EXECUTE"] == "false"
     assert handoff["env"]["WOW_DRY_RUN_ONLY"] == "true"
-    assert "steps.eng_token.outputs.token" in handoff["env"]["GH_TOKEN"]
-    assert "steps.safety.outputs.worker_id" in handoff["env"]["AMRT_WORKER_ID"]
+    assert handoff["env"]["GH_TOKEN"] == "$" + "{{ github.token }}"
+    assert "needs.multi-agent-engineering.outputs.worker_id" in handoff["env"]["AMRT_WORKER_ID"]
     assert "amrt_protected_worker_adoption.py" in handoff["run"]
-    assert "git -C .wow-v17-protected-amrt" in handoff["run"]
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in handoff["run"]
     assert "PYTHONPATH=" in handoff["run"]
 
 
-def test_claude_worker_ledger_step_accepts_either_service_key_name():
+def test_claude_worker_trusted_steps_accept_either_service_key_name():
     """Run 51064893344: only SUPABASE_SERVICE_KEY is configured in Actions."""
     source = WORKFLOWS[1].read_text()
-    steps = yaml.safe_load(source)["jobs"]["multi-agent-engineering"]["steps"]
-    holders = [step for step in steps if "SUPABASE_SERVICE" in json.dumps(step)]
-    # The credential stays in the lease-fenced ledger step; no agent step gets it.
+    jobs = yaml.safe_load(source)["jobs"]
+    holders = [step for job in jobs.values() for step in job["steps"]
+               if "SUPABASE_SERVICE" in json.dumps(step)]
+    # The credential stays in jobs that never execute candidate code.
+    assert "SUPABASE_SERVICE" not in json.dumps(jobs["multi-agent-engineering"])
     assert [step["name"] for step in holders] == [
-        "Record lease-fenced AMRT specialist decisions"]
-    assert holders[0]["env"]["SUPABASE_SERVICE_ROLE_KEY"] == (
-        "$" + "{{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}")
-    assert source.count("secrets.SUPABASE_SERVICE_KEY") == 1
+        "Claim canonical writer admission lease",
+        "Renew until the implementation job finishes",
+        "Record lease-fenced AMRT specialist decisions",
+        "Push the exact implementation commit through the fenced gateway",
+        "Open governed engineering PR",
+        "Release canonical writer admission lease",
+    ]
+    for step in holders:
+        assert step.get("uses") is None
+        expected = ("$" + "{{ secrets.SUPABASE_SERVICE_ROLE_KEY }}"
+                    if step["name"] == "Record lease-fenced AMRT specialist decisions"
+                    else "$" + "{{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}")
+        assert step["env"]["SUPABASE_SERVICE_ROLE_KEY"] == expected
+        fallback_holders = [step for step in holders
+                            if "secrets.SUPABASE_SERVICE_KEY" in json.dumps(step["env"])]
+        assert source.count("secrets.SUPABASE_SERVICE_KEY") == len(fallback_holders)
 
 
 def test_existing_open_p0_sport_recovery_lanes_admitted_without_second_queue():

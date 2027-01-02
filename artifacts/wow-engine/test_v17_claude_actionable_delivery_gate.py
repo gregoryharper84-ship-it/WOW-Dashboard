@@ -15,7 +15,7 @@ import pytest
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/wow-v17-claude-engineering-worker.yml"
 STEP = "      - name: Enforce actionable repair delivery\n"
 SHA = "a" * 40
-BRANCH = "claude/engineering/123456-1"
+BRANCH = "wow-engineering/fenced-1021-1-claude-123456-1"
 
 
 def _step(name_line):
@@ -39,7 +39,7 @@ def _delivery_shell():
 
 def test_gate_only_runs_for_repair_and_never_for_legitimate_no_pr_actions():
     gate = _step(STEP)
-    assert "if: always() && steps.lead.outputs.action == 'REPAIR'" in gate
+    assert "if: always() && needs.multi-agent-engineering.outputs.lead_action == 'REPAIR'" in gate
     script = gate.split("run: |", 1)[1]
     assert "NO_ACTION" not in script
     assert "VERIFY_RELEASE" not in script
@@ -134,7 +134,8 @@ def _run(tmp_path, *, prs=None, gh_rc=0, **overrides):
         ({"EXPECTED_HEAD": "missing"}, "ACTIONABLE_REPAIR_HEAD_INVALID"),
         ({"EXPECTED_HEAD": "A" * 40}, "ACTIONABLE_REPAIR_HEAD_INVALID"),
         ({"BRANCH": "main"}, "ACTIONABLE_REPAIR_BRANCH_INVALID"),
-        ({"BRANCH": "claude/engineering/1-1;id"}, "ACTIONABLE_REPAIR_BRANCH_INVALID"),
+        ({"BRANCH": "claude/engineering/1-1"}, "ACTIONABLE_REPAIR_BRANCH_INVALID"),
+        ({"BRANCH": "wow-engineering/fenced-1-1-claude-1-1;id"}, "ACTIONABLE_REPAIR_BRANCH_INVALID"),
     ],
 )
 def test_each_non_delivery_cause_fails_closed_with_its_own_typed_code(tmp_path, overrides, code):
@@ -368,7 +369,7 @@ def test_receipt_cannot_be_built_by_agent_authored_code():
     script = _step(RECEIPT).split("run: |", 1)[1]
     for forbidden in ("${{", "python", "artifacts/", "./", "source "):
         assert forbidden not in script, forbidden
-    assert "if: always() && steps.lead.outputs.action == 'REPAIR'" in _step(RECEIPT)
+    assert "if: always() && needs.multi-agent-engineering.outputs.lead_action == 'REPAIR'" in _step(RECEIPT)
 
 
 # --- dispatcher classification ---------------------------------------------

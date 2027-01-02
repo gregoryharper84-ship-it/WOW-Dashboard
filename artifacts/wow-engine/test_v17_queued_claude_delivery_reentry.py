@@ -274,4 +274,4 @@ def test_claude_no_action_is_not_inference_or_delivery():
     assert 'LEASE_STATE=RELEASED_ON_NO_ACTION' in workflow
     assert 'LEAD_ACTION=NO_ACTION' in workflow
     assert "if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in workflow
-    assert "if: always() && steps.lead.outputs.action == 'REPAIR'" in workflow
+    assert "if: always() && needs.multi-agent-engineering.outputs.lead_action == 'REPAIR'" in workflow

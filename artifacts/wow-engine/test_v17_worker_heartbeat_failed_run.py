@@ -49,7 +49,7 @@ def _run(workflow: Path, job_status: str, tmp_path: Path) -> tuple[dict, str]:
     if shutil.which("jq") is None:
         pytest.skip("jq not installed")
     step = _step(workflow)
-    assert step["env"]["JOB_STATUS"] == "${{ job.status }}"
+    assert step["env"]["JOB_STATUS"] == "${{ needs.multi-agent-engineering.result }}"
     bindir = tmp_path / "bin"
     bindir.mkdir()
     gh = bindir / "gh"
