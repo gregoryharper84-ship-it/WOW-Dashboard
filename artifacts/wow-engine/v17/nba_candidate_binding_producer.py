@@ -519,7 +519,11 @@ def persist_candidate_corpus_binding(
     }
     db.table(ARTIFACT_TABLE).update(values).eq(
         "artifact_id", artifact_id
-    ).eq("sport", SUPPORTED_SPORT).execute()
+    ).eq("sport", SUPPORTED_SPORT).eq(
+        "model_artifact_version", _text(artifact_row.get("model_artifact_version"))
+    ).eq(
+        "artifact_checksum", _text(artifact_row.get("artifact_checksum")).lower()
+    ).execute()
 
     # Confirm the write landed rather than trusting the transport.
     # Ignore verify blockers / observed-manifest mismatch would falsely claim

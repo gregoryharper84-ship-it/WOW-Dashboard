@@ -618,6 +618,17 @@ def fit_and_persist(
         "promoted": False, "active": False,
     }).execute()
 
+    # Bind only the row this fit just inserted. Historical unbound artifacts
+    # stay unbound; a HOLD here never rewrites identity or fails the SHADOW fit.
+    from v17.basketball_shared_artifact_binding import bind_fitted_candidate_identity
+
+    candidate_corpus_binding = bind_fitted_candidate_identity(
+        client,
+        sport=sport,
+        model_artifact_version=model_version,
+        artifact_checksum=artifact.artifact_checksum,
+    )
+
     persisted_status = "SHADOW" if decision.capability_status == "CERTIFIED" else decision.capability_status
     persisted_reason = "CERTIFICATION_REPLAY_REQUIRED" if decision.capability_status == "CERTIFIED" else decision.reason_code
     if calibration_artifact_block is not None:
@@ -667,6 +678,7 @@ def fit_and_persist(
         "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
         "training_code_sha": training_code_sha,
         "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
+        "candidate_corpus_binding": candidate_corpus_binding,
         "promotion_attempted": False,
         "can_execute": False,
     }
