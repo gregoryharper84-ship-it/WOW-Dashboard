@@ -1,0 +1,43 @@
+{
+  "receipt_id": "WOW_MTCE_001_NBA_PROPLINE_OWNER_ACCEPTANCE_LOCKED",
+  "incident": "#2285",
+  "sirt_issue": "#1563",
+  "locked_at": "2026-12-17T14:35:00+00:00",
+  "last_reverified_at": "2026-12-17T17:40:00+00:00",
+  "status": "OWNER_ACCEPT_LOCKED_SIRT_PENDING",
+  "can_execute": false,
+  "permit_activation": false,
+  "owner_acceptance": {
+    "verified": true,
+    "github_comment_id": 7809162724,
+    "github_url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1563#issuecomment-7809162724",
+    "actor_login": "gregoryharper84-ship-it",
+    "created_at": "2026-12-17T14:28:39Z",
+    "owner_receipt": "OWNER_ACCEPT:#1563#7809162724:PROPLINE_NBA_FINAL_PLAYER_STATS:automated_fetch+retention+derived_modeling:republication=false:can_execute=false",
+    "notes": "Comment body states recorded by ChatGPT on behalf of owner after explicit chat approval; conditional on independent SIRT acceptance. Engineering verified comment id/body match the receipt string."
+  },
+  "sirt_acceptance": {
+    "sirt_receipt": null,
+    "decided_at": null,
+    "status": "PENDING_INDEPENDENT_REVIEW"
+  },
+  "related_documentary_not_acceptance": [
+    {
+      "comment_id": 7795189572,
+      "note": "Dec 16 PropLine docs/terms re-read; Free tier FINAL_STATS; not SIRT acceptance"
+    },
+    {
+      "comment_id": 7795276612,
+      "note": "Owner-scoped diagnostic one-read canary auth; not permanent settlement-source approval"
+    }
+  ],
+  "safeguards": {
+    "republication": false,
+    "additional_spending": false,
+    "live_trading": false,
+    "can_execute": false,
+    "terminal_authority": "V17_TERMINAL_REDUCER",
+    "_REVIEWED_FINAL_STATS_PERMIT": null
+  },
+  "next": "Await independent SIRT_ACCEPT on #1563 with decided_at; then open protected permit PR only."
+}

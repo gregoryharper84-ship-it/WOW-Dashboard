@@ -195,3 +195,15 @@ def register() -> None:
         NFL_RECYDS_LINE_PLATT_CALIBRATOR_VERSION,
         nfl_prop_line_platt_replay_adapter,
     )
+
+    # Class C prep for #2285 NBA exact-line: dormant until a reviewed evidence
+    # bundle exists and a certified artifact names this calibrator_version.
+    # Live NBA scalar candidates still use UNAVAILABLE_CANDIDATE_ONLY.
+    from nba_prop_exact_line_calibration_adapter import (
+        CALIBRATOR_VERSION as NBA_EXACT_LINE_CANDIDATE_CALIBRATOR_VERSION,
+        nba_prop_exact_line_candidate_adapter,
+    )
+    register_prop_calibration_adapter(
+        NBA_EXACT_LINE_CANDIDATE_CALIBRATOR_VERSION,
+        nba_prop_exact_line_candidate_adapter,
+    )
