@@ -589,10 +589,22 @@ def test_prefixed_and_bare_ids_of_one_event_are_a_duplicate():
     assert caught.value.code == "NBA_HISTORY_IDENTITY_DUPLICATE_OR_MISSING"
 
 
+def test_previous_season_fewer_than_full_count_is_accepted():
+    # Fit accepts a season with fewer games than the season size limit.
+    fewer = [g for g in _history() if g.game_id != "p1"]
+    values, audit = _build(fewer)
+    assert audit["standings_games_by_season"] == {"2026": 3, "2027": 4}
+    assert audit["home_previous_season_games"] == 1
+    assert audit["away_previous_season_games"] == 2
+    assert values  # features still build from the shorter previous season
+
+
 def test_incomplete_overfull_or_unpinned_seasons_hold():
     extra = [_game(f"x{i}", 2027, date(2026, 10, 20), "espn-7", "espn-8", 100, 90) for i in range(4)]
+    previous_extra = _game("p9", 2026, date(2026, 4, 7), "espn-1", "espn-2", 100, 90)
     for games, overrides, code in (
-        ([g for g in _history() if g.game_id != "p1"], {}, "NBA_SEASON_RESET_PREVIOUS_SEASON_INCOMPLETE"),
+        ([g for g in _history() if g.season != 2026], {}, "NBA_SEASON_RESET_PREVIOUS_SEASON_INCOMPLETE"),
+        ([*_history(), previous_extra], {}, "NBA_SEASON_RESET_PREVIOUS_SEASON_OVERFLOW"),
         ([*_history(), *extra], {}, "NBA_CURRENT_SEASON_STANDINGS_OVERFLOW"),
         (_history(), {"target_season": 2028}, "NBA_SEASON_RESET_PREVIOUS_SEASON_UNPINNED"),
         (_history(), {"fit_regime": replace(REGIME, manifest_sha256="0" * 64)},

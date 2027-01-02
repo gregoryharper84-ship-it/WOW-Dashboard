@@ -304,8 +304,9 @@ def standings_history(
     ``current_standings``: a standings game counts, any other game is left out,
     and a game without an answer holds.
 
-    The previous season must be in the window and complete: its final form
-    feeds every feature row.
+    The previous season must be in the window and present: its final form
+    feeds every feature row. As in the fit, a season can hold fewer games than
+    the season size limit, but it cannot be absent or over that limit.
     """
     previous = target_season - 1
     excluded_by_season = _standings_exclusions(fit_regime, target_season)
@@ -334,10 +335,15 @@ def standings_history(
         kept.append(game)
 
     full = fit_regime.max_games_per_season
-    if counts[previous] != full:
+    if counts[previous] == 0:
         raise NBACurrentPregameFeatureError(
             "NBA_SEASON_RESET_PREVIOUS_SEASON_INCOMPLETE",
-            f"season={previous} games={counts[previous]} expected={full}",
+            f"season={previous} games=0",
+        )
+    if counts[previous] > full:
+        raise NBACurrentPregameFeatureError(
+            "NBA_SEASON_RESET_PREVIOUS_SEASON_OVERFLOW",
+            f"season={previous} games={counts[previous]} max={full}",
         )
     if counts[target_season] > full:
         raise NBACurrentPregameFeatureError(
