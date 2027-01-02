@@ -8,7 +8,8 @@
 
 Every `.github/workflows/*.yml` whose `on:` includes `schedule` or
 `workflow_run` runs against the protected `main` tip, so GitHub attaches its job
-check runs to that SHA and Render's `checksPass` trigger waits on them. A job is
+check runs to that SHA; at the time of this audit Render's `checksPass` trigger
+(retired 2026-11-25) waited on them. A job is
 counted as **isolated** only when every one of its steps is
 `continue-on-error: true` (job-level `continue-on-error` is insufficient: the
 job check still concludes `failure`).

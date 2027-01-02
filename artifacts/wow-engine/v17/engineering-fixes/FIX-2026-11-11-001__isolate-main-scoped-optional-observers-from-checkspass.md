@@ -10,8 +10,9 @@
 
 `schedule` and `workflow_run` workflows run against the current default-branch
 tip, so GitHub attaches their job check runs to that protected `main` SHA.
-Render's `checksPass` trigger waits for a terminal successful conclusion of
-*every* check on the SHA being deployed. An optional autonomous observer that
+At the time of this record, Render's `checksPass` trigger (retired 2026-11-25)
+waited for a terminal successful conclusion of *every* check on the SHA being
+deployed. An optional autonomous observer that
 exits non-zero (for example Scout resumability finding no recoverable source, or
 source adoption refusing a whitespace/git hold) therefore reddened an unrelated
 `main` tip and blocked deploys of commits already merged and independently
@@ -42,7 +43,9 @@ protected-main commit.
 ## Deliberately unchanged (still fail-closed)
 
 - `wow-verify.yml` and `wow-engine-verify.yml` merge gates: any red step still
-  fails the check and still blocks merge/deploy.
+  fails the check and still blocks merge. The deploy half of that sentence was
+  the native `checksPass` gate, retired 2026-11-25; `wow-v17-required-checks-deploy`
+  now gates deploys on the three ruleset-required checks.
 - The disabled API deploy controller (`wow-v17-render-production-deploy.yml`)
   remains retired under Lean Deployment V4; no writer was re-enabled.
 - `lean_production_readback.py` acceptance semantics and the manual Render
