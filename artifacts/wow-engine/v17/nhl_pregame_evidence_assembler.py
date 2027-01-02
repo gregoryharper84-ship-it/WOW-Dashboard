@@ -16,8 +16,11 @@ independent source review and certification register the fitted candidate.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+import contextvars
+import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import requests
 
@@ -36,6 +39,10 @@ CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
 DEFAULT_SETTLEMENT_BASIS = SETTLEMENT_CONTRACT
 ACCEPTED_ASSEMBLER_SETTLEMENT = frozenset({FULL_GAME_SETTLEMENT, SETTLEMENT_CONTRACT})
+# Same anchored schedule URL contract as nhl_pregame_gamecenter_capture.
+_SCHEDULE_URL = re.compile(
+    r"https://api-web\.nhle\.com/v1/club-schedule-season/[A-Z]{3}/\d{8}\Z"
+)
 
 
 def _held(
@@ -251,6 +258,398 @@ def assemble_nhl_pregame_action_evidence(
     }
 
 
+# Request-scoped Action seams via ContextVar. Defaults stay None so production
+# fail-closes without a rights/ops installer. Never use a process-global mutable
+# dict: concurrent NHL scores must not share injury/starter fixtures.
+_ACTION_SEAMS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "nhl_pregame_action_seams",
+    default=None,
+)
+
+
+def _empty_action_seams() -> dict[str, Any]:
+    return {
+        "trusted_providers": None,
+        "attestation_key": None,
+        "injury_report": None,
+        "starter_provider_receipts": None,
+        "get": None,
+        "capture": None,
+    }
+
+
+def _current_action_seams() -> dict[str, Any]:
+    current = _ACTION_SEAMS.get()
+    return dict(current) if isinstance(current, dict) else _empty_action_seams()
+
+
+def install_nhl_pregame_action_seams(
+    *,
+    trusted_providers: Mapping[str, TrustedProvider] | None = None,
+    attestation_key: bytes | None = None,
+    injury_report: Mapping[str, Any] | None = None,
+    starter_provider_receipts: Sequence[Any] | None = None,
+    get: Callable[..., Any] | None = None,
+    capture: Callable[..., Mapping[str, Any]] | None = None,
+) -> contextvars.Token[dict[str, Any] | None]:
+    """Install server-owned pregame Action seams for this context (tests/ops).
+
+    Returns a ContextVar Token so callers can deterministically restore prior
+    context state. Production bootstrap does not call this helper; uninstalled
+    seams remain None and fail closed.
+    """
+    seams = _empty_action_seams()
+    seams["trusted_providers"] = trusted_providers
+    seams["attestation_key"] = attestation_key
+    seams["injury_report"] = injury_report
+    seams["starter_provider_receipts"] = starter_provider_receipts
+    seams["get"] = get
+    seams["capture"] = capture
+    return _ACTION_SEAMS.set(seams)
+
+
+def reset_nhl_pregame_action_seams(
+    token: contextvars.Token[dict[str, Any] | None] | None = None,
+) -> None:
+    """Restore previous Action seams (via token) or clear to fail-closed defaults."""
+    if token is not None:
+        _ACTION_SEAMS.reset(token)
+    else:
+        _ACTION_SEAMS.set(None)
+
+
+@contextmanager
+def nhl_pregame_action_seams_scope(
+    *,
+    trusted_providers: Mapping[str, TrustedProvider] | None = None,
+    attestation_key: bytes | None = None,
+    injury_report: Mapping[str, Any] | None = None,
+    starter_provider_receipts: Sequence[Any] | None = None,
+    get: Callable[..., Any] | None = None,
+    capture: Callable[..., Mapping[str, Any]] | None = None,
+) -> Iterator[None]:
+    """Request-scoped ContextVar manager guaranteeing seam reset on exit."""
+    token = install_nhl_pregame_action_seams(
+        trusted_providers=trusted_providers,
+        attestation_key=attestation_key,
+        injury_report=injury_report,
+        starter_provider_receipts=starter_provider_receipts,
+        get=get,
+        capture=capture,
+    )
+    try:
+        yield
+    finally:
+        reset_nhl_pregame_action_seams(token)
+
+
+def _schedule_url_ok(value: Any) -> bool:
+    token = str(value or "").strip()
+    return isinstance(value, str) and _SCHEDULE_URL.fullmatch(token) is not None
+
+
+def _parse_aware_utc(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _identity_receipt_complete(identity: Mapping[str, Any]) -> bool:
+    """True when GameCenter capture can accept this as a canonical receipt."""
+    match_sha = str(identity.get("identity_match_sha256") or "").strip().lower()
+    return (
+        str(identity.get("identity_provider") or "") == "NHL_PUBLIC_WEB_API"
+        and _schedule_url_ok(identity.get("identity_source"))
+        and len(match_sha) == 64
+        and all(ch in "0123456789abcdef" for ch in match_sha)
+        and bool(str(identity.get("event_id") or "").strip())
+        and identity.get("can_execute") is False
+        and identity.get("prediction_authority") is False
+        and identity.get("market_features_used") is False
+    )
+
+
+def _identity_binds_to_request(identity: Mapping[str, Any], req: Any) -> bool:
+    """Reject caller receipts that do not match the scored request identity.
+
+    Completeness (URL syntax + 64-hex digest) is not enough: nested/flat
+    receipts must bind event_id, clubs, and start time to the request before
+    GameCenter capture runs. Digest authenticity is still enforced downstream
+    when capture cross-checks clubs/start against official GameCenter bytes.
+    """
+    evidence = getattr(req, "sport_specific_evidence", None)
+    evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
+    request_event = str(
+        getattr(req, "official_event_id", "")
+        or evidence_map.get("official_event_id")
+        or evidence_map.get("event_id")
+        or evidence_map.get("canonical_event_id")
+        or ""
+    ).strip()
+    request_home = str(
+        getattr(req, "home_team", "") or evidence_map.get("home_team") or ""
+    ).strip().upper()
+    request_away = str(
+        getattr(req, "away_team", "") or evidence_map.get("away_team") or ""
+    ).strip().upper()
+    request_start = _parse_aware_utc(
+        getattr(req, "event_start_time_utc", None)
+        or evidence_map.get("event_start_time_utc")
+        or evidence_map.get("event_start_time")
+        or evidence_map.get("canonical_identity_event_start_utc")
+    )
+    identity_start = _parse_aware_utc(identity.get("event_start_time"))
+    if not request_event or not request_home or not request_away or request_start is None:
+        return False
+    if str(identity.get("event_id") or "").strip() != request_event:
+        return False
+    if str(identity.get("home_team") or "").strip().upper() != request_home:
+        return False
+    if str(identity.get("away_team") or "").strip().upper() != request_away:
+        return False
+    if identity_start is None:
+        return False
+    return abs((identity_start - request_start).total_seconds()) <= 60.0
+
+
+def _reject_unbound_identity(*, reason: str) -> None:
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+    raise NHLFittedSpecialistError(
+        "MODEL_INPUTS_INSUFFICIENT",
+        ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
+        {"reason": reason},
+    )
+
+
+def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
+    """Build assembler identity from request + server-owned NHL resolution.
+
+    Discovery evidence often carries ``canonical_identity_*`` fields without the
+    schedule URL GameCenter capture requires. Prefer an explicit receipt when
+    complete; otherwise resolve through ``resolve_nhl_current_event_identity``
+    rather than trusting incomplete caller/discovery keys.
+    """
+    evidence = getattr(req, "sport_specific_evidence", None)
+    evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
+    receipt = evidence_map.get("canonical_identity_receipt")
+    if isinstance(receipt, Mapping):
+        # Reject forbidden governance flags rather than silently sanitizing caller receipts.
+        if (receipt.get("market_features_used") is True
+                or receipt.get("prediction_authority") is True
+                or receipt.get("can_execute") is True):
+            _reject_unbound_identity(reason="NHL_NESTED_IDENTITY_FORBIDDEN_GOVERNANCE_FLAG")
+        # Nested Multiscout/discovery receipt already in assembler shape.
+        nested = {
+            **dict(receipt),
+            "market_features_used": receipt.get("market_features_used", False),
+            "prediction_authority": receipt.get("prediction_authority", False),
+            "can_execute": receipt.get("can_execute", CAN_EXECUTE),
+        }
+        if evidence_map.get("neutral_site") is not None and "neutral_site" not in nested:
+            nested["neutral_site"] = evidence_map.get("neutral_site")
+        if evidence_map.get("season") is not None and "season" not in nested:
+            nested["season"] = evidence_map.get("season")
+        if _identity_receipt_complete(nested):
+            if _identity_binds_to_request(nested, req):
+                return nested
+            # Complete-looking forged/cross-event receipt must fail closed
+            # immediately rather than silently falling through.
+            _reject_unbound_identity(reason="NHL_NESTED_IDENTITY_NOT_BOUND_TO_REQUEST")
+
+    event_id = str(
+        evidence_map.get("event_id")
+        or evidence_map.get("official_event_id")
+        or evidence_map.get("canonical_event_id")
+        or getattr(req, "official_event_id", "")
+        or ""
+    ).strip()
+    start = (
+        getattr(req, "event_start_time_utc", None)
+        or evidence_map.get("event_start_time_utc")
+        or evidence_map.get("event_start_time")
+        or evidence_map.get("canonical_identity_event_start_utc")
+    )
+    verified_at = (
+        evidence_map.get("identity_verified_at")
+        or evidence_map.get("canonical_identity_verified_at")
+        or getattr(req, "latest_material_update_timestamp", None)
+    )
+    identity = {
+        "event_id": event_id,
+        "home_team": str(
+            getattr(req, "home_team", "") or evidence_map.get("home_team") or ""
+        ).strip().upper(),
+        "away_team": str(
+            getattr(req, "away_team", "") or evidence_map.get("away_team") or ""
+        ).strip().upper(),
+        "event_start_time": start,
+        "identity_verified_at": verified_at,
+        "neutral_site": evidence_map.get("neutral_site"),
+        "season": evidence_map.get("season") or getattr(req, "season", None),
+        "market_features_used": False,
+        "prediction_authority": False,
+        "can_execute": CAN_EXECUTE,
+    }
+    # Map discovery canonical_* aliases into the assembler receipt shape.
+    if "identity_provider" in evidence_map:
+        identity["identity_provider"] = evidence_map["identity_provider"]
+    elif evidence_map.get("canonical_identity_source") == "NHL_PUBLIC_WEB_API":
+        # Discovery stores the provider name under canonical_identity_source.
+        identity["identity_provider"] = "NHL_PUBLIC_WEB_API"
+    if "identity_source" in evidence_map:
+        identity["identity_source"] = evidence_map["identity_source"]
+    if "identity_match_sha256" in evidence_map:
+        identity["identity_match_sha256"] = evidence_map["identity_match_sha256"]
+    elif "canonical_identity_match_sha256" in evidence_map:
+        identity["identity_match_sha256"] = evidence_map["canonical_identity_match_sha256"]
+
+    if _identity_receipt_complete(identity):
+        if _identity_binds_to_request(identity, req):
+            return identity
+        _reject_unbound_identity(reason="NHL_FLAT_IDENTITY_NOT_BOUND_TO_REQUEST")
+
+    # Server-owned resolve: discovery often drops the schedule URL, so refresh.
+    from v17.nhl_event_identity import (
+        NHLEventIdentityError,
+        resolve_nhl_current_event_identity,
+    )
+
+    seams = _current_action_seams()
+    session = seams.get("get")
+    try:
+        kwargs: dict[str, Any] = {
+            "event_start_time": str(start or ""),
+            "home_team": identity["home_team"],
+            "away_team": identity["away_team"],
+        }
+        if callable(session):
+            # resolve_nhl_current_event_identity accepts session.get-compatible objects.
+            class _SessionAdapter:
+                def get(self, *args: Any, **kwargs: Any) -> Any:
+                    return session(*args, **kwargs)
+
+            kwargs["session"] = _SessionAdapter()
+        resolution = resolve_nhl_current_event_identity(**kwargs)
+    except NHLEventIdentityError as exc:
+        from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            [str(getattr(exc, "code", None) or "NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH")],
+            {"reason": "NHL_SERVER_IDENTITY_RESOLVE_FAILED"},
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - typed hold, never invent identity
+        from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
+            {"reason": type(exc).__name__},
+        ) from exc
+
+    resolved = {
+        "event_id": str(resolution.get("event_id") or "").strip(),
+        "home_team": str(resolution.get("home_team") or identity["home_team"]).strip().upper(),
+        "away_team": str(resolution.get("away_team") or identity["away_team"]).strip().upper(),
+        "event_start_time": resolution.get("event_start_time") or start,
+        "identity_provider": resolution.get("identity_provider"),
+        "identity_source": resolution.get("identity_source"),
+        "identity_match_sha256": resolution.get("identity_match_sha256"),
+        "identity_verified_at": resolution.get("identity_verified_at"),
+        "neutral_site": identity.get("neutral_site"),
+        "season": identity.get("season"),
+        "market_features_used": False,
+        "prediction_authority": False,
+        "can_execute": CAN_EXECUTE,
+    }
+    if not _identity_receipt_complete(resolved):
+        from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
+            {"reason": "NHL_SERVER_IDENTITY_RECEIPT_INCOMPLETE"},
+        )
+    if not _identity_binds_to_request(resolved, req):
+        _reject_unbound_identity(reason="NHL_SERVER_IDENTITY_NOT_BOUND_TO_REQUEST")
+    return resolved
+
+
+def hydrate_nhl_team_event_request_evidence(
+    req: Any,
+    *,
+    as_of_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Run the Action assembler against a TeamEventRequest before scoring.
+
+    Replaces caller ``sport_specific_evidence`` only when the assembler returns
+    ``ASSEMBLED``. A ``HELD`` package raises ``NHLFittedSpecialistError`` with
+    the typed blockers. Missing server seams remain fail-closed — this never
+    invents trusted providers, attestation keys, or injury reports.
+    """
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+    now = as_of_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("as_of_utc must be timezone-aware")
+
+    seams = _current_action_seams()
+    kwargs: dict[str, Any] = {
+        "resolved_identity": _resolved_identity_from_request(req),
+        "as_of_utc": now,
+        "trusted_providers": seams.get("trusted_providers"),
+        "attestation_key": seams.get("attestation_key"),
+        "injury_report": seams.get("injury_report"),
+        "starter_provider_receipts": seams.get("starter_provider_receipts"),
+    }
+    get_fn = seams.get("get")
+    capture_fn = seams.get("capture")
+    if callable(get_fn):
+        kwargs["get"] = get_fn
+    if callable(capture_fn):
+        kwargs["capture"] = capture_fn
+
+    package = assemble_nhl_pregame_action_evidence(**kwargs)
+    if str(package.get("status") or "") != "ASSEMBLED":
+        blockers = package.get("blockers")
+        codes = (
+            sorted({str(code) for code in blockers if str(code).strip()})
+            if isinstance(blockers, (list, tuple))
+            else ["NHL_PREGAME_ACTION_EVIDENCE_HELD"]
+        )
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            codes or ["NHL_PREGAME_ACTION_EVIDENCE_HELD"],
+            {
+                "assembler_status": package.get("status"),
+                "assembler_code": package.get("code"),
+                "official_event_id": package.get("official_event_id"),
+            },
+        )
+
+    evidence = package.get("sport_specific_evidence")
+    if not isinstance(evidence, Mapping) or not evidence:
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            ["NHL_PREGAME_ACTION_EVIDENCE_EMPTY"],
+        )
+    # Assign assembled evidence onto the request object used by the scorer.
+    try:
+        req.sport_specific_evidence = dict(evidence)
+    except Exception as exc:  # noqa: BLE001 - immutable request objects fail closed
+        raise NHLFittedSpecialistError(
+            "MODEL_INPUTS_INSUFFICIENT",
+            ["NHL_PREGAME_ACTION_EVIDENCE_ASSIGNMENT_FAILED"],
+            {"reason": type(exc).__name__},
+        ) from exc
+    return package
+
+
 __all__ = [
     "ACCEPTED_ASSEMBLER_SETTLEMENT",
     "CAN_EXECUTE",
@@ -258,4 +657,7 @@ __all__ = [
     "PROBABILITY_PUBLISHABLE",
     "TrustedProvider",
     "assemble_nhl_pregame_action_evidence",
+    "hydrate_nhl_team_event_request_evidence",
+    "install_nhl_pregame_action_seams",
+    "reset_nhl_pregame_action_seams",
 ]
