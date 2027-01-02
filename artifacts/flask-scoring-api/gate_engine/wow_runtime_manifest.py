@@ -111,7 +111,7 @@ WOW_RUNTIME_MANIFEST: dict[str, Any] = {
         # LLP v16 upgrade skills
         "llp_moneyline_probability": {
             "name": "wow.llp-moneyline-probability-expert",
-            "version": "v16-2026-08-01",
+            "version": "v17-2026-12-21",
             "required": False,
             "required_when": "lane=LLP and market_type=MONEYLINE_WINNER",
             "skill_file": "skills/wow-llp-moneyline-probability-expert-SKILL.md",
