@@ -38,13 +38,14 @@ def test_claude_requires_exact_bound_app_pr_and_same_head():
         '.user.login == "wow-engineering[bot]"',
         '.draft == false',
         'git switch --detach "$REPAIR_SHA"',
-        '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"',
-        'CLAUDE_REPAIR_REMOTE_HEAD_MOVED',
-        'CLAUDE_REPAIR_REMOTE_HEAD_UNVERIFIED',
-        'CLAUDE_REPAIR_GUARDED_PUSH_FAILED',
-        'CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH',
+        'engineering_fenced_mutation_cli.py',
+        '--operation REPAIR_REF',
+        '--repair-pr "$REPAIR_PR"',
+        '--repair-sha "$REPAIR_SHA"',
     ):
         assert item in s, item
+    assert "--force-with-lease" not in s
+    assert "git push" not in s
 
 
 def test_claude_resume_requires_exact_head_failed_check_evidence():
@@ -60,6 +61,9 @@ def test_claude_resume_requires_exact_head_failed_check_evidence():
 def test_claude_cannot_create_second_pr_for_targeted_repair():
     s=CLAUDE.read_text()
     assert "if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'" in s
+    assert '--operation CREATE_PR' in s
+    assert '--non-draft' in s
+    assert 'gh pr create' not in s
     assert 'ACTIONABLE_REPAIR_WRONG_PR' in s
     assert 'REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}' in s
     assert 'Repair artifact: PR #' in s

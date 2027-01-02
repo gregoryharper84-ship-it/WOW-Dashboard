@@ -50,8 +50,9 @@ No betting orders, probability semantics, self-approval, or reduced protection.
   truly disjoint P0_* domains may write independently.
 - A provider still carrying a raw GitHub token must be unable to mutate the
   protected branch/PR. Test platform permissions, not merely internal mocks.
-- CREATE_BRANCH and CREATE_PR: immutable identity, head/body readback,
-  one accepted effect; repeat same UUID is idempotent.
+- CREATE_BRANCH, PUSH_REF, CREATE_PR and REPAIR_REF: immutable identity,
+  exact head/body/PR readback, one accepted effect; repeat same UUID is
+  idempotent. Worker PRs may be non-draft only for fenced CREATE_PR.
 - GitHub success + lost ACK, delayed POST, branch-head drift, DB outage,
   cancelled runner and payload mismatch; no stale mutation or dropped incident.
 - Existing legacy claim/renew/release RPCs must respect pending transaction
@@ -87,29 +88,75 @@ columns and claim/release/renew function definitions. It also showed existing
 `service_role` DELETE/TRUNCATE/TRIGGER/REFERENCES privileges on the lease
 table. The candidate explicitly revokes those privileges on all protocol
 tables and UPDATE on closure records, including inherited default grants.
-**service_role still has trusted intent UPDATE authority**; this is not an
-RPC-only security boundary. Keeping that credential out of providers and all
-untrusted code is a mandatory cutover requirement. Database administrators
-remain privileged; these triggers do not claim to constrain the table owner.
+The candidate revokes direct DML on those protocol tables, leaving
+service_role with SELECT on them and EXECUTE on the fenced RPCs. This is still
+not an RPC-only security boundary: direct RPC calls remain privileged, so
+keeping that credential out of providers and all untrusted code is a mandatory
+cutover requirement. Database administrators remain privileged; these triggers
+do not claim to constrain the table owner.
 
 ### Exact remaining activation work
 
 | Existing route | Observed source path | Required cutover evidence |
 |---|---|---|
-| Owner-source adoption | `engineering_authorized_adoption.py::integrate` uses direct App push/PR creation | Same canonical lease/incident binding, gateway invocation, token available only to trusted writer |
+| Owner-source adoption | `engineering_authorized_adoption.py::integrate` uses canonical lease and fenced `PUSH_REF`/`CREATE_PR` gateway | Attested protected workflow environment and live exact-head adoption evidence |
 | Provider launch/recovery | `wow-v17-engineering-provider-dispatcher.yml`, `engineering_remote_fallback.py` | Provider artifacts/read-only access; revoke direct repository mutation permission, prove stale run is denied |
 | Cursor finalization | `engineering_remote_writer_release.py`, source #2198/App #2217 | Close canonical epoch, drain/reconcile, authenticate provider terminal evidence, then release and project ledger state |
 | Protected release | Existing QA/Release/merge and Render workflows | Genuine distinct-actor review, fresh exact-head checks/approval, deployed web+worker SHA and negative production canary |
 
-The current owner-source increment prepares the protocol and its test adapter;
-none of these live routes is switched by this patch. Do not apply SQL alone:
-legacy releases would now deliberately fail until their worker closes the
-canonical epoch. Preserve the Cursor hold until the complete attested cutover.
+The current increment switches owner-source adoption's GitHub push/PR mutations
+to the canonical lease and fenced gateway, and switches ChatGPT/Claude worker
+push and PR steps to the same durable fenced mutation intents. New worker
+branches are epoch-qualified (`wow-engineering/fenced-<incident>-<epoch>-...`).
+Bound repairs use `REPAIR_REF`, bound to the exact existing Engineering App PR,
+expected old head SHA and matching `Incident:` marker. The worker CLI performs
+one bounded same-owner reconcile retry for ambiguous GitHub responses or lost
+confirmation; PENDING stays readback-only and a missing proof fails closed.
+Durable owned re-entry after a runner crash (and explicit governed resolution of
+unmatched PENDING intents) is still required and is not automatic. Do not apply
+SQL alone: legacy releases would now deliberately fail until their worker
+closes the canonical epoch. Preserve the Cursor hold until the complete
+attested cutover.
+
+### Remaining worker gateway and isolation gaps
+
+- Provider launch/recovery and Cursor finalization are not cut over yet.
+  Keep their direct write credentials revoked and preserve the Cursor hold
+  until the complete attested cutover is complete.
+- `service_role` can still call the fenced RPCs directly. Keep that
+  credential out of providers, worker agents and all untrusted code.
+- Worker agents (including ChatGPT and Claude) run with the runner UID.
+  No process holds the Supabase credential while an agent or its tests run:
+  the lease is renewed by a short trusted step before each of them, for at
+  most 1800 s, and a step that outlives it fails the next renewal or gate.
+  Agents can still read or replace the trusted files under `$RUNNER_TEMP`,
+  and a process they leave behind could observe a later trusted step. The
+  worker VM is therefore not a full isolation boundary. That needs the push
+  and PR steps in a separate job that never ran agent code.
+- The migration must be live before a worker runs this code: release calls
+  `wow_engineering_close_writer_epoch`, which production does not have yet
+  (read-only SQL, 2026-12-27). Apply the migration and merge in one window
+  with no worker in flight.
+- A store failure after the claim commit can leave a HELD lease. Recovery
+  requires exact-identity close and release, or lease expiry.
+- Durable owned re-entry after a runner crash is not implemented: a PENDING
+  intent left by a dead runner or an ambiguous no-proof response blocks
+  takeover until exact-identity reconciliation and explicit governed
+  resolution.
+- Native multi-connection PostgreSQL tests need an isolated nonproduction
+  DSN and attestation. Without them, those tests are skipped and are not
+  concurrency evidence.
 
 ### Verification boundaries
 
 - Existing offline gateway/CLI regressions include exact close identity,
   malformed responses, no GitHub mutation during close, and denied closure.
+- Worker `PUSH_REF`, `CREATE_PR` and `REPAIR_REF` offline regressions cover a
+  crash after durable begin, an ambiguous GitHub response with bounded
+  same-owner retry, a lost confirmation, invalid repair provenance, payload
+  mismatch, and deterministic retry identity. They prove no blind duplicate
+  write, not live GitHub/Supabase behavior or recovery by a different run or
+  owner.
 - `test_v17_writer_epoch_postgres.py` executes the migration in the existing
   ephemeral local PostgreSQL proof job. It tests real two-connection ordering,
   pending recovery, expired ownership, epoch reuse, NULL inputs, role grants,
