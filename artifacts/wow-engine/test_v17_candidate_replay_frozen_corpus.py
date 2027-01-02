@@ -12,6 +12,7 @@ class _Query:
     def __init__(self, db, table):
         self.db, self.table, self.filters, self.lte_filters = db, table, {}, {}
         self.order_key, self.bounds, self.payload = None, None, None
+        self.order_calls = []
 
     def select(self, *_a, **_k):
         return self
@@ -26,6 +27,7 @@ class _Query:
 
     def order(self, key, *_a, **_k):
         self.order_key = key
+        self.order_calls.append((key, bool(_k.get("desc", False))))
         return self
 
     def range(self, lo, hi):
@@ -49,8 +51,8 @@ class _Query:
             if all(r.get(k) == v for k, v in self.filters.items())
             and all(evidence._iso(r[k]) <= evidence._iso(v) for k, v in self.lte_filters.items())
         ]
-        if self.order_key:
-            rows.sort(key=lambda r: r[self.order_key])
+        for key, descending in reversed(self.order_calls):
+            rows.sort(key=lambda r: r[key], reverse=descending)
         if self.bounds:
             rows = rows[self.bounds[0]: self.bounds[1] + 1]
         return SimpleNamespace(data=rows)
@@ -59,9 +61,11 @@ class _Query:
 class _DB:
     def __init__(self, tables):
         self.tables, self.inserted = tables, []
+        self.last_query = None
 
     def table(self, name):
-        return _Query(self, name)
+        self.last_query = _Query(self, name)
+        return self.last_query
 
 
 def _row(i, created_at):
@@ -191,3 +195,44 @@ def test_candidate_replay_preserves_unclassified_source_and_priority():
     assert evidence._source_id({"source": "wow_nba_training_games", "source_id": "SPORTSDATAVERSE_ESPN"}) == "WOW_NBA_TRAINING_GAMES"
     assert evidence._source_id({"source_id": "UNREGISTERED_PROVIDER"}) == "UNREGISTERED_PROVIDER"
     assert evidence.source_readiness("UNREGISTERED_PROVIDER").ready_for_candidate_training is False
+
+def test_ncaaf_frozen_corpus_query_uses_latest_version_index_order_without_future_rows():
+    old = _row(1, "2026-09-20T00:00:00+00:00")
+    old["source_manifest_sha256"] = "old"
+    latest = _row(1501, "2026-09-25T20:39:13+00:00")
+    latest["source_manifest_sha256"] = "latest"
+    future = _row(3001, "2026-09-26T00:00:00+00:00")
+    future["source_manifest_sha256"] = "future"
+    db = _DB({"wow_d1_training_rows": [old, latest, future]})
+
+    rows = evidence._all_rows(db, _candidate())
+
+    assert db.last_query.order_calls == [
+        ("official_event_id", False),
+        ("created_at", True),
+        ("training_row_id", False),
+    ]
+    assert len(rows) == 1
+    assert rows[0]["source_manifest_sha256"] == "latest"
+
+
+def test_non_ncaaf_frozen_corpus_keeps_existing_training_row_order():
+    row = _row(1, "2026-09-20T00:00:00+00:00")
+    row.update({
+        "sport": "NHL",
+        "league": "NHL",
+        "model_family": "NHL_REGULAR_SEASON_LOGISTIC_V1",
+        "feature_schema_version": "NHL_REGULAR_SEASON_FEATURES_V1",
+    })
+    candidate = _candidate(
+        sport="NHL",
+        league="NHL",
+        model_family="NHL_REGULAR_SEASON_LOGISTIC_V1",
+        feature_schema_version="NHL_REGULAR_SEASON_FEATURES_V1",
+    )
+    db = _DB({"wow_d1_training_rows": [row]})
+
+    evidence._all_rows(db, candidate)
+
+    assert db.last_query.order_calls == [("training_row_id", False)]
+

@@ -46,7 +46,7 @@ def _all_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     offset = 0
     while True:
-        page = (
+        query = (
             db.table("wow_d1_training_rows")
             .select("training_row_id,created_at,official_event_id,event_start_time,feature_as_of,features,outcome_json,source_manifest,source_manifest_sha256,market_features_used,can_execute")
             .eq("sport", candidate["sport"])
@@ -54,10 +54,19 @@ def _all_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
             .eq("model_family", candidate["model_family"])
             .eq("feature_schema_version", candidate["feature_schema_version"])
             .lte("created_at", corpus_bound)
-            .order("training_row_id")
-            .range(offset, offset + 999)
-            .execute()
         )
+        if str(candidate.get("sport") or "").upper() == "NCAAF":
+            # Match the existing latest-version index for NCAAF's append-only
+            # event history. Keep the candidate as-of cutoff above; the
+            # latest-current view is not safe for frozen historical replay.
+            query = (
+                query.order("official_event_id")
+                .order("created_at", desc=True)
+                .order("training_row_id")
+            )
+        else:
+            query = query.order("training_row_id")
+        page = query.range(offset, offset + 999).execute()
         batch = [dict(row) for row in (getattr(page, "data", None) or [])]
         rows.extend(batch)
         if len(batch) < 1000:
