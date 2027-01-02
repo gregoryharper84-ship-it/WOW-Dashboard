@@ -664,9 +664,13 @@ def prepare_nba_current_pregame_scorer_receipt(
             typed_failure="MODEL_SCORER_FAILED",
         )
 
-    try:
-        expected_schema, fit_regime = _artifact_feature_schema(certification.model_version)
-    except ValueError:
+    scope_mismatch = (
+        certification.sport != "NBA"
+        or certification.league_scope != "NBA"
+        or certification.controlling_specialist != controlling_specialist
+        or certification.model_family != MODEL_FAMILY
+    )
+    if scope_mismatch:
         return _hold(
             "MODEL_UNAVAILABLE",
             "NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH",
@@ -676,20 +680,23 @@ def prepare_nba_current_pregame_scorer_receipt(
             typed_failure="MODEL_UNAVAILABLE",
             certification=certification,
         )
-    if (
-        certification.sport != "NBA"
-        or certification.league_scope != "NBA"
-        or certification.controlling_specialist != controlling_specialist
-        or certification.model_family != MODEL_FAMILY
-        or certification.feature_schema_version != expected_schema
-    ):
+    # Past this point the registry names an NBA model. A regime or schema it
+    # cannot state correctly is invalid registry output, not a missing model.
+    registry_blocker = None
+    try:
+        expected_schema, fit_regime = _artifact_feature_schema(certification.model_version)
+        if certification.feature_schema_version != expected_schema:
+            registry_blocker = "NBA_CERTIFICATION_FEATURE_SCHEMA_MISMATCH"
+    except ValueError as exc:
+        registry_blocker = str(exc)
+    if registry_blocker:
         return _hold(
-            "MODEL_UNAVAILABLE",
-            "NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH",
+            "MODEL_OUTPUT_INVALID",
+            registry_blocker,
             identity=identity,
             feature_package=current_feature_package,
             source_snapshot_id=source_snapshot_id,
-            typed_failure="MODEL_UNAVAILABLE",
+            typed_failure="MODEL_OUTPUT_INVALID",
             certification=certification,
         )
     if str(current_feature_package.get("feature_schema_version") or "") != expected_schema:

@@ -52,6 +52,11 @@ EVENT_START = "2026-10-22T23:00:00Z"
 TARGET_DATE = date(2026, 10, 22)
 # The real regime and its real pinned exclusion list; only the season size is
 # reduced to the four previous-season games in these fixtures.
+def _schedule(*ids, season_type="2", kind="STD"):
+    return [{"game_id": i, "season_type": season_type, "type_abbreviation": kind} for i in ids]
+
+
+STANDINGS = {name: True for name in ("c1", "c2", "c3", "c4", "x0", "x1", "x2", "x3")}
 REGIME = replace(NBA_SEASON_RESET_LAST3_SEASONS, max_games_per_season=4)
 SCHEDULE_URL = (
     "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
@@ -124,6 +129,7 @@ def test_w3reset_current_features_match_training_and_replay_arithmetic():
         home_team_id="espn-1",
         away_team_id="espn-2",
         fit_regime=REGIME,
+        current_standings=STANDINGS,
     )
     clean_values, clean_audit = build_nba_season_reset_current_features(
         history,
@@ -131,6 +137,7 @@ def test_w3reset_current_features_match_training_and_replay_arithmetic():
         home_team_id="espn-1",
         away_team_id="espn-2",
         fit_regime=REGIME,
+        current_standings=STANDINGS,
     )
     assert values == clean_values
     assert audit["prior_history_sha256"] == clean_audit["prior_history_sha256"]
@@ -172,6 +179,7 @@ def test_w3reset_current_features_match_training_and_replay_arithmetic():
         home_team_id="espn-1",
         away_team_id="espn-2",
         fit_regime=REGIME,
+        current_standings=STANDINGS,
     )
     assert reversed_values == values
     assert reversed_audit["prior_history_sha256"] == audit["prior_history_sha256"]
@@ -185,6 +193,7 @@ def test_w3reset_current_features_ignore_same_day_and_future_games():
         home_team_id="espn-1",
         away_team_id="espn-2",
         fit_regime=REGIME,
+        current_standings=STANDINGS,
     )
     perturbed = [
         *history,
@@ -197,6 +206,7 @@ def test_w3reset_current_features_ignore_same_day_and_future_games():
         home_team_id="espn-1",
         away_team_id="espn-2",
         fit_regime=REGIME,
+        current_standings=STANDINGS,
     )
     assert values == baseline
     assert audit["prior_history_sha256"] == baseline_audit["prior_history_sha256"]
@@ -216,6 +226,7 @@ def test_w3reset_current_features_require_previous_season_form_for_both_teams():
             home_team_id="espn-1",
             away_team_id="espn-2",
             fit_regime=REGIME,
+            current_standings=STANDINGS,
         )
     assert caught.value.code == "NBA_SEASON_RESET_PREVIOUS_SEASON_MISSING"
 
@@ -229,6 +240,7 @@ def test_w3reset_current_features_reject_duplicate_history_identity():
             home_team_id="espn-1",
             away_team_id="espn-2",
             fit_regime=REGIME,
+            current_standings=STANDINGS,
         )
     assert caught.value.code == "NBA_HISTORY_IDENTITY_DUPLICATE_OR_MISSING"
 
@@ -242,6 +254,7 @@ def test_hydrate_w3reset_builds_scorer_ready_package_and_rejects_provider_mix(mo
         away_team_alias="espn-2",
         fit_regime=REGIME,
         nba_identity_resolver=_fixed_identity,
+        schedule_rows_fn=lambda _season: _schedule(*STANDINGS),
     )
     assert package["status"] == "PASS"
     assert package["sport"] == "NBA"
@@ -264,6 +277,7 @@ def test_hydrate_w3reset_builds_scorer_ready_package_and_rejects_provider_mix(mo
             away_team_alias="espn-2",
             fit_regime=REGIME,
             nba_identity_resolver=_fixed_identity,
+        schedule_rows_fn=lambda _season: _schedule(*STANDINGS),
         )
     assert caught.value.code == "NBA_TEAM_PROVIDER_CROSSWALK_UNVERIFIED"
 
@@ -403,6 +417,9 @@ def test_server_hydration_selects_w3reset_producer_and_scorer_consumes_package(m
     monkeypatch.setattr(hydration, "_attest_nba_observation", fake_attest)
     monkeypatch.setattr(features, "load_history_rows", lambda _db, _seasons: history)
     monkeypatch.setattr(features, "resolve_nba_current_event_identity", dynamic_identity)
+    monkeypatch.setattr(
+        features, "_schedule_rows", lambda _season: _schedule("cur-1", "cur-2", "cur-3", "cur-4")
+    )
 
     req = SimpleNamespace(
         official_event_id="espn-401950001",
@@ -503,7 +520,7 @@ def test_hydration_falls_back_to_cumulative_for_non_w3reset_active_regime(monkey
 def _build(games, **overrides):
     return build_nba_season_reset_current_features(games, **{
         "target_date": TARGET_DATE, "home_team_id": "espn-1", "away_team_id": "espn-2",
-        "fit_regime": REGIME, **overrides,
+        "fit_regime": REGIME, "current_standings": STANDINGS, **overrides,
     })
 
 
@@ -539,72 +556,37 @@ def test_postseason_games_in_the_store_do_not_change_the_serving_row():
     assert audit["standings_manifest_sha256"] == NBA_SEASON_RESET_LAST3_SEASONS.manifest_sha256
 
 
-@pytest.mark.parametrize("bad", [
-    {"endpoint": ""},
-    {"endpoint": "https://site.api.espn.com/scoreboard"},
-    {"endpoint": SCHEDULE_URL.format(2025)},
-    {"provider": "ESPN_SCOREBOARD"},
+@pytest.mark.parametrize("rows", [
+    [],
+    _schedule("cup", kind=""),
+    _schedule("cup", season_type=""),
+    _schedule("cup") + _schedule("cup", kind="CC"),
 ])
-def test_current_season_row_of_unknown_provenance_holds(bad):
-    row = _game("x1", 2027, date(2026, 10, 20), "espn-7", "espn-8", 100, 90, **bad)
+def test_current_season_game_without_standings_proof_holds(rows):
+    """An older snapshot could admit a Cup final with no game type."""
+    game = _game("espn-cup", 2027, date(2026, 10, 20), "espn-1", "espn-2", 130, 90)
+    flags = {**STANDINGS, **features.schedule_standings_flags(rows)}
     with pytest.raises(NBACurrentPregameFeatureError) as caught:
-        _build([*_history(), row])
+        _build([*_history(), game], current_standings=flags)
     assert caught.value.code == "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED"
 
 
-def _legacy_calendar_year_history():
-    """The 2026-09-24 ingest stores Oct-Dec season-2027 rows under the 2026 link."""
-    return [
-        replace(game, source_endpoint=SCHEDULE_URL.format(2026))
-        if game.season == 2027 else game
-        for game in _history()
-    ]
-
-
-def test_documented_calendar_year_release_link_is_accepted_and_counted():
-    values, audit = _build(_legacy_calendar_year_history())
-    expected, clean_audit = _build(_history())
-    assert values == expected
+@pytest.mark.parametrize("rows", [_schedule("cup", kind="CC"), _schedule("cup", season_type="3")])
+def test_proven_nonstandings_current_game_is_left_out(rows):
+    game = _game("espn-cup", 2027, date(2026, 10, 20), "espn-1", "espn-2", 130, 90)
+    flags = {**STANDINGS, **features.schedule_standings_flags(rows)}
+    values, audit = _build([*_history(), game], current_standings=flags)
+    clean, clean_audit = _build(_history())
+    assert values == clean
     assert audit["prior_history_sha256"] == clean_audit["prior_history_sha256"]
-    assert audit["standings_games_by_season"] == {"2026": 4, "2027": 4}
-    assert audit["legacy_calendar_year_endpoint_rows"] == 4
-    assert clean_audit["legacy_calendar_year_endpoint_rows"] == 0
+    assert audit["nonstandings_games_excluded"] == 1
 
 
-def test_hydrate_accepts_stored_calendar_year_rows(monkeypatch):
-    monkeypatch.setattr(
-        features, "load_history_rows", lambda _db, _seasons: _legacy_calendar_year_history()
-    )
-    package = hydrate_nba_regime_current_features(
-        object(),
-        event_start_time=EVENT_START,
-        home_team_alias="espn-1",
-        away_team_alias="espn-2",
-        fit_regime=REGIME,
-        nba_identity_resolver=_fixed_identity,
-    )
-    assert package["status"] == "PASS"
-    assert package["feature_audit"]["legacy_calendar_year_endpoint_rows"] == 4
-
-
-@pytest.mark.parametrize("day,endpoint,target_date", [
-    # A prior-year link is wrong for a game already in the season's own year.
-    (date(2027, 1, 10), SCHEDULE_URL.format(2026), date(2027, 1, 20)),
-    # The old ingest labelled October-December games, not September games.
-    (date(2026, 9, 25), SCHEDULE_URL.format(2026), TARGET_DATE),
-    # The link must be exactly the prior-year official release URL.
-    (date(2026, 10, 20), SCHEDULE_URL.format(2026) + "?x=1", TARGET_DATE),
-    (date(2026, 10, 20), SCHEDULE_URL.format(2025), TARGET_DATE),
-])
-def test_calendar_year_exception_is_scoped_and_still_fails_closed(
-    day, endpoint, target_date
-):
-    row = _game("x1", 2027, day, "espn-7", "espn-8", 100, 90, endpoint=endpoint)
-    games = [game for game in _history() if game.game_id != "c4"] + [row]
+def test_prefixed_and_bare_ids_of_one_event_are_a_duplicate():
+    alias = replace(_history()[-1], game_id="espn-c4")
     with pytest.raises(NBACurrentPregameFeatureError) as caught:
-        _build(games, target_date=target_date)
-    assert caught.value.code == "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED"
-    assert caught.value.detail == "x1"
+        _build([*_history(), alias])
+    assert caught.value.code == "NBA_HISTORY_IDENTITY_DUPLICATE_OR_MISSING"
 
 
 def test_incomplete_overfull_or_unpinned_seasons_hold():
@@ -686,7 +668,44 @@ def test_hydration_builds_from_database_rows_as_the_table_returns_them():
         away_team_alias="espn-2",
         fit_regime=REGIME,
         nba_identity_resolver=_fixed_identity,
+        schedule_rows_fn=lambda _season: _schedule(*STANDINGS),
     )
     expected, _ = _build(_history())
     assert package["status"] == "PASS"
     assert package["features"] == expected
+
+
+@pytest.mark.parametrize("row, holds", [
+    ({}, True),
+    ({"status_type_name": "STATUS_SCHEDULED", "status_type_completed": "false"}, True),
+    ({"type_abbreviation": ""}, True),
+    ({"home_id": "7", "away_id": "8"}, False),
+    ({"type_abbreviation": "CC"}, False),
+    ({"status_type_name": "STATUS_POSTPONED"}, False),
+    ({"game_date": TARGET_DATE.isoformat()}, False),
+])
+def test_an_earlier_team_game_missing_from_the_store_holds(monkeypatch, row, holds):
+    missed = {
+        "game_id": "999", "season_type": "2", "type_abbreviation": "STD",
+        "game_date": "2026-10-21", "home_id": "1", "away_id": "6",
+        "status_type_name": "STATUS_FINAL", "status_type_completed": "true", **row,
+    }
+    monkeypatch.setattr(features, "load_history_rows", lambda _db, _seasons: _history())
+
+    def hydrate():
+        return hydrate_nba_regime_current_features(
+            object(),
+            event_start_time=EVENT_START,
+            home_team_alias="espn-1",
+            away_team_alias="espn-2",
+            fit_regime=REGIME,
+            nba_identity_resolver=_fixed_identity,
+            schedule_rows_fn=lambda _season: [*_schedule(*STANDINGS), missed],
+        )
+
+    if not holds:
+        assert hydrate()["status"] == "PASS"
+        return
+    with pytest.raises(NBACurrentPregameFeatureError) as caught:
+        hydrate()
+    assert caught.value.code == "NBA_CURRENT_SEASON_HISTORY_INCOMPLETE"

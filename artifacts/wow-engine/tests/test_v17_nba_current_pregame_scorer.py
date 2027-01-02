@@ -1295,8 +1295,8 @@ def test_w3reset_certification_schema_must_match_version_regime(monkeypatch):
         ),
     )
 
-    assert result["code"] == "MODEL_UNAVAILABLE"
-    assert result["blockers"] == ["NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH"]
+    assert result["code"] == result["typed_failure"] == "MODEL_OUTPUT_INVALID"
+    assert result["blockers"] == ["NBA_CERTIFICATION_FEATURE_SCHEMA_MISMATCH"]
     assert result["can_execute"] is False
 
 
@@ -1409,4 +1409,37 @@ def test_w3reset_unconfirmed_rotation_holds_before_model(monkeypatch):
 
     assert result["code"] == "MODEL_INPUTS_INSUFFICIENT"
     assert result["blockers"] == ["NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED"]
+    assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize("version", [
+    "NBA_TEAM_EVENT_LOGISTIC_V1_W3RESET_2025_2027_20270101T131348Z",
+    "NBA_MODEL_V1",
+])
+@pytest.mark.parametrize("sport, typed, blocker", [
+    ("NBA", "MODEL_OUTPUT_INVALID", "NBA_FIT_REGIME_UNRECOGNISED"),
+    # Another sport's certificate stays a scope mismatch.
+    ("WNBA", "MODEL_UNAVAILABLE", "NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH"),
+])
+def test_unknown_certified_regime_keeps_its_typed_blocker(monkeypatch, version, sport, typed, blocker):
+    _enable_certified_nba_test_lane(monkeypatch)
+    certification = _certification(model_version=version)
+    certification.sport = sport
+    result = prepare_nba_current_pregame_scorer_receipt(
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        current_feature_package=_w3reset_feature_package(),
+        lineup_evidence=_lineup(),
+        source_snapshot_id="snapshot-1",
+        client=object(),
+        identity_resolver=_identity_resolver([_schedule_row()]),
+        certification_resolver=lambda *_args, **_kwargs: certification,
+        champion_artifact_resolver=lambda *_a: pytest.fail("no model may be resolved"),
+        calibration_artifact_resolver=lambda *_a: pytest.fail("no calibrator may be resolved"),
+    )
+    assert result["status"] == "HOLD"
+    assert result["typed_failure"] == typed
+    assert result["blockers"] == [blocker]
+    assert result["raw_probability"] is None
     assert result["can_execute"] is False
