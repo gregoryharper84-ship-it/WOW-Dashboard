@@ -26,6 +26,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from v17.slip_construction_postmortem import build_slip_construction_postmortem
+from v17.postmortem_integrity import calculate_fantasy_score, opportunity_diagnostics
 
 CAN_EXECUTE = False
 _POSTMORTEM_NAMESPACE = uuid.UUID("3559d026-2843-4774-86cc-97dc0cba497b")
@@ -35,6 +36,11 @@ _ALL_OR_NOTHING_DEFAULT_MARKERS = ("POWER", "ALL_OR_NOTHING")
 
 def _norm(value: Any) -> str:
     return " ".join(str(value or "").strip().casefold().split())
+
+
+def _market_key(value: Any) -> str:
+    normalized = _norm(value).replace("+", " plus ").replace("&", " and ")
+    return "_".join(normalized.split()).upper()
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -129,6 +135,16 @@ class PostmortemLegInput(BaseModel):
     observed_bf: Optional[int] = None
     outs_after_top3: Optional[int] = None
     top_order_reach_events: Optional[int] = None
+    player_id: Optional[str] = None
+    team: Optional[str] = None
+    period: Optional[str] = None
+    stat_type: Optional[str] = None
+    platform: Optional[str] = None
+    scoring_profile_id: Optional[str] = None
+    scoring_profile: Optional[dict[str, Any]] = None
+    stat_components: Optional[dict[str, Any]] = None
+    stat_basis: Optional[str] = None
+    opportunity_context: Optional[dict[str, Any]] = None
 
     @model_validator(mode="after")
     def validate_leg(self):
@@ -145,6 +161,33 @@ class PostmortemLegInput(BaseModel):
             raise ValueError("outs_after_top3 must be 0..3")
         if self.top_order_reach_events is not None and self.top_order_reach_events < 0:
             raise ValueError("top_order_reach_events cannot be negative")
+        market_key = _market_key(self.market)
+        if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"} and self.settled_result != "VOID":
+            components = self.stat_components or {}
+            solo = _finite(components.get("tackles_solo"))
+            assisted = _finite(components.get("tackles_assists"))
+            if self.actual_stat is None or solo is None or assisted is None or solo < 0 or assisted < 0:
+                raise ValueError("OFFICIAL_TACKLE_COMPONENTS_REQUIRED")
+            if not math.isclose(float(self.actual_stat), solo + assisted, abs_tol=1e-9):
+                raise ValueError("TACKLE_COMPONENT_TOTAL_MISMATCH")
+        if market_key == "LONGEST_RUSH" and self.settled_result != "VOID":
+            components = self.stat_components or {}
+            attempts = _finite(components.get("rush_attempt_count"))
+            longest = _finite(components.get("longest_rush_yards"))
+            if self.actual_stat is None or self.stat_basis != "LONGEST_RUSH" or attempts is None or attempts < 1 or longest is None:
+                raise ValueError("OFFICIAL_LONGEST_RUSH_BASIS_REQUIRED")
+            if not math.isclose(float(self.actual_stat), longest, abs_tol=1e-9):
+                raise ValueError("LONGEST_RUSH_COMPONENT_TOTAL_MISMATCH")
+        if market_key == "FANTASY_SCORE" and self.scoring_profile is not None:
+            profile_id = str(self.scoring_profile.get("profile_id") or "").strip()
+            if not self.scoring_profile_id or profile_id != self.scoring_profile_id:
+                raise ValueError("FANTASY_SCORING_PROFILE_ID_MISMATCH")
+            if self.settled_result != "VOID":
+                if self.stat_components is None or self.actual_stat is None:
+                    raise ValueError("FANTASY_SCORE_COMPONENTS_REQUIRED")
+                calculated = calculate_fantasy_score(self.stat_components, self.scoring_profile)
+                if not math.isclose(float(self.actual_stat), calculated, abs_tol=1e-6):
+                    raise ValueError("FANTASY_SCORE_COMPONENT_TOTAL_MISMATCH")
         return self
 
 
@@ -244,13 +287,35 @@ def _extract_tail_probability(display_payload: Any, key: str) -> Optional[float]
 
 
 def _validate_recommendation_identity(leg: PostmortemLegInput, recommendation: dict[str, Any]) -> None:
+    payload = recommendation.get("display_payload") if isinstance(recommendation.get("display_payload"), dict) else {}
+
+    def record_value(*keys: str) -> Any:
+        for key in keys:
+            if recommendation.get(key) is not None:
+                return recommendation.get(key)
+            if payload.get(key) is not None:
+                return payload.get(key)
+        return None
+
     checks = {
-        "sport": (_norm(leg.sport), _norm(recommendation.get("sport"))),
-        "participant": (_norm(leg.participant), _norm(recommendation.get("participant"))),
-        "market": (_norm(leg.market), _norm(recommendation.get("market_family"))),
-        "selection": (_norm(leg.selection), _norm(recommendation.get("selection"))),
-        "event_id": (_norm(leg.event_id), _norm(recommendation.get("event_id"))),
+        "sport": (_norm(leg.sport), _norm(record_value("sport"))),
+        "participant": (_norm(leg.participant), _norm(record_value("participant", "player"))),
+        "market": (_norm(leg.market), _norm(record_value("market_family", "stat_type", "market"))),
+        "selection": (_norm(leg.selection), _norm(record_value("selection"))),
+        "event_id": (_norm(leg.event_id), _norm(record_value("event_id", "official_event_id"))),
     }
+    for field in ("player_id", "team", "opponent", "period", "stat_type", "platform", "scoring_profile_id"):
+        expected = getattr(leg, field, None)
+        if expected is not None:
+            checks[field] = (_norm(expected), _norm(record_value(field)))
+    if leg.exact_line is not None:
+        line = record_value("exact_line", "line")
+        checks["exact_line"] = (
+            str(float(leg.exact_line)),
+            str(float(line)) if _finite(line) is not None else "",
+        )
+        direction = record_value("direction", "side")
+        checks["direction"] = (_norm(leg.side), _norm(direction))
     mismatch = [name for name, (left, right) in checks.items() if not left or left != right]
     if mismatch:
         raise ValueError("recommendation identity mismatch: " + ",".join(sorted(mismatch)))
@@ -284,6 +349,19 @@ def normalize_leg(
         "pregame_bf_ge_6_probability": None,
     }
 
+    market_key = _market_key(leg.market)
+    integrity_status = "NOT_APPLICABLE"
+    if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"}:
+        integrity_status = "COMPONENT_TOTAL_RECONCILED"
+    elif market_key == "LONGEST_RUSH":
+        integrity_status = "LONGEST_RUSH_BASIS_DECLARED"
+    elif market_key == "FANTASY_SCORE":
+        integrity_status = (
+            "SCORING_PROFILE_VERIFIED" if leg.scoring_profile_id and leg.scoring_profile
+            else "SCORING_PROFILE_UNVERIFIED"
+        )
+    opportunity = opportunity_diagnostics(leg.opportunity_context) if leg.opportunity_context else None
+
     if recommendation is None:
         record_status = "NO_MATCHED_IMMUTABLE_PREGAME_RECORD_FOUND"
         process = "PROCESS_UNVERIFIED_NO_IMMUTABLE_PREGAME_RECORD"
@@ -306,6 +384,8 @@ def normalize_leg(
             governed_id = recommendation.get("governed_prediction_id")
             governed_table = recommendation.get("governed_prediction_table")
             calibration_eligible = bool(recommendation.get("calibration_eligible") is True and governed_id)
+            if integrity_status == "SCORING_PROFILE_UNVERIFIED":
+                calibration_eligible = False
             excluded = not calibration_eligible
             process = (
                 "MATCHED_GOVERNED_PREGAME_RECORD"
@@ -345,6 +425,19 @@ def normalize_leg(
             if probability_fields["pregame_bf_ge_6_probability"] is not None
             else "NOT_AVAILABLE_DO_NOT_BACKFILL"
         ),
+        # Persist new diagnostics in the existing immutable JSONB column.
+        "postmortem_integrity": {
+            "player_id": leg.player_id,
+            "team": leg.team,
+            "period": leg.period,
+            "stat_type": leg.stat_type,
+            "platform": leg.platform,
+            "scoring_profile_id": leg.scoring_profile_id,
+            "stat_components": leg.stat_components,
+            "stat_basis": leg.stat_basis,
+            "opportunity_diagnostics": opportunity,
+            "settlement_integrity_status": integrity_status,
+        },
     }
 
     return {
@@ -357,7 +450,17 @@ def normalize_leg(
         "league": leg.league,
         "event_id": leg.event_id,
         "participant": leg.participant,
+        "player_id": leg.player_id,
+        "team": leg.team,
         "opponent": leg.opponent,
+        "period": leg.period,
+        "stat_type": leg.stat_type,
+        "platform": leg.platform,
+        "scoring_profile_id": leg.scoring_profile_id,
+        "stat_components": leg.stat_components,
+        "stat_basis": leg.stat_basis,
+        "opportunity_diagnostics": opportunity,
+        "settlement_integrity_status": integrity_status,
         "market": leg.market,
         "side": leg.side,
         "selection": leg.selection,
@@ -672,7 +775,7 @@ def _load_recommendation_records(client: Any, ids: list[str]) -> dict[str, dict[
         client.table("wow_recommendation_records")
         .select(
             "recommendation_record_id,row_key,sport,event_id,participant,market_family,"
-            "selection,capture_timing,calibration_eligible,probability_publishable,"
+            "selection,opponent,capture_timing,calibration_eligible,probability_publishable,"
             "model_probability,calibrated_probability,calibrated_probability_lower_bound,"
             "governed_prediction_table,governed_prediction_id,display_payload"
         )
