@@ -84,7 +84,7 @@ def _capability(report, name):
 def test_inventory_digest_weights_and_rules_are_frozen() -> None:
     verify_inventory_freeze()
     assert inventory_digest() == INVENTORY_DIGEST
-    assert INVENTORY_VERSION == "WOW_V17_FULL_RESTORATION_INVENTORY_V6"
+    assert INVENTORY_VERSION == "WOW_V17_FULL_RESTORATION_INVENTORY_V7"
     assert {c.name: c.weight for c in CAPABILITIES} == SECTION_13_WEIGHTS
     assert round(sum(c.weight for c in CAPABILITIES), 10) == 1.0
     report = score_restoration()
@@ -147,7 +147,11 @@ def test_uncovered_declared_target_scope_is_reported_and_caps_the_verdict() -> N
     assert "WNBA" not in gaps["prop_target_scope_gaps"]
     assert "MLB" not in gaps["prop_target_scope_gaps"]
     assert "TARGETS" not in gaps["prop_target_scope_gaps"]["NFL"]
-    assert gaps["total_gap_count"] == 26
+    assert "BLOCKED_SHOTS" not in gaps["prop_target_scope_gaps"]["NHL"]
+    assert "CLEARANCES" not in gaps["prop_target_scope_gaps"]["SOCCER"]
+    assert "TACKLES" not in gaps["prop_target_scope_gaps"]["SOCCER"]
+    assert "INTERCEPTIONS" not in gaps["prop_target_scope_gaps"]["SOCCER"]
+    assert gaps["total_gap_count"] == 22
     assert "TEAM_TOTAL" in gaps["team_event_target_scope_gaps"]
     assert gaps["sports_without_declared_route"] == ["LPGA"]
     assert gaps["total_gap_count"] == (

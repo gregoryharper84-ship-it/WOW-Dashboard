@@ -249,11 +249,12 @@ def test_sirt_declared_prop_lanes_truthfulness():
     gap lanes HITS, TOTAL_PITCHES and HITS_ALLOWED → 83, plus NBA/WNBA STEALS
     and BLOCKS → 87, plus the three MLB gap batch 2 lanes EARNED_RUNS,
     TOTAL_BASES and HITS_RUNS_RBI → 90, plus NBA FIRST_QUARTER and FIRST_HALF
-    → 92, plus NFL TARGETS → 93.
+    → 92, plus NFL TARGETS → 93, plus NHL BLOCKED_SHOTS and the three SOCCER
+    defensive lanes → 97.
     """
     manifest = declared_prop_lane_manifest()
     assert manifest["can_execute"] is False
-    assert manifest["declared_lane_count"] == 93
+    assert manifest["declared_lane_count"] == 97
     assert manifest["publication_allowed_lane_count"] == 9  # 5 MLB + 4 NFL declared production
     assert set(manifest["sports_declared"]) == {
         "NFL", "NBA", "NHL", "NCAAF", "NCAAB", "MLB", "WNBA",
