@@ -50,11 +50,11 @@ from v17.prop_capability_manifest import DECLARED_PROP_LANES
 from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
 
 SNAPSHOT_VERSION = "WOW_PRODUCTION_REGISTRY_SNAPSHOT_V1"
-EXPECTED_SNAPSHOT_DIGEST = "af2427bab8e158391e9a9e6a05131dfb510d6782a0acf52956031139db39a86d"
+EXPECTED_SNAPSHOT_DIGEST = "e3e9ca374fe2d7a2062594aa0ebe76ac28eafd012cde7e53f4bda9fd8cf9cb61"
 DEFAULT_SNAPSHOT = (
     Path(__file__).resolve().parents[1]
     / "data"
-    / "wow_production_registry_snapshot_2026-12-10.json"
+    / "wow_production_registry_snapshot_2026-12-11.json"
 )
 TEAM_EVENT_FAMILIES = ("WINNER", "HANDICAP", "TOTAL")
 CAN_EXECUTE = False

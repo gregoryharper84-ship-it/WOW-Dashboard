@@ -63,7 +63,7 @@ def _route_key(snapshot, index=0):
 def test_snapshot_is_dated_and_digest_is_frozen() -> None:
     snapshot = _snapshot()
     assert snapshot["snapshot_version"] == mapper.SNAPSHOT_VERSION
-    assert snapshot["as_of"].startswith("2026-12-10T16:49:04")
+    assert snapshot["as_of"].startswith("2026-12-11T")
     assert snapshot["can_execute"] is False
     assert mapper.CAN_EXECUTE is False
     assert mapper.snapshot_digest(snapshot) == mapper.EXPECTED_SNAPSHOT_DIGEST
