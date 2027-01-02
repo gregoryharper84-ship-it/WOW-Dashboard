@@ -196,6 +196,14 @@ jobs:
               .mergeable_state == "behind" and (.head.sha | test("^[0-9a-f]{40}$"))' <<<"$detail" >/dev/null; then
               continue
             fi
+            head_sha=$(jq -r '.head.sha' <<<"$detail")
+            comments=$(gh_read api --paginate "/repos/${GITHUB_REPOSITORY}/issues/${pr_number}/comments?per_page=100")
+            blocked=$(python artifacts/wow-engine/v17/engineering_pr_keep_current.py redispatch-blocked \
+              --head-sha "$head_sha" --comments-json <(printf '%s' "$comments") | jq -r '.blocked')
+            if [ "$blocked" = "true" ]; then
+              echo "KEEP_CURRENT_REDIRECT_SKIPPED:typed_403:#${pr_number}:head=${head_sha} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             # App exact-replay keep-current must NOT require QA/Release SUCCESS on the
             # stale behind head. Those checks typically fail because the branch is
             # behind; requiring them creates a permanent WIP-cap deadlock (#3120-class).

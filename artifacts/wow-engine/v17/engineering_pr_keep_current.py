@@ -21,7 +21,13 @@ import urllib.request
 from typing import Any
 
 ENGINEERING_BOT_LOGIN = "wow-engineering[bot]"
+EXACT_REPLAY_REF_PREFIX = "wow-engineering/exact-replay-"
 PR_UPDATE_CONFLICT = "PR_UPDATE_CONFLICT"
+KEEP_CURRENT_DENIED_MARKER = "WOW_KEEP_CURRENT_DENIED"
+_KEEP_CURRENT_DENIED = re.compile(
+    rf"<!--\s*{KEEP_CURRENT_DENIED_MARKER}:"
+    r"head_sha=([0-9a-f]{40}):code=([^>]+?)\s*-->"
+)
 
 
 def _author_login(pr: dict[str, Any]) -> str | None:
@@ -143,6 +149,51 @@ class TargetedSyncError(Exception):
         super().__init__(f"{code}:{stage}:{status if status is not None else 'NA'}")
 
 
+def _app_exact_replay_ref(ref: str | None) -> bool:
+    return isinstance(ref, str) and ref.startswith(EXACT_REPLAY_REF_PREFIX)
+
+
+def _is_denial_code(code: str) -> bool:
+    return (code == "BRANCH_SYNC_HTTP_ERROR:update:403"
+            or re.fullmatch(r"BRANCH_SYNC_HTTP_ERROR:merge_fallback:[1-5][0-9]{2}", code) is not None)
+
+
+def _is_denial_error(error: TargetedSyncError) -> bool:
+    if error.code != "BRANCH_SYNC_HTTP_ERROR":
+        return False
+    if error.stage == "update":
+        return error.status == 403
+    return (error.stage == "merge_fallback" and isinstance(error.status, int)
+            and 100 <= error.status <= 599)
+
+
+def keep_current_denial_comment(*, head_sha: str, error: TargetedSyncError) -> dict[str, Any]:
+    """Hidden PR marker after a typed keep-current denial without a new head."""
+    if not _is_denial_error(error):
+        raise ValueError("not a typed keep-current denial")
+    if _SHA.fullmatch(head_sha) is None:
+        raise ValueError("invalid head_sha")
+    action = "update-branch" if error.stage == "update" else "merge fallback"
+    body = (
+        f"<!-- {KEEP_CURRENT_DENIED_MARKER}:head_sha={head_sha}:"
+        f"code={error.code}:{error.stage}:{error.status} -->"
+        f"{KEEP_CURRENT_DENIED_MARKER}: automatic {action} denied for this exact head; "
+        "no keep-current redispatch until the PR head changes. can_execute=false."
+    )
+    return {"head_sha": head_sha, "error": str(error), "body": body}
+
+
+def redispatch_blocked_for_head(*, head_sha: str, comment_bodies: list[str]) -> bool:
+    """True when a prior typed keep-current denial still applies to this head."""
+    if _SHA.fullmatch(head_sha) is None:
+        return False
+    for body in comment_bodies:
+        match = _KEEP_CURRENT_DENIED.search(body or "")
+        if match and match.group(1) == head_sha and _is_denial_code(match.group(2)):
+            return True
+    return False
+
+
 def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
                      attempts: int = 15, expected_head_sha: str | None = None) -> dict:
     """Mutate at most one requested branch, once; poll and prove current-main ancestry.
@@ -212,7 +263,28 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
             if (same_target(after) and after["head"]["sha"] == old
                     and after.get("mergeable_state") == "dirty"):
                 raise TargetedSyncError("PR_UPDATE_CONFLICT", "update", status)
-        raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "update", status)
+        if (status == 403 and not sync_only and app and _app_exact_replay_ref(ref)):
+            merge_status, _ = request(
+                "POST",
+                f"/repos/{repository}/merges",
+                {
+                    "base": ref,
+                    "head": "main",
+                    "commit_message": (
+                        f"Merge main into {ref} (App exact-replay keep-current fallback)"
+                    ),
+                },
+            )
+            if merge_status == 409:
+                after = read(path, "conflict_readback")
+                if (same_target(after) and after["head"]["sha"] == old
+                        and after.get("mergeable_state") == "dirty"):
+                    raise TargetedSyncError("PR_UPDATE_CONFLICT", "merge_fallback", merge_status)
+            if merge_status not in (201, 204):
+                raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "merge_fallback", merge_status)
+            _used_merge_fallback = True  # POST /merges instead of update-branch (#1021)
+        else:
+            raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "update", status)
     for _ in range(attempts):
         sleep(2)
         after = read(path, "poll_head")
@@ -255,6 +327,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_GITHUB_HTTP_ERROR_LIMIT = 300
+_CREDENTIAL_TEXT = re.compile(
+    r"(?i)(?:\bgh[pousr]_[A-Za-z0-9]{8,}|\bgithub_pat_[A-Za-z0-9_]{8,}"
+    r"|\bBearer\s+[^\s\"']+|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"
+)
+
+
+def _secret_values(token: str) -> tuple[str, ...]:
+    values = {token} if token else set()
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if (len(value) >= 4
+                and any(marker in upper for marker in (
+                    "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "API_KEY", "CREDENTIAL"))):
+            values.add(value)
+    return tuple(sorted((value for value in values if value), key=len, reverse=True))
+
+
+def _redact_log_text(text: str, *, secrets: tuple[str, ...] = ()) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return _CREDENTIAL_TEXT.sub("[REDACTED]", text)
+
+
+def _safe_http_error_message(raw: bytes, *, secrets: tuple[str, ...] = ()) -> str:
+    """Return one bounded line from a GitHub error body; never return raw or secret text."""
+    try:
+        payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+    except (UnicodeDecodeError, ValueError):
+        return "<unparsed>"
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return "<no-message>"
+    text = _redact_log_text(message, secrets=secrets)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return "<no-message>"
+    if len(text) > _GITHUB_HTTP_ERROR_LIMIT:
+        text = text[:_GITHUB_HTTP_ERROR_LIMIT - 3] + "..."
+    return text
+
+
+def _http_error_endpoint(method: str, path: str) -> str:
+    if method == "PUT" and path.endswith("/update-branch"):
+        return "update-branch"
+    if method == "POST" and path.endswith("/merges"):
+        return "merge-fallback"
+    return "read" if method == "GET" else "other"
+
+
 def _cmd_sync_targeted(args: argparse.Namespace) -> int:
     token = os.environ.get("GH_TOKEN")
     if (not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository)
@@ -262,6 +386,7 @@ def _cmd_sync_targeted(args: argparse.Namespace) -> int:
         print("TARGETED_PR_SYNC_INELIGIBLE:credentials_or_arguments", file=sys.stderr)
         return 1
     opener = urllib.request.build_opener(_NoRedirect())
+    secrets = _secret_values(token)
 
     def request(method, path, body):
         data = json.dumps(body).encode() if body is not None else None
@@ -273,7 +398,23 @@ def _cmd_sync_targeted(args: argparse.Namespace) -> int:
                 raw = response.read()
                 return response.status, json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
-            # Preserve the exact HTTP status without printing untrusted or secret-bearing payloads.
+            if exc.code == 403:
+                try:
+                    raw = exc.read(8192)
+                except Exception:
+                    raw = b""
+                finally:
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                detail = _safe_http_error_message(raw, secrets=secrets)
+                print(
+                    f"GITHUB_HTTP_ERROR:method={method}:endpoint={_http_error_endpoint(method, path)}"
+                    f":status=403:message={detail}",
+                    file=sys.stderr,
+                )
+            # Preserve the exact HTTP status without printing raw payloads, headers, or tokens.
             return exc.code, {}
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", method + "_transport") from None
@@ -310,6 +451,20 @@ def _cmd_conflict_comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_denial_comment(args: argparse.Namespace) -> int:
+    exc = TargetedSyncError(args.code, args.stage, args.status)
+    print(json.dumps(keep_current_denial_comment(head_sha=args.head_sha, error=exc)))
+    return 0
+
+
+def _cmd_redispatch_blocked(args: argparse.Namespace) -> int:
+    comments = json.loads(_read_file(args.comments_json))
+    bodies = [c.get("body", "") for c in comments if isinstance(c, dict)]
+    blocked = redispatch_blocked_for_head(head_sha=args.head_sha, comment_bodies=bodies)
+    print(json.dumps({"blocked": blocked, "can_execute": False}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -335,6 +490,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     comment_parser.add_argument("--pr-number", required=True, type=int)
     comment_parser.set_defaults(func=_cmd_conflict_comment)
+
+    denial_parser = sub.add_parser(
+        "denial-comment", help="Emit a typed keep-current denial marker as JSON."
+    )
+    denial_parser.add_argument("--head-sha", required=True)
+    denial_parser.add_argument("--code", default="BRANCH_SYNC_HTTP_ERROR")
+    denial_parser.add_argument("--stage", default="update")
+    denial_parser.add_argument("--status", required=True, type=int)
+    denial_parser.set_defaults(func=_cmd_denial_comment)
+
+    block_parser = sub.add_parser(
+        "redispatch-blocked", help="True when auto-repair must not re-dispatch keep-current."
+    )
+    block_parser.add_argument("--head-sha", required=True)
+    block_parser.add_argument("--comments-json", required=True)
+    block_parser.set_defaults(func=_cmd_redispatch_blocked)
 
     args = parser.parse_args(argv)
     return args.func(args)
