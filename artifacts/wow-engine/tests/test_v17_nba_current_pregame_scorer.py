@@ -1295,8 +1295,8 @@ def test_w3reset_certification_schema_must_match_version_regime(monkeypatch):
         ),
     )
 
-    assert result["code"] == "MODEL_UNAVAILABLE"
-    assert result["blockers"] == ["NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH"]
+    assert result["code"] == result["typed_failure"] == "MODEL_OUTPUT_INVALID"
+    assert result["blockers"] == ["NBA_CERTIFICATION_FEATURE_SCHEMA_MISMATCH"]
     assert result["can_execute"] is False
 
 
