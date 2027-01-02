@@ -15,6 +15,7 @@ the existing research screen on the untouched test set.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from math import isfinite, sqrt
@@ -82,10 +83,19 @@ class BinaryCandidate:
     can_execute: bool = False
 
 
-def _time_key(value: str) -> str:
+def _time_key(value: str) -> datetime:
     if not isinstance(value, str) or "T" not in value:
         raise BinaryCandidateError("BINARY_EVENT_TIME_INVALID", "event timestamps must be ISO-8601 strings")
-    return value
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise BinaryCandidateError("BINARY_EVENT_TIME_INVALID", str(exc)) from exc
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise BinaryCandidateError("BINARY_EVENT_TIME_NAIVE", "event timestamps must be timezone-aware")
+    return dt.astimezone(timezone.utc)
 
 
 def _matrix(rows: Sequence[BinaryTrainingRow], feature_names: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
@@ -168,10 +178,53 @@ def _identity_calibrator(training_n: int, *, selection: Mapping[str, object]) ->
     }
 
 
+def _fit_platt_calibrator(probabilities: np.ndarray, outcomes: np.ndarray) -> dict[str, object]:
+    clipped = np.clip(np.asarray(probabilities, dtype=float), 1e-6, 1.0 - 1e-6)
+    logits = np.log(clipped / (1.0 - clipped)).reshape(-1, 1)
+    lr = LogisticRegression(C=1e6, solver="lbfgs", max_iter=500, random_state=0)
+    lr.fit(logits, np.asarray(outcomes, dtype=int))
+    return {
+        "method": "PLATT_TIME_SPLIT_V1",
+        "training_n": int(len(outcomes)),
+        "slope": float(lr.coef_[0][0]),
+        "intercept": float(lr.intercept_[0]),
+        "bins": [],
+    }
+
+
+def _fit_temperature_calibrator(probabilities: np.ndarray, outcomes: np.ndarray) -> dict[str, object]:
+    clipped = np.clip(np.asarray(probabilities, dtype=float), 1e-6, 1.0 - 1e-6)
+    logits = np.log(clipped / (1.0 - clipped))
+    y = np.asarray(outcomes, dtype=int)
+    best_t, best_ll = 1.0, float(log_loss(y, clipped, labels=[0, 1]))
+    for t in np.linspace(0.50, 2.50, 161):
+        pt = np.clip(1.0 / (1.0 + np.exp(-logits / float(t))), 1e-6, 1.0 - 1e-6)
+        ll = float(log_loss(y, pt, labels=[0, 1]))
+        if ll < best_ll - 1e-12:
+            best_t, best_ll = float(t), ll
+    return {
+        "method": "TEMPERATURE_SCALE_CHRONOLOGICAL_V1",
+        "training_n": int(len(outcomes)),
+        "temperature": float(best_t),
+        "bins": [],
+    }
+
+
 def _map_calibrator(probabilities: np.ndarray, calibrator: Mapping[str, object]) -> np.ndarray:
     method = str(calibrator.get("method") or "")
+    clipped = np.clip(np.asarray(probabilities, dtype=float), 1e-6, 1.0 - 1e-6)
     if method == IDENTITY_CALIBRATION_METHOD:
-        return np.clip(np.asarray(probabilities, dtype=float), 1e-6, 1.0 - 1e-6)
+        return clipped
+    if method == "PLATT_TIME_SPLIT_V1":
+        logits = np.log(clipped / (1.0 - clipped))
+        z = float(calibrator["slope"]) * logits + float(calibrator["intercept"])
+        return np.clip(1.0 / (1.0 + np.exp(-np.clip(z, -30.0, 30.0))), 1e-6, 1.0 - 1e-6)
+    if method == "TEMPERATURE_SCALE_CHRONOLOGICAL_V1":
+        logits = np.log(clipped / (1.0 - clipped))
+        t = float(calibrator["temperature"])
+        if t <= 0.0:
+            raise BinaryCandidateError("BINARY_CALIBRATOR_INVALID", "temperature must be positive")
+        return np.clip(1.0 / (1.0 + np.exp(-np.clip(logits / t, -30.0, 30.0))), 1e-6, 1.0 - 1e-6)
     bins = list(calibrator.get("bins") or [])
     if not bins:
         raise BinaryCandidateError("BINARY_CALIBRATOR_EMPTY", "no bins")
@@ -281,6 +334,48 @@ def _dataset_hash(rows: Sequence[BinaryTrainingRow], feature_names: tuple[str, .
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _select_certifiable_calibrator(probabilities: np.ndarray, outcomes: np.ndarray) -> dict[str, object]:
+    """Select the best certifiable calibrator (Platt, Temperature, Empirical Wilson) on X_cal only."""
+    n = int(len(probabilities))
+    if n < 50:
+        raise BinaryCandidateError("BINARY_CALIBRATION_SAMPLE_INSUFFICIENT", str(n))
+    selection_fit_n = max(50, int(n * 0.60))
+    if n - selection_fit_n < 20:
+        selection_fit_n = n - 20
+    fit_p, fit_y = probabilities[:selection_fit_n], outcomes[:selection_fit_n]
+    eval_p, eval_y = probabilities[selection_fit_n:], outcomes[selection_fit_n:]
+    candidates = {
+        "PLATT_TIME_SPLIT_V1": _fit_platt_calibrator(fit_p, fit_y),
+        "TEMPERATURE_SCALE_CHRONOLOGICAL_V1": _fit_temperature_calibrator(fit_p, fit_y),
+        "EMPIRICAL_WILSON_BINS_V1": _fit_calibrator(fit_p, fit_y),
+    }
+    scores: dict[str, dict[str, float]] = {}
+    best_name = "TEMPERATURE_SCALE_CHRONOLOGICAL_V1"
+    best_ll = float("inf")
+    for name, cal in candidates.items():
+        ev = _map_calibrator(eval_p, cal)
+        b, ll = _calibration_metrics(ev, eval_y)
+        scores[name] = {"brier": b, "log_loss": ll}
+        if ll < best_ll - 1e-12:
+            best_ll = ll
+            best_name = name
+    if best_name == "PLATT_TIME_SPLIT_V1":
+        selected = _fit_platt_calibrator(probabilities, outcomes)
+    elif best_name == "TEMPERATURE_SCALE_CHRONOLOGICAL_V1":
+        selected = _fit_temperature_calibrator(probabilities, outcomes)
+    else:
+        selected = _fit_calibrator(probabilities, outcomes)
+    selected["selection_version"] = "CERTIFIABLE_PROPER_SCORE_V3"
+    selected["selection"] = {
+        "decision": best_name,
+        "fit_n": selection_fit_n,
+        "evaluation_n": n - selection_fit_n,
+        "scores": scores,
+        "test_block_used_for_selection": False,
+    }
+    return selected
+
+
 def train_binary_candidate(
     rows: Sequence[BinaryTrainingRow],
     *,
@@ -289,6 +384,7 @@ def train_binary_candidate(
     min_rows: int = 300,
     train_fraction: float = 0.60,
     calibration_fraction: float = 0.20,
+    calibration_mode: str = "LEGACY_V2",
 ) -> BinaryCandidate:
     names = tuple(str(name).strip() for name in feature_names)
     if not names or any(not name for name in names) or len(set(names)) != len(names):
@@ -303,7 +399,7 @@ def train_binary_candidate(
     if train_fraction + calibration_fraction >= 0.90:
         raise ValueError("at least 10% must remain untouched")
 
-    ordered = sorted(rows, key=lambda row: row.event_start_time)
+    ordered = sorted(rows, key=lambda row: _time_key(row.event_start_time))
     if list(rows) != ordered:
         raise BinaryCandidateError("BINARY_ROWS_NOT_CHRONOLOGICAL", "rows must be ascending")
     X, y = _matrix(rows, names)
@@ -323,7 +419,10 @@ def train_binary_candidate(
     model.fit(scaler.transform(X_train), y_train)
     p_cal_raw = model.predict_proba(scaler.transform(X_cal))[:, 1]
     p_test_raw = model.predict_proba(scaler.transform(X_test))[:, 1]
-    calibrator = _select_calibrator(p_cal_raw, y_cal)
+    if calibration_mode == "CERTIFIABLE_PROPER_SCORE_V3":
+        calibrator = _select_certifiable_calibrator(p_cal_raw, y_cal)
+    else:
+        calibrator = _select_calibrator(p_cal_raw, y_cal)
     p_test_cal = _map_calibrator(p_test_raw, calibrator)
     prevalence = float(np.mean(y_train))
     baseline = np.full(len(y_test), prevalence, dtype=float)

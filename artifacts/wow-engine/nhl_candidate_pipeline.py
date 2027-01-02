@@ -724,6 +724,43 @@ def fit_nhl_candidate(games: Sequence[NHLGame]) -> tuple[BinaryCandidate, list[d
     return candidate, feature_records
 
 
+def fit_nhl_certified_bound_candidate(games: Sequence[NHLGame]) -> tuple[BinaryCandidate, list[dict[str, Any]]]:
+    """Fit NHL candidate with Design A EMPIRICAL_WILSON_BINS_V1 bound calibrator.
+
+    Eliminates `NHL_IDENTITY_CALIBRATOR_FORBIDDEN` while preserving PR #3234
+    Wilson-preference serving and `can_execute=False`.
+    """
+    from dataclasses import replace
+    from v17.nhl_bound_calibrator import build_nhl_certification_bound_calibrator
+
+    candidate, feature_records = fit_nhl_candidate(games)
+    if candidate.calibrator_payload.get("method") == "IDENTITY_RAW_PROBABILITY_V1":
+        rows, _ = reconstruct_training_rows(games)
+        cal_end = int(len(rows) * 0.80)
+        train_end = int(len(rows) * 0.60)
+        ap = candidate.artifact_payload
+        names = tuple(ap["feature_names"])
+        import numpy as np
+        mean = np.asarray(ap["scaler_mean"], dtype=float)
+        scale = np.asarray(ap["scaler_scale"], dtype=float)
+        coef = np.asarray(ap["coefficients"], dtype=float)
+        intercept = float(ap["intercept"])
+        cal_rows = rows[train_end:cal_end]
+        X_cal = np.asarray([[float(r.features[n]) for n in names] for r in cal_rows], dtype=float)
+        y_cal = np.asarray([1 if r.positive_outcome else 0 for r in cal_rows], dtype=int)
+        logits = ((X_cal - mean) / scale) @ coef + intercept
+        p_cal = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
+        bound_result = build_nhl_certification_bound_calibrator(
+            p_cal.tolist(),
+            y_cal.tolist(),
+            fit_end_timestamp=cal_rows[-1].event_start_time,
+        )
+        if not bound_result.get("certification_calibrator_ready"):
+            raise NHLCandidateError("NHL_BOUND_CALIBRATOR_NOT_READY", str(bound_result.get("code") or ""))
+        candidate = replace(candidate, calibrator_payload=dict(bound_result["calibrator_payload"]))
+    return candidate, feature_records
+
+
 def game_record(game: NHLGame) -> dict[str, Any]:
     return {
         "sport": "NHL",

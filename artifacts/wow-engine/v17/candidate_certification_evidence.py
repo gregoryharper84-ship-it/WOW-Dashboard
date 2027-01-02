@@ -17,9 +17,20 @@ PROBABILITY_PUBLISHABLE = False
 VERIFIER_VERSION = "V17_CANDIDATE_BOUND_BINARY_REPLAY_V2"
 RECEIPT_TABLE = "wow_d1_certification_evidence_receipts"
 
+# Exact candidate-family + source-policy contracts. A model-family match alone
+# never grants replay entitlement. NCAAB contracts and their verifiers are
+# canonical in #3355 (#1391) and are not duplicated here.
+NCAAF_RESULT_FORM_SOURCE_POLICY = "NCAAF_SETTLED_PRIOR_RESULTS_RECONSTRUCTION_V1"
+TENNIS_MAIN_TOUR_SOURCE_POLICY = "VALUEBETENNIS_CC_BY_4_SETTLED_MAIN_TOUR_SINGLES_V1"
+
 
 def _hash(value: Any) -> str:
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _hex64(value: Any) -> bool:
+    text = str(value or "").lower()
+    return len(text) == 64 and all(ch in "0123456789abcdef" for ch in text)
 
 
 def _iso(value: Any) -> str:
@@ -172,8 +183,34 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
         blockers.append("CANDIDATE_INERTNESS_VIOLATION")
     if c.get("research_screen_pass") is not True:
         blockers.append("RESEARCH_SCREEN_FAILED")
-    if str(c.get("source_policy_id") or "") != "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1" or not str(c.get("model_family") or "").endswith("_DYNAMIC_TEAM_STATE_LOGIT_V2"):
+    model_family_str = str(c.get("model_family") or "")
+    source_policy_str = str(c.get("source_policy_id") or "")
+    is_dynamic_v2 = (
+        source_policy_str == "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1"
+        and model_family_str.endswith("_DYNAMIC_TEAM_STATE_LOGIT_V2")
+    )
+    is_ncaaf_result_form = (
+        str(c.get("sport") or "").upper() == "NCAAF"
+        and model_family_str == "NCAAF_RESULT_FORM_LOGIT_V1"
+        and source_policy_str == NCAAF_RESULT_FORM_SOURCE_POLICY
+    )
+    tennis_family_to_tour = {
+        "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP": "ATP",
+        "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA": "WTA",
+    }
+    expected_tour = tennis_family_to_tour.get(model_family_str)
+    is_tennis_main_tour = (
+        str(c.get("sport") or "").upper() == "TENNIS"
+        and expected_tour is not None
+        and source_policy_str == TENNIS_MAIN_TOUR_SOURCE_POLICY
+        and str(c.get("league") or "").upper() == expected_tour
+    )
+    if not (is_dynamic_v2 or is_ncaaf_result_form or is_tennis_main_tour):
         blockers.append("CANDIDATE_REPLAY_CONTRACT_UNSUPPORTED")
+    if is_tennis_main_tour:
+        vm = c.get("validation_metrics") or {}
+        if vm.get("retirement_rows_excluded") is not True or vm.get("training_settlement_scope") != "COMPLETED_MATCHES_ONLY":
+            blockers.append("TENNIS_RETIREMENT_FILTER_UNATTESTED")
 
     try:
         rows = _all_rows(db, c)
@@ -186,18 +223,65 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
     source_ids: set[str] = set()
     feature_names = tuple(str(x) for x in ((c.get("artifact_payload") or {}).get("feature_names") or []))
     replay_rows: list[BinaryTrainingRow] = []
+
+    def _exact_manifest_source(row: Mapping[str, Any], manifest: Mapping[str, Any]) -> tuple[str, list[str]]:
+        issues: list[str] = []
+        if is_ncaaf_result_form:
+            event = str(row.get("official_event_id") or "")
+            home_ids = manifest.get("home_prior_event_ids")
+            away_ids = manifest.get("away_prior_event_ids")
+            if (
+                manifest.get("policy") != NCAAF_RESULT_FORM_SOURCE_POLICY
+                or manifest.get("event_id") != event
+                or manifest.get("result_source") != "CFBD:/games"
+                or manifest.get("historical_reconstruction") is not True
+                or manifest.get("market_features_used") is not False
+                or not isinstance(home_ids, list) or len(home_ids) < 3
+                or not isinstance(away_ids, list) or len(away_ids) < 3
+                or event in home_ids or event in away_ids
+            ):
+                issues.append("SOURCE_MANIFEST_INVALID")
+            return "CFBD", issues
+        if is_tennis_main_tour:
+            source_url = str(manifest.get("source_url") or "")
+            if (
+                manifest.get("policy") != TENNIS_MAIN_TOUR_SOURCE_POLICY
+                or manifest.get("license") != "CC-BY-4.0"
+                or manifest.get("training_settlement_scope") != "COMPLETED_MATCHES_ONLY"
+                or manifest.get("market_columns_present_but_used") is not False
+                or not source_url.startswith("https://www.valuebetennis.com/datasets/")
+                or not _hex64(manifest.get("source_sha256"))
+            ):
+                issues.append("SOURCE_MANIFEST_INVALID")
+            if manifest.get("training_settlement_scope") != "COMPLETED_MATCHES_ONLY":
+                issues.append("TENNIS_RETIREMENT_FILTER_UNATTESTED")
+            return "VALUEBETENNIS_CC_BY_4", issues
+        return _source_id(manifest), issues
+
     for row in rows:
         event_id = str(row.get("official_event_id") or "")
         manifest = row.get("source_manifest") or {}
         if not isinstance(manifest, Mapping) or _hash(manifest) != str(row.get("source_manifest_sha256") or "").lower():
             blockers.append("SOURCE_MANIFEST_INVALID")
             continue
-        sid = _source_id(manifest)
+        sid, manifest_issues = _exact_manifest_source(row, manifest)
+        if manifest_issues:
+            blockers.extend(manifest_issues)
+            continue
         source_ids.add(sid)
         entitlement = SOURCES.get(sid)
         readiness = source_readiness(sid)
-        if entitlement is None or str(c["sport"]).upper() not in entitlement.sports or not readiness.ready_for_candidate_training:
-            blockers.extend(readiness.blockers or ("MODEL_SOURCE_UNCLASSIFIED",))
+        readiness_blockers = list(readiness.blockers or ())
+        if is_ncaaf_result_form:
+            # Frozen reconstructed replay reads persisted rows; the CFBD API
+            # credential is an acquisition-time training control, not an
+            # offline replay input. Keep every other entitlement check intact.
+            readiness_blockers = [b for b in readiness_blockers if b != "MODEL_SOURCE_CREDENTIAL_MISSING"]
+        readiness_ready = readiness.ready_for_candidate_training or (
+            is_ncaaf_result_form and not readiness_blockers
+        )
+        if entitlement is None or str(c["sport"]).upper() not in entitlement.sports or not readiness_ready:
+            blockers.extend(readiness_blockers or ("MODEL_SOURCE_UNCLASSIFIED",))
         if row.get("market_features_used") is not False or row.get("can_execute") is not False:
             blockers.append("TRAINING_ROW_GOVERNANCE_INVALID")
         start, as_of = _iso(row["event_start_time"]), _iso(row["feature_as_of"])
@@ -206,9 +290,10 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
         outcome = row.get("outcome_json") or {}
         try:
             features = {name: float(row["features"][name]) for name in feature_names}
-            positive = outcome["home_win"]
+            outcome_key = "player1_win" if is_tennis_main_tour else "home_win"
+            positive = outcome[outcome_key]
             if not isinstance(positive, bool):
-                raise TypeError("home_win")
+                raise TypeError(outcome_key)
         except (KeyError, TypeError, ValueError):
             blockers.append("TRAINING_ROW_SHAPE_INVALID")
             continue
