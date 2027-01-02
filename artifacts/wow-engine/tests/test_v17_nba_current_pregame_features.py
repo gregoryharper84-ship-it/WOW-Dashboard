@@ -605,3 +605,33 @@ def test_history_read_is_limited_to_two_seasons_and_paginates(monkeypatch):
         ("in", "season", [2026, 2027]), ("order", "game_date"), ("order", "game_id"),
     ]
     assert calls.count(("in", "season", [2026, 2027])) == 3
+
+
+def test_hydration_builds_from_database_rows_as_the_table_returns_them():
+    """The NBA table has no sport column; the loader must supply the identity."""
+    columns = features._HISTORY_COLUMNS.split(",")
+    assert "sport" not in columns
+    stored = [
+        {name: value.isoformat() if isinstance(value, date) else value
+         for name in columns for value in (getattr(game, name),)}
+        for game in _history() if game.season in (2026, 2027)
+    ]
+
+    class Table:
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: self
+
+        def execute(self):
+            return SimpleNamespace(data=stored)
+
+    package = hydrate_nba_regime_current_features(
+        Table(),
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        fit_regime=REGIME,
+        nba_identity_resolver=_fixed_identity,
+    )
+    expected, _ = _build(_history())
+    assert package["status"] == "PASS"
+    assert package["features"] == expected

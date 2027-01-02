@@ -128,7 +128,10 @@ def _season_for_local_date(target_date: date) -> int:
 
 
 def load_history_rows(db: Any, seasons: Iterable[int]) -> list[Mapping[str, Any]]:
-    """Settled NBA rows of these seasons only, in a stable page order."""
+    """Settled NBA rows of these seasons only, in a stable page order.
+
+    The table holds NBA games only and has no sport column, so it is added here.
+    """
     rows: list[Mapping[str, Any]] = []
     while True:
         batch = (
@@ -141,7 +144,7 @@ def load_history_rows(db: Any, seasons: Iterable[int]) -> list[Mapping[str, Any]
             .range(len(rows), len(rows) + PAGE_SIZE - 1)
             .execute()
         ).data or []
-        rows.extend(batch)
+        rows.extend({**row, "sport": SUPPORTED_SPORT} for row in batch)
         if len(batch) < PAGE_SIZE:
             return rows
 
