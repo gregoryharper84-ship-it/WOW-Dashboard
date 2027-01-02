@@ -272,13 +272,20 @@ def _team_node(game: Mapping[str, Any], side: str) -> dict[str, Any]:
 
 
 def _roster(team_id: str, season: int, *, http_get: Callable[..., Any]) -> list[dict[str, Any]]:
-    payload = _request(
-        f"{WNBA_STATS_BASE}/commonteamroster",
-        params={"LeagueID": "10", "Season": str(season), "TeamID": str(team_id)},
-        headers=_stats_headers(),
-        http_get=http_get,
-    )
-    return _result_rows(payload, "CommonTeamRoster")
+    try:
+        payload = _request(
+            f"{WNBA_STATS_BASE}/commonteamroster",
+            params={"LeagueID": "10", "Season": str(season), "TeamID": str(team_id)},
+            headers=_stats_headers(),
+            http_get=http_get,
+        )
+        return _result_rows(payload, "CommonTeamRoster")
+    except WNBAPropHydrationError as exc:
+        if exc.code != "WNBA_OFFICIAL_SOURCE_UNAVAILABLE":
+            raise
+        from v17.wnba_official_web_evidence import official_team_roster
+
+        return official_team_roster(team_id, http_get=http_get)
 
 
 def _resolve_player_and_team(
@@ -318,24 +325,38 @@ def _player_game_log(
     event_start: datetime,
     *,
     http_get: Callable[..., Any],
+    team_id: str = "",
 ) -> tuple[list[float], list[dict[str, Any]]]:
     # Keep LeagueID first: the 2026 WNBA Stats endpoint is query-order-sensitive.
-    payload = _request(
-        f"{WNBA_STATS_BASE}/leaguegamelog",
-        params={
-            "LeagueID": "10",
-            "PlayerOrTeam": "P",
-            "Season": str(season),
-            "SeasonType": "Regular Season",
-            "Counter": "0",
-            "DateFrom": "",
-            "DateTo": "",
-            "Direction": "ASC",
-            "Sorter": "DATE",
-        },
-        headers=_stats_headers(),
-        http_get=http_get,
-    )
+    try:
+        payload = _request(
+            f"{WNBA_STATS_BASE}/leaguegamelog",
+            params={
+                "LeagueID": "10",
+                "PlayerOrTeam": "P",
+                "Season": str(season),
+                "SeasonType": "Regular Season",
+                "Counter": "0",
+                "DateFrom": "",
+                "DateTo": "",
+                "Direction": "ASC",
+                "Sorter": "DATE",
+            },
+            headers=_stats_headers(),
+            http_get=http_get,
+        )
+    except WNBAPropHydrationError as exc:
+        if exc.code != "WNBA_OFFICIAL_SOURCE_UNAVAILABLE" or not str(team_id).strip():
+            raise
+        from v17.wnba_official_web_evidence import official_player_game_log
+
+        return official_player_game_log(
+            player_id=player_id,
+            team_id=str(team_id),
+            stat_column=stat_column,
+            event_start=event_start,
+            http_get=http_get,
+        )
     rows = _result_rows(payload, "LeagueGameLog")
     selected: list[dict[str, Any]] = []
     for row in rows:
@@ -534,6 +555,7 @@ def hydrate_wnba_prop_evidence(
         event_start.year,
         event_start,
         http_get=http_get,
+        team_id=str(team.get("teamId") or ""),
     )
 
     away = _team_node(game, "awayTeam")

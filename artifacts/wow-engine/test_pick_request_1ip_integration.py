@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 import api_prod_market as market_api
 from mlb_1ip_artifact_pipeline import TrainingRow
-from mlb_1ip_empirical_pmf import fit_empirical_pmf
+from mlb_1ip_empirical_pmf import CALIBRATOR_VERSION, FEATURE_TRANSFORM_VERSION, fit_empirical_pmf
 from pick_request_runtime import install_pick_request_routes
 
 
@@ -52,6 +52,13 @@ def _certified_artifact():
         "supported_line_min": 11.5,
         "supported_line_max": 21.5,
         "feature_schema_version": "PROP_FEATURES_V1",
+        "feature_transform_version": FEATURE_TRANSFORM_VERSION,
+        "calibrator_version": CALIBRATOR_VERSION,
+        "specialist_version": "wow.mlb-first-inning-pitch-count-expert@1",
+        "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+        "training_dataset_hash": "training-dataset-hash",
+        "training_code_sha": "training-code-sha",
+        "training_rows": payload["training_rows"],
         "validation_metrics": {"validated_lines": VALIDATED_LINES},
         "probability_publishable": False,
         "can_execute": False,
@@ -88,6 +95,21 @@ def _row(row_key, *, lineup_evidence=None, money_lane_status="PAYOUT_UNRESOLVED"
     return row
 
 
+class _SnapshotTable:
+    def upsert(self, payload, on_conflict=None):
+        self.payload = payload
+        return self
+
+    def execute(self):
+        return type("Result", (), {"data": [getattr(self, "payload", {})]})()
+
+
+class _SnapshotClient:
+    def table(self, name):
+        assert name == "wow_prop_evidence_snapshots"
+        return _SnapshotTable()
+
+
 def _build(monkeypatch):
     app = FastAPI()
     artifact = _certified_artifact()
@@ -99,6 +121,17 @@ def _build(monkeypatch):
         return dict(artifact)
 
     monkeypatch.setattr(market_api.prod.base_api, "_controlling_specialist_provider", specialist)
+    monkeypatch.setattr(market_api.prod, "get_client", lambda: _SnapshotClient())
+    monkeypatch.setattr(
+        market_api.prod.base_api,
+        "_persist_fn",
+        lambda row: {
+            "prediction_id": "11111111-1111-5111-8111-111111111111",
+            "probability_publishable": False,
+            "source_snapshot_id": row.source_snapshot_id,
+            "can_execute": False,
+        },
+    )
     monkeypatch.setattr(
         market_api.prod, "_runtime_capability",
         lambda _key: {"capability_status": "AVAILABLE", "evidence": {}, "can_execute": False},
@@ -127,6 +160,7 @@ def test_lineup_tbd_with_projected_top_four_reaches_empirical_specialist(monkeyp
     assert row["result"]["calibration_method"] == "MLB_1IP_EMPIRICAL_TEMPORAL_CAL_V1"
     assert row["result"]["calibrated_probability_lower_bound"] <= row["result"]["calibrated_probability"]
     assert row["result"]["probability_publishable"] is False
+    assert row["prediction_id"]
     assert row["result"]["scout_research_barrier"]["stages"]
 
 

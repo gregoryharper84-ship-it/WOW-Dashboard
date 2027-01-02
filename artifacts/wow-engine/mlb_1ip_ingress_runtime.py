@@ -21,6 +21,7 @@ from typing import Any, Callable
 from mlb_1ip_empirical_specialist import score_mlb_1ip_empirical
 from mlb_1ip_live_acquisition import PROVIDER as MLB_1IP_PROVIDER
 from mlb_1ip_live_acquisition import hydrate_mlb_1ip_evidence
+from mlb_1ip_prediction_persistence import MLB1IPPersistenceError, persist_scored_mlb_1ip
 from mlb_1ip_specialist import starter_changed
 from prop_auto_hydration import PropAutoHydrationError
 
@@ -398,6 +399,35 @@ def score_mlb_1ip_ingress(
         blockers=result["blockers"],
         model_evaluated=True,
     )
+    try:
+        receipt = persist_scored_mlb_1ip(
+            market_api=market_api,
+            row=row,
+            artifact=artifact,
+            result=result,
+            lineup_evidence=lineup_evidence,
+            role_status=role_status,
+        )
+    except MLB1IPPersistenceError as exc:
+        return terminal(
+            row_key,
+            "HELD",
+            exc.code,
+            detail={
+                **exc.detail,
+                "message": str(exc),
+                "terminal_label": result["terminal_label"],
+                "model_evaluated": True,
+                "specialist_invoked": True,
+                "probability_publishable": False,
+                "can_execute": False,
+            },
+            acquisition=acquisition,
+        )
+    result["prediction"] = receipt["prediction"]
+    result["prediction_id"] = receipt["prediction_id"]
+    result["source_snapshot_id"] = receipt["source_snapshot_id"]
+    result["probability_publishable"] = False
     return {
         "row_key": row_key,
         "terminal_status": "REJECTED" if decision.pick_rejected else "COMPLETED",
@@ -414,6 +444,8 @@ def score_mlb_1ip_ingress(
         "concurrent_infrastructure_blockers": list(decision.concurrent_infrastructure_blockers),
         "acquisition": acquisition,
         "result": result,
+        "prediction_id": receipt["prediction_id"],
+        "source_snapshot_id": receipt["source_snapshot_id"],
         "probability_publishable": False,
         "can_execute": False,
     }

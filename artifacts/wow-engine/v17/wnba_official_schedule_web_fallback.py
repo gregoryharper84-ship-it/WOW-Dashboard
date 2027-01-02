@@ -488,13 +488,15 @@ def _apply_schedule_provenance(result: dict[str, Any], provider: str, url: str) 
     result["schedule_source_url"] = url
 
     role = result.get("role_status")
+    roster_source = str(result.get("roster_source_provider") or "WNBA Stats roster")
+    game_log_source = str(result.get("game_log_source_provider") or "Official WNBA LeagueGameLog player rows")
     if isinstance(role, dict):
         role["schedule_source_provider"] = provider
         role["schedule_source_url"] = url
-        role["source"] = f"{provider} + WNBA Stats roster + official WNBA injury report"
+        role["source"] = f"{provider} + {roster_source} + official WNBA injury report"
     result["rate_provenance"] = (
-        "Official WNBA LeagueGameLog player rows; current event/team from "
-        f"{provider}; roster from CommonTeamRoster; availability from official "
+        f"{game_log_source}; current event/team from "
+        f"{provider}; roster from {roster_source}; availability from official "
         "WNBA injury-report PDF"
     )
     return result

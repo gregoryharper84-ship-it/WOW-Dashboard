@@ -48,6 +48,7 @@ from v17.nba_prop_auto_hydration import (
     is_supported_nba_prop_stat as _is_supported_nba_prop_stat,
 )
 import wnba_prop_auto_hydration as _wnba
+import v17.wnba_official_schedule_web_fallback  # noqa: F401 - official schedule recovery
 from wnba_injury_status import WNBAInjuryStatusError, availability_from_report as _strict_availability
 import nfl_prop_auto_hydration as _nfl
 
