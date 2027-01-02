@@ -1046,6 +1046,7 @@ def score_nba_team_event_request(
     server_snapshot_id = None
     server_hydrated = False
     hydration_failure_code = None
+    hydration_failure_typed = "MODEL_INPUTS_INSUFFICIENT"
     hydration_error_type = None
     hydrate = getattr(event_api, "hydrate_nba_features", None)
     if callable(hydrate):
@@ -1069,6 +1070,10 @@ def score_nba_team_event_request(
             raw_code = getattr(exc, "code", None)
             if isinstance(raw_code, str) and raw_code.strip():
                 hydration_failure_code = raw_code.strip()
+            # An unknown certified regime is invalid registry output, not
+            # missing inputs. Keep the same typed failure as the direct scorer.
+            if hydration_failure_code == "NBA_FIT_REGIME_UNRECOGNISED":
+                hydration_failure_typed = "MODEL_OUTPUT_INVALID"
 
     if canonical_hydration_required:
         if not server_hydrated:
@@ -1080,14 +1085,19 @@ def score_nba_team_event_request(
                 extra["hydration_error_type"] = hydration_error_type
             if hydration_failure_code:
                 extra["hydration_failure_code"] = hydration_failure_code
+            code = hydration_failure_typed
+            status_code = (
+                422 if code == "MODEL_INPUTS_INSUFFICIENT"
+                else 409 if code == "MODEL_UNAVAILABLE" else 500
+            )
             raise bridges._model_failure_detail(
                 req,
-                code="MODEL_INPUTS_INSUFFICIENT",
+                code=code,
                 blocker=(
                     hydration_failure_code
                     or "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
                 ),
-                status_code=422,
+                status_code=status_code,
                 extra=extra,
             )
     else:
