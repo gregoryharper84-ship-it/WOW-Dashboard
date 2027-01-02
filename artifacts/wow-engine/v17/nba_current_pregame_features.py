@@ -207,6 +207,89 @@ def missing_team_games(
     return sorted(missing)
 
 
+def _standings_exclusions(
+    fit_regime: FitCorpusRegime, target_season: int,
+) -> dict[int, frozenset[str]]:
+    previous = target_season - 1
+    if previous not in fit_regime.seasons:
+        raise NBACurrentPregameFeatureError(
+            "NBA_SEASON_RESET_PREVIOUS_SEASON_UNPINNED", f"season={previous}"
+        )
+    try:
+        return load_nonstandings_event_ids(fit_regime)
+    except NbaFitCorpusError as exc:
+        raise NBACurrentPregameFeatureError(exc.code, exc.detail) from exc
+
+
+def _standings_row_status(
+    raw: Any,
+    *,
+    target_season: int,
+    target_date: date,
+    fit_regime: FitCorpusRegime,
+    excluded_by_season: Mapping[int, frozenset[str]],
+    current_standings: Mapping[str, bool],
+) -> str:
+    """Classify a raw row before row validity or provider checks.
+
+    ``keep`` rows can enter standings history. ``skip`` rows are outside the
+    two seasons or not earlier than the target date. ``excluded`` rows are
+    proven non-standings by the pinned list or the official schedule. A row
+    with an unreadable season, date or id stays ``keep`` so validation holds.
+    """
+    try:
+        season = int(_get(raw, "season"))
+    except (TypeError, ValueError, OverflowError):
+        return "keep"
+    if season not in (target_season - 1, target_season):
+        return "skip"
+    raw_date = _get(raw, "game_date")
+    try:
+        if isinstance(raw_date, datetime):
+            game_date = raw_date.date()
+        elif isinstance(raw_date, date):
+            game_date = raw_date
+        else:
+            game_date = date.fromisoformat(str(raw_date)[:10])
+    except (TypeError, ValueError, OverflowError):
+        return "keep"
+    if game_date >= target_date:
+        return "skip"
+    event_id = bare_event_id(_get(raw, "game_id"))
+    if season in fit_regime.seasons:
+        return "excluded" if event_id in excluded_by_season[season] else "keep"
+    return "excluded" if current_standings.get(event_id) is False else "keep"
+
+
+def _filter_standings_rows(
+    raw_rows: Iterable[Any],
+    *,
+    target_season: int,
+    target_date: date,
+    fit_regime: FitCorpusRegime,
+    current_standings: Mapping[str, bool],
+) -> tuple[list[Any], int]:
+    excluded_by_season = _standings_exclusions(fit_regime, target_season)
+    kept: list[Any] = []
+    excluded = 0
+    for raw in raw_rows:
+        status = _standings_row_status(
+            raw,
+            target_season=target_season,
+            target_date=target_date,
+            fit_regime=fit_regime,
+            excluded_by_season=excluded_by_season,
+            current_standings=current_standings,
+        )
+        if status == "skip":
+            continue
+        if status == "excluded":
+            excluded += 1
+            continue
+        kept.append(raw)
+    return kept, excluded
+
+
 def standings_history(
     games: Iterable[TrainingGame],
     *,
@@ -225,14 +308,7 @@ def standings_history(
     feeds every feature row.
     """
     previous = target_season - 1
-    if previous not in fit_regime.seasons:
-        raise NBACurrentPregameFeatureError(
-            "NBA_SEASON_RESET_PREVIOUS_SEASON_UNPINNED", f"season={previous}"
-        )
-    try:
-        excluded_by_season = load_nonstandings_event_ids(fit_regime)
-    except NbaFitCorpusError as exc:
-        raise NBACurrentPregameFeatureError(exc.code, exc.detail) from exc
+    excluded_by_season = _standings_exclusions(fit_regime, target_season)
 
     kept: list[TrainingGame] = []
     counts = {previous: 0, target_season: 0}
@@ -298,9 +374,17 @@ def build_nba_season_reset_current_features(
     season = int(target_season) if target_season is not None else _season_for_local_date(target_date)
     evidence_season = season - 1
 
+    standings_flags = current_standings or {}
+    candidate_rows, excluded_before_validation = _filter_standings_rows(
+        games,
+        target_season=season,
+        target_date=target_date,
+        fit_regime=fit_regime,
+        current_standings=standings_flags,
+    )
     normalized: list[TrainingGame] = []
     seen: set[str] = set()
-    for raw in games:
+    for raw in candidate_rows:
         game = _as_training_game(raw)
         # ``401`` and ``espn-401`` are one event.
         event_id = bare_event_id(game.game_id)
@@ -315,8 +399,9 @@ def build_nba_season_reset_current_features(
         (game for game in normalized if game.game_date < target_date),
         target_season=season,
         fit_regime=fit_regime,
-        current_standings=current_standings or {},
+        current_standings=standings_flags,
     )
+    standings_audit["nonstandings_games_excluded"] += excluded_before_validation
     teams = (home, away)
     for team in teams:
         if not any(
@@ -464,17 +549,6 @@ def hydrate_nba_regime_current_features(
         raise NBACurrentPregameFeatureError("NBA_CANONICAL_IDENTITY_INCOMPLETE")
 
     target_season = schedule_season_year(target)
-    loaded = load_history_rows(db, (target_season - 1, target_season))
-    if not loaded:
-        raise NBACurrentPregameFeatureError("NBA_SEASON_RESET_HISTORY_UNAVAILABLE")
-    games = [_as_training_game(raw) for raw in loaded]
-    providers = {str(game.source_provider or "").strip().upper() for game in games}
-    if providers != {VERIFIED_NBA_PROVIDER}:
-        raise NBACurrentPregameFeatureError(
-            "NBA_TEAM_PROVIDER_CROSSWALK_UNVERIFIED",
-            "mixed, missing, or BallDontLie team identity provenance",
-        )
-
     raw_game_date = str(identity.get("game_date") or "").strip()
     if raw_game_date:
         try:
@@ -483,8 +557,27 @@ def hydrate_nba_regime_current_features(
             raise NBACurrentPregameFeatureError("NBA_CURRENT_GAME_DATE_INVALID") from exc
     else:
         target_date = target.astimezone(ZoneInfo("America/New_York")).date()
+
+    loaded = load_history_rows(db, (target_season - 1, target_season))
+    if not loaded:
+        raise NBACurrentPregameFeatureError("NBA_SEASON_RESET_HISTORY_UNAVAILABLE")
     # The schedule the identity resolver just read; cached, so no new request.
     schedule = list((schedule_rows_fn or _schedule_rows)(target_season))
+    current_standings = schedule_standings_flags(schedule)
+    candidate_rows, excluded_rows = _filter_standings_rows(
+        loaded,
+        target_season=target_season,
+        target_date=target_date,
+        fit_regime=fit_regime,
+        current_standings=current_standings,
+    )
+    games = [_as_training_game(raw) for raw in candidate_rows]
+    providers = {str(game.source_provider or "").strip().upper() for game in games}
+    if providers - {VERIFIED_NBA_PROVIDER}:
+        raise NBACurrentPregameFeatureError(
+            "NBA_TEAM_PROVIDER_CROSSWALK_UNVERIFIED",
+            "mixed, missing, or BallDontLie team identity provenance",
+        )
     missing = missing_team_games(
         schedule,
         stored_event_ids=(game.game_id for game in games),
@@ -503,8 +596,9 @@ def hydrate_nba_regime_current_features(
         away_team_id=away_team_id,
         fit_regime=fit_regime,
         target_game_id=f"__nba_current__{canonical_event_id}",
-        current_standings=schedule_standings_flags(schedule),
+        current_standings=current_standings,
     )
+    audit["nonstandings_games_excluded"] += excluded_rows
     audit.update(
         {
             "sport": SUPPORTED_SPORT,

@@ -235,7 +235,7 @@ def test_w3reset_current_features_reject_duplicate_history_identity():
     history = _history()
     with pytest.raises(NBACurrentPregameFeatureError) as caught:
         build_nba_season_reset_current_features(
-            [*history, history[0]],
+            [*history, history[-1]],
             target_date=TARGET_DATE,
             home_team_id="espn-1",
             away_team_id="espn-2",
@@ -738,6 +738,52 @@ def test_stored_calendar_year_link_still_holds_without_schedule_proof():
         _build([*games, unproven])
     assert caught.value.code == "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED"
     assert caught.value.detail == "espn-x9"
+
+
+def test_mixed_provider_proven_nonstandings_row_does_not_hold(monkeypatch):
+    cup = _game(
+        "espn-cup", 2027, date(2026, 10, 20), "espn-1", "espn-2", 130, 90,
+        provider="BALLDONTLIE",
+    )
+    monkeypatch.setattr(
+        features, "load_history_rows", lambda _db, _seasons: [*_history(), cup]
+    )
+    package = hydrate_nba_regime_current_features(
+        object(),
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        fit_regime=REGIME,
+        nba_identity_resolver=_fixed_identity,
+        schedule_rows_fn=lambda _season: [
+            *_schedule(*STANDINGS), *_schedule("cup", kind="CC")
+        ],
+    )
+    assert package["status"] == "PASS"
+    assert package["feature_audit"]["nonstandings_games_excluded"] == 1
+
+
+def test_malformed_proven_nonstandings_row_does_not_hold(monkeypatch):
+    malformed = replace(
+        _game("espn-cup-bad", 2027, date(2026, 10, 20), "espn-1", "espn-2", 130, 90),
+        away_team_id="espn-1",
+    )
+    monkeypatch.setattr(
+        features, "load_history_rows", lambda _db, _seasons: [*_history(), malformed]
+    )
+    package = hydrate_nba_regime_current_features(
+        object(),
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        fit_regime=REGIME,
+        nba_identity_resolver=_fixed_identity,
+        schedule_rows_fn=lambda _season: [
+            *_schedule(*STANDINGS), *_schedule("cup-bad", kind="CC")
+        ],
+    )
+    assert package["status"] == "PASS"
+    assert package["feature_audit"]["nonstandings_games_excluded"] == 1
 
 
 def test_hydrate_accepts_stored_calendar_year_rows_with_schedule_proof(monkeypatch):
