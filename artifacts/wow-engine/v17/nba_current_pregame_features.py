@@ -149,6 +149,32 @@ def load_history_rows(db: Any, seasons: Iterable[int]) -> list[Mapping[str, Any]
             return rows
 
 
+def _standings_source_verified(game: TrainingGame, season: int) -> tuple[bool, bool]:
+    """Return ``(verified, legacy_calendar_year_link)`` for a standings row.
+
+    A later season has no hash-pinned exclusion list, so its rows must come
+    from the official release for that season with the verified provider.  The
+    2026-09-24 ingest stored October-December games of the next season under
+    the calendar-year release link (for example season 2027 games in 2026 under
+    ``nba_schedule_2026.csv``).  Accept only that exact prior-year link for a
+    game dated October-December of the prior year.  Every other link holds.
+    """
+    if str(game.source_provider or "").strip().upper() != VERIFIED_NBA_PROVIDER:
+        return False, False
+    url = SPORTSDATAVERSE_RELEASE_URLS[SUPPORTED_SPORT]
+    endpoint = str(game.source_endpoint or "").strip()
+    if endpoint == url.format(year=season):
+        return True, False
+    legacy_year = season - 1
+    if (
+        game.game_date.year == legacy_year
+        and game.game_date.month >= 10
+        and endpoint == url.format(year=legacy_year)
+    ):
+        return True, True
+    return False, False
+
+
 def standings_history(
     games: Iterable[TrainingGame], *, target_season: int, fit_regime: FitCorpusRegime,
 ) -> tuple[list[TrainingGame], dict[str, Any]]:
@@ -175,6 +201,7 @@ def standings_history(
     kept: list[TrainingGame] = []
     counts = {previous: 0, target_season: 0}
     excluded = 0
+    legacy_endpoints = 0
     for game in games:
         season = int(game.season)
         if season not in counts:
@@ -183,14 +210,14 @@ def standings_history(
             if bare_event_id(game.game_id) in excluded_by_season[season]:
                 excluded += 1
                 continue
-        elif (
-            str(game.source_provider or "").strip().upper() != VERIFIED_NBA_PROVIDER
-            or str(game.source_endpoint or "").strip()
-            != SPORTSDATAVERSE_RELEASE_URLS[SUPPORTED_SPORT].format(year=season)
-        ):
-            raise NBACurrentPregameFeatureError(
-                "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED", str(game.game_id)
-            )
+        else:
+            verified, legacy = _standings_source_verified(game, season)
+            if not verified:
+                raise NBACurrentPregameFeatureError(
+                    "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED", str(game.game_id)
+                )
+            if legacy:
+                legacy_endpoints += 1
         counts[season] += 1
         kept.append(game)
 
@@ -209,6 +236,7 @@ def standings_history(
         "standings_manifest_sha256": fit_regime.manifest_sha256,
         "standings_games_by_season": {str(s): n for s, n in sorted(counts.items())},
         "nonstandings_games_excluded": excluded,
+        "legacy_calendar_year_endpoint_rows": legacy_endpoints,
     }
 
 

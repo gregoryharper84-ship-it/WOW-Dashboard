@@ -542,7 +542,7 @@ def test_postseason_games_in_the_store_do_not_change_the_serving_row():
 @pytest.mark.parametrize("bad", [
     {"endpoint": ""},
     {"endpoint": "https://site.api.espn.com/scoreboard"},
-    {"endpoint": SCHEDULE_URL.format(2026)},
+    {"endpoint": SCHEDULE_URL.format(2025)},
     {"provider": "ESPN_SCOREBOARD"},
 ])
 def test_current_season_row_of_unknown_provenance_holds(bad):
@@ -550,6 +550,61 @@ def test_current_season_row_of_unknown_provenance_holds(bad):
     with pytest.raises(NBACurrentPregameFeatureError) as caught:
         _build([*_history(), row])
     assert caught.value.code == "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED"
+
+
+def _legacy_calendar_year_history():
+    """The 2026-09-24 ingest stores Oct-Dec season-2027 rows under the 2026 link."""
+    return [
+        replace(game, source_endpoint=SCHEDULE_URL.format(2026))
+        if game.season == 2027 else game
+        for game in _history()
+    ]
+
+
+def test_documented_calendar_year_release_link_is_accepted_and_counted():
+    values, audit = _build(_legacy_calendar_year_history())
+    expected, clean_audit = _build(_history())
+    assert values == expected
+    assert audit["prior_history_sha256"] == clean_audit["prior_history_sha256"]
+    assert audit["standings_games_by_season"] == {"2026": 4, "2027": 4}
+    assert audit["legacy_calendar_year_endpoint_rows"] == 4
+    assert clean_audit["legacy_calendar_year_endpoint_rows"] == 0
+
+
+def test_hydrate_accepts_stored_calendar_year_rows(monkeypatch):
+    monkeypatch.setattr(
+        features, "load_history_rows", lambda _db, _seasons: _legacy_calendar_year_history()
+    )
+    package = hydrate_nba_regime_current_features(
+        object(),
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        fit_regime=REGIME,
+        nba_identity_resolver=_fixed_identity,
+    )
+    assert package["status"] == "PASS"
+    assert package["feature_audit"]["legacy_calendar_year_endpoint_rows"] == 4
+
+
+@pytest.mark.parametrize("day,endpoint,target_date", [
+    # A prior-year link is wrong for a game already in the season's own year.
+    (date(2027, 1, 10), SCHEDULE_URL.format(2026), date(2027, 1, 20)),
+    # The old ingest labelled October-December games, not September games.
+    (date(2026, 9, 25), SCHEDULE_URL.format(2026), TARGET_DATE),
+    # The link must be exactly the prior-year official release URL.
+    (date(2026, 10, 20), SCHEDULE_URL.format(2026) + "?x=1", TARGET_DATE),
+    (date(2026, 10, 20), SCHEDULE_URL.format(2025), TARGET_DATE),
+])
+def test_calendar_year_exception_is_scoped_and_still_fails_closed(
+    day, endpoint, target_date
+):
+    row = _game("x1", 2027, day, "espn-7", "espn-8", 100, 90, endpoint=endpoint)
+    games = [game for game in _history() if game.game_id != "c4"] + [row]
+    with pytest.raises(NBACurrentPregameFeatureError) as caught:
+        _build(games, target_date=target_date)
+    assert caught.value.code == "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED"
+    assert caught.value.detail == "x1"
 
 
 def test_incomplete_overfull_or_unpinned_seasons_hold():
