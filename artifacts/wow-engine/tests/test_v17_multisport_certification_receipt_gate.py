@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from v17.fitted_team_event_certification import parse_certification
@@ -13,6 +14,12 @@ from v17.multisport_team_event_governance import (
 SPECIALIST = "WNBA_GAME_WIN_V17_TEST"
 ARTIFACT_ID = "wnba-artifact-test-1"
 MODEL_VERSION = "wnba-fitted-test-v1"
+# The gate compares the start with the real clock, so a fixed date would expire.
+EVENT_START = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2)
+
+
+def _before_start(**delta):
+    return (EVENT_START - timedelta(**delta)).isoformat().replace("+00:00", "Z")
 
 
 def _req():
@@ -33,14 +40,14 @@ def _package():
         "league": "WNBA",
         "event_key": "WNBA:wnba-event-1",
         "official_event_id": "wnba-event-1",
-        "event_start_time_utc": "2026-12-31T20:00:00Z",
+        "event_start_time_utc": _before_start(),
         "controlling_specialist": SPECIALIST,
         "artifact_id": ARTIFACT_ID,
         "model_version": MODEL_VERSION,
-        "immutable_model_timestamp": "2026-12-31T18:00:00Z",
-        "latest_material_update_timestamp": "2026-12-31T17:30:00Z",
+        "immutable_model_timestamp": _before_start(hours=2),
+        "latest_material_update_timestamp": _before_start(hours=2, minutes=30),
         "source_snapshot_id": "snapshot-wnba-1",
-        "source_snapshot_timestamp": "2026-12-31T17:30:00Z",
+        "source_snapshot_timestamp": _before_start(hours=2, minutes=30),
         "outcome_space": "HOME_AWAY",
         "raw_model_probability": 0.66,
         "calibrated_probability": 0.64,
@@ -82,7 +89,7 @@ def _certification(**overrides):
         "calibration_method": "PLATT_TIME_SPLIT_V1",
         "independent_verification_status": "PASS",
         "certification_status": "CERTIFIED",
-        "certified_at": "2026-12-31T16:00:00Z",
+        "certified_at": _before_start(hours=4),
         "can_execute": False,
     }
     payload.update(overrides)
@@ -113,6 +120,15 @@ def test_explicit_resolved_fitted_receipt_can_clear_only_the_certification_gate(
     assert result["probability_publishable"] is True
     assert result["rank_eligible"] is True
     assert result["can_execute"] is False
+
+
+def test_a_started_event_holds_even_with_a_valid_receipt():
+    package = _package()
+    package["event_start_time_utc"] = _before_start(hours=2)
+    result = reduce_multisport_team_event(_req(), package, certification_receipt=_certification())
+    assert result["status"] == "HOLD"
+    assert "EVENT_NOT_PREGAME" in result["blockers"]
+    assert result["probability_publishable"] is False
 
 
 def test_receipt_artifact_mismatch_holds_even_when_other_probability_gates_pass():
