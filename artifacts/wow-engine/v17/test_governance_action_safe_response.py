@@ -1,5 +1,6 @@
 import json
 
+from v17.prop_capability_manifest import declared_prop_lane_manifest
 from v17.team_event_governance_parity_route import (
     COMPACT_PROFILE,
     DETAIL_PATH,
@@ -99,6 +100,24 @@ def test_compact_governance_response_stays_action_safe_without_changing_authorit
     assert "team_event_sports" not in payload
     assert "team_event_sport_parity" not in payload
     assert "prop_sport_parity" not in payload
+
+
+def test_compact_governance_counts_manifest_declared_lanes_not_manifest_fields():
+    manifest = declared_prop_lane_manifest()
+    base = _bulky_base()
+    base["lane_capabilities"]["PROP_PROBABILITY"]["declared_lanes"] = manifest
+    payload = _compact_governance_payload(
+        base=base,
+        bridge_health={},
+        sport_parity={},
+        prop_parity={"cataloged_sports": 0, "sports": {}},
+    )
+    assert manifest["declared_lane_count"] == len(manifest["lanes"]) == 93
+    assert len(manifest) == 17
+    assert payload["lane_capabilities"]["PROP_PROBABILITY"]["declared_lane_count"] == 93
+    assert payload["lane_capabilities"]["PROP_PROBABILITY"]["probability_publishable"] is False
+    assert payload["can_execute"] is False
+    assert payload["global_terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
 def test_compact_governance_never_promotes_execution_from_input():

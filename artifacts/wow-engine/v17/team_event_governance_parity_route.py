@@ -59,6 +59,26 @@ def _compact_deployment_gates(value: Any) -> dict[str, Any]:
     }
 
 
+def _declared_lane_count(declared: Any) -> int:
+    """Count declared prop routes without treating a manifest object as the lane list.
+
+    Production governance stores ``declared_lanes`` as the full
+    ``declared_prop_lane_manifest()`` object. Counting that object's top-level
+    keys reports the manifest field count, not the declared route count.
+    """
+    if isinstance(declared, dict):
+        explicit = declared.get("declared_lane_count")
+        if isinstance(explicit, int) and explicit >= 0:
+            return explicit
+        lanes = declared.get("lanes")
+        if isinstance(lanes, (list, tuple, dict)):
+            return len(lanes)
+        return len(declared)
+    if isinstance(declared, list):
+        return len(declared)
+    return 0
+
+
 def _compact_lane_capabilities(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
@@ -70,12 +90,7 @@ def _compact_lane_capabilities(value: Any) -> dict[str, Any]:
         evidence = raw.get("evidence")
         reason = evidence.get("reason") if isinstance(evidence, dict) else None
         declared = raw.get("declared_lanes")
-        if isinstance(declared, dict):
-            declared_count = len(declared)
-        elif isinstance(declared, list):
-            declared_count = len(declared)
-        else:
-            declared_count = 0
+        declared_count = _declared_lane_count(declared)
         row = {
             "status": raw.get("status") or raw.get("capability_status") or "UNAVAILABLE",
             "probability_publishable": raw.get("probability_publishable"),
