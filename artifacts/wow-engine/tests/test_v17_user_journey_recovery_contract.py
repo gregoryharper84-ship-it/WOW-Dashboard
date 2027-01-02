@@ -52,12 +52,14 @@ def test_merge_sha_without_scout_run_reuses_recoverable_source_without_forcing_r
 
     assert 'echo "skip=true"' not in workflow
     assert "persistence is not applicable to this workflow_run event" not in workflow
-    assert 'if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then' in workflow
-    assert 'force_replay="true"' in workflow
+    # Bare workflow_dispatch is not an implicit force_replay; automatic paths
+    # reuse a recoverable source only when receipt_state=NO_RECEIPT.
+    assert "Bare workflow_dispatch is NOT a force-replay" in workflow
+    assert 'echo "force_replay=false"' in workflow
     assert "do not force an identical replay merely because main advanced" in workflow
-    assert "Automatic recovery will replay only if no persistence receipt exists." in workflow
+    assert "Automatic recovery will replay only if receipt_state=NO_RECEIPT." in workflow
     assert "Check for existing persistence receipt" in workflow
-    assert "no scheduled replay needed" in workflow
+    assert "receipt_state=VERIFIED_RECEIPT" in workflow
     assert "SCOUT_PERSISTENCE_RECOVERY_COOLDOWN_ACTIVE" in workflow
     assert "BLOCKED_WITH_EXACT_REASON: SCOUT_PERSISTENCE_RECOVERY_COOLDOWN_ACTIVE" in workflow
     assert "date -u -d '30 minutes ago' +%s" in workflow

@@ -57,8 +57,17 @@ def test_successful_persistence_materializes_today_and_tomorrow_inline():
     receipt = text.index("Upload persistence receipt")
     materialize = text.index("Materialize current Scout boards after successful persistence")
     assert persist < receipt < materialize
-    assert "if: steps.artifact.outputs.present == 'true'" in text[materialize:]
+    # Board refresh is success-only so fail-closed blocked receipts never
+    # materialize boards as if persistence completed.
+    assert "if: success() && steps.artifact.outputs.present == 'true'" in text[materialize:]
     assert 'today=$(date -u +%F)' in text[materialize:]
     assert "tomorrow=$(date -u -d '+1 day' +%F)" in text[materialize:]
     assert 'python -m v17.scout_board_edge_materializer --date "$today"' in text[materialize:]
     assert 'python -m v17.scout_board_edge_materializer --date "$tomorrow"' in text[materialize:]
+
+
+def test_fail_closed_persist_still_uploads_durable_receipt():
+    text = _workflow_text()
+    upload = text.split("Upload persistence receipt", 1)[1]
+    assert "always() && !cancelled() && steps.artifact.outputs.present == 'true'" in upload
+    assert "if-no-files-found: ignore" in upload
