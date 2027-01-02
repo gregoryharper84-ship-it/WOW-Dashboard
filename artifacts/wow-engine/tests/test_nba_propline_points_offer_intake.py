@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -819,3 +819,256 @@ def test_confirmed_points_pregame_capture_produces_more_and_less_forward_rows(mo
     assert all(write["source_snapshot_id"] == out["capture"]["source_snapshot_id"] for write in writes)
     assert all(write["probability_publishable"] is False for write in writes)
     assert scored["row_reconciliation"]["balanced"] is True and scored["can_execute"] is False
+
+
+def _multi_slate(count, *, spacing=timedelta(hours=2), statuses=None):
+    """Build chronological events with exact lineups and an official schedule."""
+    statuses = statuses or {}
+    events, lineup_games, schedule_games = [], [], []
+    for index in range(count):
+        tip = TIP + spacing * index
+        event_id = str(991179 + index)
+        game_id = f"002260{1229 + index:04d}"
+        home = _player(f"nba:{1630700 + 2 * index}", f"Home Player {index}",
+                       status=statuses.get(index, "expected"))
+        away = _player(f"nba:{1630701 + 2 * index}", f"Away Player {index}")
+        events.append({"id": event_id, "commence_time": _z(tip)})
+        lineup_games.append({
+            "event_id": event_id, "game_date": probe._eastern_date(tip).isoformat(),
+            "source_game_id": game_id,
+            "teams": [{"team_abbr": "ATL", "home": True, "players": [home]},
+                      {"team_abbr": "BOS", "home": False, "players": [away]}],
+        })
+        schedule_games.append({
+            "gameId": game_id, "gameStatus": 1, "gameDateTimeUTC": _z(tip),
+            "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"},
+        })
+    return events, {"games": lineup_games}, {"leagueSchedule": {"gameDates": [{"games": schedule_games}]}}
+
+
+def _slate_odds(event_id, tip, players):
+    outcomes = []
+    for name, pid, point in players:
+        for side, price in (("Over", -115), ("Under", -105)):
+            outcomes.append({"name": side, "description": name, "price": price,
+                             "point": point, "player_id": pid})
+    return {"id": event_id, "commence_time": _z(tip),
+            "bookmakers": [{"key": "draftkings", "title": "DraftKings",
+                            "markets": [{"key": intake.MARKET_KEY,
+                                         "last_update": _z(NOW - timedelta(minutes=5)),
+                                         "outcomes": outcomes}]}]}
+
+
+def _slate_fetcher(events, lineups, odds, *, invalid_odds=(), calls=None):
+    def fetch(url, _timeout):
+        parts = urlsplit(url)
+        assert parts.hostname == probe.PROPLINE_HOST and parts.scheme == "https"
+        assert parse_qs(parts.query)["apiKey"] == [KEY]
+        path, key = parts.path, None
+        if path.endswith("/events"):
+            kind, body = "EVENTS", events
+        elif path.endswith("/lineups"):
+            kind, body = "LINEUPS", lineups
+        elif path.endswith("/odds"):
+            kind = "ODDS"
+            key = path.split("/events/")[1].split("/odds")[0]
+            body = odds.get(key)
+        elif path.endswith("/games"):
+            kind = "GAMES"
+            key = unquote(path.split("/players/")[1].split("/games")[0])
+            body = {"player_name": key, "games": _games()["games"]}
+        else:
+            raise AssertionError(path)
+        if calls is not None:
+            calls.append((kind, key))
+        raw = b"" if kind == "ODDS" and key in invalid_odds else json.dumps(body).encode()
+        return 200, {"x-daily-remaining": "900", "x-daily-used": "100",
+                     "Date": "Tue, 08 Dec 2026 20:00:00 GMT"}, raw
+    return fetch
+
+
+def test_confirmed_starter_priority_uses_only_exact_confirmed_starters():
+    base, event_id = deepcopy(LINEUPS["games"]), LINEUPS["games"][0]["event_id"]
+    assert intake._lineup_has_confirmed_starter(base, event_id) is False
+    for status, expected in (("confirmed", True), ("official", False), ("expected", False)):
+        lineups = deepcopy(LINEUPS["games"])
+        lineups[0]["teams"][0]["players"][0]["status"] = status
+        assert intake._lineup_has_confirmed_starter(lineups, event_id) is expected
+    lineups = deepcopy(LINEUPS["games"])
+    lineups[0]["teams"][0]["players"][0].update(status="confirmed", role="bench")
+    assert intake._lineup_has_confirmed_starter(lineups, event_id) is False
+    lineups = deepcopy(LINEUPS["games"])
+    lineups[0]["teams"][0]["players"][0].update(status="confirmed", player_id="espn:1")
+    assert intake._lineup_has_confirmed_starter(lineups, event_id) is False
+
+
+def test_confirmed_starter_game_is_attempted_before_earlier_probable_games():
+    events, lineups, schedule = _multi_slate(3, statuses={2: "confirmed"})
+    odds = {}
+    for index, event in enumerate(events):
+        tip = TIP + timedelta(hours=2) * index
+        odds[event["id"]] = _slate_odds(event["id"], tip, [
+            (f"Home Player {index}", f"nba:{1630700 + 2 * index}", 22.5),
+            (f"Away Player {index}", f"nba:{1630701 + 2 * index}", 19.5),
+        ])
+    calls = []
+    db, out = _run(fetch=_slate_fetcher(events, lineups, odds, calls=calls),
+                   clock_at=NOW, schedule=schedule)
+    assert out["can_execute"] is False
+    assert out["rotation"]["confirmed_starter_event_count"] == 1
+    assert out["rotation"]["visit_order"][0] == events[2]["id"]
+    assert [key for kind, key in calls if kind == "ODDS"] == [events[2]["id"]]
+    assert len([kind for kind, _key in calls if kind == "GAMES"]) <= intake.MAX_GAME_LOG_CALLS
+    assert out["status"] == "READBACK_VERIFIED"
+    assert (out["capture"]["player"], out["capture"]["lineup_status"],
+            out["capture"]["availability_basis"], out["capture"]["snapshot_blockers"]) == (
+        "Home Player 2", "confirmed", "CONFIRMED_STARTER", [])
+    assert db.snapshots.upserts == 1
+    skipped = [o for o in out["game_outcomes"] if o["propline_event_id"] != events[2]["id"]]
+    assert {o["reason"] for o in skipped} == {"CONFIRMED_OFFER_ALREADY_SELECTED"}
+    assert {o["status"] for o in skipped} == {"NOT_ATTEMPTED"}
+
+
+def test_probable_starter_capture_stays_held_when_it_rotates_first():
+    events, lineups, schedule = _multi_slate(2)
+    odds = {}
+    for index, event in enumerate(events):
+        tip = TIP + timedelta(hours=2) * index
+        odds[event["id"]] = _slate_odds(event["id"], tip, [
+            (f"Home Player {index}", f"nba:{1630700 + 2 * index}", 22.5),
+        ])
+    db, out = _run(fetch=_slate_fetcher(events, lineups, odds, invalid_odds={events[1]["id"]}),
+                   clock_at=NOW, schedule=schedule)
+    assert out["status"] == "READBACK_VERIFIED" and out["capture"]["player"] == "Home Player 0"
+    assert out["capture"]["lineup_status"] == "expected"
+    assert out["capture"]["availability_basis"] == "PROBABLE_STARTER"
+    assert out["capture"]["snapshot_blockers"] == ["PLAYER_AVAILABILITY_RECHECK_REQUIRED"]
+    assert db.snapshots.upserts == 1
+    assert out["capture"]["source_snapshot_id"] in db.snapshots.rows
+    assert db.snapshots.rows[out["capture"]["source_snapshot_id"]]["can_execute"] is False
+
+
+def test_hourly_rotation_touches_every_eligible_event_without_starvation():
+    count = 5
+    events, lineups, schedule = _multi_slate(count)
+    invalid = {event["id"] for event in events}
+    event_ids = [event["id"] for event in events]
+    hour0 = int(NOW.timestamp() // intake.ROTATION_SECONDS)
+    seen, first_rotation = set(), None
+    for bump in range(count - 1):
+        calls = []
+        _db, out = _run(fetch=_slate_fetcher(events, lineups, {}, invalid_odds=invalid, calls=calls),
+                        clock_at=NOW + timedelta(hours=bump), schedule=schedule)
+        start = (hour0 + bump) % count
+        expected_order = event_ids[start:] + event_ids[:start]
+        assert out["rotation"]["basis"] == "HOURLY_DETERMINISTIC"
+        assert out["rotation"]["hour_index"] == hour0 + bump
+        assert out["rotation"]["visit_order"] == expected_order
+        assert out["rotation"]["confirmed_starter_event_count"] == 0
+        odds_events = [key for kind, key in calls if kind == "ODDS"]
+        assert odds_events == expected_order[:intake.MAX_ODDS_CALLS]
+        assert len(odds_events) <= intake.MAX_ODDS_CALLS
+        assert [kind for kind, _key in calls if kind == "GAMES"] == []
+        assert out["status"] == "NO_OFFER_FROZEN" and out["can_execute"] is False
+        assert {h["code"] for h in out["holds"]} == {"PROPLINE_ODDS_BODY_INVALID"}
+        skipped = [o for o in out["game_outcomes"] if o["propline_event_id"] not in odds_events]
+        assert {o["reason"] for o in skipped} == {"PASS_REQUEST_BUDGET_EXHAUSTED"}
+        if bump == 0:
+            first_rotation = dict(out["rotation"])
+        seen.update(odds_events)
+    assert seen == set(event_ids)
+    calls = []
+    _db, repeat = _run(fetch=_slate_fetcher(events, lineups, {}, invalid_odds=invalid, calls=calls),
+                       clock_at=NOW, schedule=schedule)
+    assert repeat["rotation"] == first_rotation
+    assert [key for kind, key in calls if kind == "ODDS"] == first_rotation["visit_order"][:intake.MAX_ODDS_CALLS]
+
+
+def test_rotation_preserves_min_lead_official_tip_cutoff():
+    events, lineups, schedule = _multi_slate(3)
+    official_tip_0 = TIP - timedelta(minutes=4)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(official_tip_0)
+    invalid = {event["id"] for event in events}
+    calls = []
+    _db, out = _run(fetch=_slate_fetcher(events, lineups, {}, invalid_odds=invalid, calls=calls),
+                    clock_at=official_tip_0 - intake.MIN_LEAD, schedule=schedule)
+    cutoff = next(o for o in out["game_outcomes"] if o["propline_event_id"] == events[0]["id"])
+    assert cutoff["status"] == "HELD" and cutoff["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
+    odds_events = [key for kind, key in calls if kind == "ODDS"]
+    assert events[0]["id"] not in odds_events
+    eligible_order = [eid for eid in out["rotation"]["visit_order"] if eid != events[0]["id"]]
+    assert odds_events == eligible_order[:intake.MAX_ODDS_CALLS]
+    assert {h["code"] for h in out["holds"]} == {"PROPLINE_ODDS_BODY_INVALID"}
+
+
+def test_simultaneous_same_tip_confirmed_games_do_not_starve_within_same_hour():
+    # Two same-tip confirmed games both become eligible only 5 minutes before the
+    # MIN_LEAD cutoff within the same UTC hour. Pass 1 captures the first confirmed
+    # game; Pass 2 (10 s later, same hour_index, still strictly <= wall-clock now)
+    # must prioritize the unserved confirmed peer before the cutoff expires it.
+    if NOW.second >= 20:
+        pass1_clock = NOW - timedelta(seconds=15)
+        pass2_clock = NOW - timedelta(seconds=5)
+    else:
+        pass1_clock = NOW + timedelta(seconds=5)
+        pass2_clock = NOW + timedelta(seconds=15)
+    same_tip = pass2_clock + intake.MIN_LEAD + timedelta(minutes=5)
+    expiry_clock = same_tip - intake.MIN_LEAD
+    assert int(pass1_clock.timestamp() // intake.ROTATION_SECONDS) == int(
+        pass2_clock.timestamp() // intake.ROTATION_SECONDS
+    )
+    same_tip_date = probe._eastern_date(same_tip).isoformat()
+    events = [
+        {"id": "993001", "commence_time": _z(same_tip)},
+        {"id": "993002", "commence_time": _z(same_tip)},
+    ]
+    lineups = {"games": [
+        {"event_id": "993001", "game_date": same_tip_date, "source_game_id": "0022602001",
+         "teams": [{"team_abbr": "ATL", "home": True,
+                    "players": [_player("nba:1630700", "Confirmed One", status="confirmed")]},
+                   {"team_abbr": "BOS", "home": False,
+                    "players": [_player("nba:1630701", "Confirmed Two")]}]},
+        {"event_id": "993002", "game_date": same_tip_date, "source_game_id": "0022602002",
+         "teams": [{"team_abbr": "ATL", "home": True,
+                    "players": [_player("nba:1630702", "Confirmed Three", status="confirmed")]},
+                   {"team_abbr": "BOS", "home": False,
+                    "players": [_player("nba:1630703", "Confirmed Four")]}]},
+    ]}
+    schedule = {"leagueSchedule": {"gameDates": [{"games": [
+        {"gameId": "0022602001", "gameStatus": 1, "gameDateTimeUTC": _z(same_tip),
+         "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"}},
+        {"gameId": "0022602002", "gameStatus": 1, "gameDateTimeUTC": _z(same_tip),
+         "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"}},
+    ]}]}}
+    odds = {}
+    for eid, name, pid, line in (
+        ("993001", "Confirmed One", "nba:1630700", 21.5),
+        ("993002", "Confirmed Three", "nba:1630702", 24.5),
+    ):
+        entry = _slate_odds(eid, same_tip, [(name, pid, line)])
+        entry["bookmakers"][0]["markets"][0]["last_update"] = _z(pass1_clock - timedelta(minutes=2))
+        odds[eid] = entry
+
+    shared_db = _DB()
+    calls1: list[tuple[str, str | None]] = []
+    _, out1 = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds, calls=calls1),
+                   clock_at=pass1_clock, schedule=schedule)
+    assert out1["status"] == "READBACK_VERIFIED"
+    first_event = out1["capture"]["propline_event_id"]
+    assert [key for kind, key in calls1 if kind == "ODDS"] == [first_event]
+
+    calls2: list[tuple[str, str | None]] = []
+    _, out2 = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds, calls=calls2),
+                   clock_at=pass2_clock, schedule=schedule)
+    assert out2["status"] == "READBACK_VERIFIED"
+    second_event = out2["capture"]["propline_event_id"]
+    assert {first_event, second_event} == {"993001", "993002"}
+    assert out2["rotation"]["visit_order"][0] == second_event
+    assert [key for kind, key in calls2 if kind == "ODDS"] == [second_event]
+    assert len(shared_db.snapshots.rows) == 2
+
+    # At the MIN_LEAD boundary both games expire cleanly after both were served.
+    _, expired = _run(db=shared_db, fetch=_slate_fetcher(events, lineups, odds),
+                      clock_at=expiry_clock, schedule=schedule)
+    assert expired["status"] == "NO_UPCOMING_NBA_EVENT"
+    assert out1["can_execute"] is False and out2["can_execute"] is False
