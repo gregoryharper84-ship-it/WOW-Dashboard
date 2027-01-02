@@ -664,25 +664,29 @@ def prepare_nba_current_pregame_scorer_receipt(
             typed_failure="MODEL_SCORER_FAILED",
         )
 
-    try:
-        expected_schema, fit_regime = _artifact_feature_schema(certification.model_version)
-    except ValueError:
-        return _hold(
-            "MODEL_UNAVAILABLE",
-            "NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH",
-            identity=identity,
-            feature_package=current_feature_package,
-            source_snapshot_id=source_snapshot_id,
-            typed_failure="MODEL_UNAVAILABLE",
-            certification=certification,
-        )
-    if (
+    scope_mismatch = (
         certification.sport != "NBA"
         or certification.league_scope != "NBA"
         or certification.controlling_specialist != controlling_specialist
         or certification.model_family != MODEL_FAMILY
-        or certification.feature_schema_version != expected_schema
-    ):
+    )
+    expected_schema = fit_regime = None
+    if not scope_mismatch:
+        try:
+            expected_schema, fit_regime = _artifact_feature_schema(certification.model_version)
+        except ValueError as exc:
+            # The registry names a model it cannot describe. That is invalid
+            # registry output, not a missing model.
+            return _hold(
+                "MODEL_OUTPUT_INVALID",
+                str(exc),
+                identity=identity,
+                feature_package=current_feature_package,
+                source_snapshot_id=source_snapshot_id,
+                typed_failure="MODEL_OUTPUT_INVALID",
+                certification=certification,
+            )
+    if scope_mismatch or certification.feature_schema_version != expected_schema:
         return _hold(
             "MODEL_UNAVAILABLE",
             "NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH",
