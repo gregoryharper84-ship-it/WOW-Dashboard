@@ -25,6 +25,13 @@ from v17.multisport_team_event_calibration import (
     apply_binary_artifact,
     verify_calibration_payload_digest,
 )
+from nba_fit_corpus_window import (
+    APPROVED_FIT_REGIMES,
+    SEASON_RESET_FORM,
+    fit_feature_schema_version,
+    is_season_reset,
+)
+from v17.nba_fit_regime_identity import strict_fit_regime_for_version
 from v17.team_event_capability_manifest import CERTIFIED_TEAM_EVENT_SPORTS
 from v17.nba_event_identity import (
     NBAEventIdentityError,
@@ -32,6 +39,10 @@ from v17.nba_event_identity import (
 )
 
 CAN_EXECUTE = False
+NBA_FEATURE_SCHEMAS = frozenset(
+    {FEATURE_SCHEMA_VERSION}
+    | {fit_feature_schema_version(regime) for regime in APPROVED_FIT_REGIMES}
+)
 CONFIRMED_ROTATION_STATES = frozenset({"CONFIRMED", "OFFICIAL", "COMPLETE", "PASS"})
 
 # Typed evidence gaps this scorer can return. Each maps to a Native Research
@@ -54,6 +65,41 @@ LINEUP_EVIDENCE_GAP_CODES = (
 def _is_sha256(value: Any) -> bool:
     token = str(value or "").strip().lower()
     return len(token) == 64 and all(ch in "0123456789abcdef" for ch in token)
+
+
+def _artifact_feature_schema(model_version: Any) -> tuple[str, Any]:
+    """Resolve the exact NBA feature schema named by an artifact version.
+
+    Only NBA versions are classified here. Legacy and W3STD versions keep the
+    cumulative schema; W3RESET versions require the season-reset schema. An
+    unrecognised or ambiguous regime raises; it never inherits the cumulative schema.
+    """
+    regime = strict_fit_regime_for_version(model_version)
+    schema = fit_feature_schema_version(regime)
+    if schema not in NBA_FEATURE_SCHEMAS:
+        raise ValueError("NBA_FEATURE_SCHEMA_UNSUPPORTED")
+    return schema, regime
+
+
+def _feature_regime_blocker(
+    regime: Any,
+    feature_package: Mapping[str, Any],
+) -> str | None:
+    """Require the current feature package to match the fitted design."""
+    audit = feature_package.get("feature_audit")
+    audit = audit if isinstance(audit, Mapping) else {}
+    design = str(audit.get("feature_design") or "CUMULATIVE_FORM")
+    if is_season_reset(regime):
+        if design != SEASON_RESET_FORM or audit.get("fit_regime_tag") != regime.tag:
+            return "NBA_FEATURE_REGIME_MISMATCH"
+        return None
+    # The cumulative producer sends no tag. One that is sent must be the artifact's.
+    supplied = audit.get("fit_regime_tag")
+    if design != "CUMULATIVE_FORM" or (
+        supplied is not None and (regime is None or supplied != regime.tag)
+    ):
+        return "NBA_FEATURE_REGIME_MISMATCH"
+    return None
 
 
 def _timestamp(value: Any) -> datetime | None:
@@ -192,7 +238,7 @@ def _feature_blocker(
         return "NBA_FEATURE_TEAM_IDENTITY_MISMATCH"
     if _timestamp(feature_package.get("event_start_time_utc")) != _timestamp(event_start_time):
         return "NBA_FEATURE_EVENT_TIME_MISMATCH"
-    if str(feature_package.get("feature_schema_version") or "") != FEATURE_SCHEMA_VERSION:
+    if str(feature_package.get("feature_schema_version") or "") not in NBA_FEATURE_SCHEMAS:
         return "NBA_FEATURE_SCHEMA_MISMATCH"
     features = feature_package.get("features")
     if not isinstance(features, Mapping) or set(features) != set(FEATURE_NAMES):
@@ -295,6 +341,15 @@ def _research_receipt(
     payload = artifact.get("artifact_payload")
     if not isinstance(payload, Mapping):
         raise ValueError("NBA_CERTIFIED_MODEL_ARTIFACT_PAYLOAD_INVALID")
+    expected_schema, fit_regime = _artifact_feature_schema(
+        getattr(certification, "model_version", None)
+    )
+    if (
+        str(getattr(certification, "feature_schema_version", "") or "") != expected_schema
+        or str(feature_package.get("feature_schema_version") or "") != expected_schema
+        or _feature_regime_blocker(fit_regime, feature_package)
+    ):
+        raise ValueError("NBA_CERTIFIED_MODEL_ARTIFACT_PAYLOAD_MISMATCH")
     fields = (
         "sport",
         "model_family",
@@ -319,7 +374,7 @@ def _research_receipt(
         str(payload.get("sport") or "").upper() != "NBA"
         or payload.get("model_family") != MODEL_FAMILY
         or payload.get("model_artifact_version") != certification.model_version
-        or payload.get("feature_schema_version") != FEATURE_SCHEMA_VERSION
+        or payload.get("feature_schema_version") != expected_schema
         or tuple(payload.get("feature_names") or ()) != tuple(FEATURE_NAMES)
         or checksum != certification.artifact_sha256
     ):
@@ -395,11 +450,16 @@ def resolve_nba_champion_artifact(client: Any, certification: Any) -> Mapping[st
     row = data[0] if isinstance(data, list) and data else data
     if not isinstance(row, Mapping):
         raise LookupError("NBA_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND")
+    try:
+        expected_schema, _ = _artifact_feature_schema(certification.model_version)
+    except ValueError as exc:
+        raise ValueError("NBA_CERTIFIED_MODEL_ARTIFACT_CERTIFICATION_MISMATCH") from exc
     if (
         str(row.get("sport") or "").upper() != "NBA"
         or str(row.get("model_family") or "") != MODEL_FAMILY
         or str(row.get("model_artifact_version") or "") != certification.model_version
-        or str(row.get("feature_schema_version") or "") != FEATURE_SCHEMA_VERSION
+        or str(row.get("feature_schema_version") or "") != expected_schema
+        or str(getattr(certification, "feature_schema_version", "") or "") != expected_schema
         or str(row.get("artifact_checksum") or "").lower() != certification.artifact_sha256
         or not isinstance(row.get("artifact_payload"), Mapping)
     ):
@@ -604,13 +664,13 @@ def prepare_nba_current_pregame_scorer_receipt(
             typed_failure="MODEL_SCORER_FAILED",
         )
 
-    if (
+    scope_mismatch = (
         certification.sport != "NBA"
         or certification.league_scope != "NBA"
         or certification.controlling_specialist != controlling_specialist
         or certification.model_family != MODEL_FAMILY
-        or certification.feature_schema_version != FEATURE_SCHEMA_VERSION
-    ):
+    )
+    if scope_mismatch:
         return _hold(
             "MODEL_UNAVAILABLE",
             "NBA_CERTIFICATION_SPECIALIST_SCOPE_OR_MODEL_MISMATCH",
@@ -618,6 +678,46 @@ def prepare_nba_current_pregame_scorer_receipt(
             feature_package=current_feature_package,
             source_snapshot_id=source_snapshot_id,
             typed_failure="MODEL_UNAVAILABLE",
+            certification=certification,
+        )
+    # Past this point the registry names an NBA model. A regime or schema it
+    # cannot state correctly is invalid registry output, not a missing model.
+    registry_blocker = None
+    try:
+        expected_schema, fit_regime = _artifact_feature_schema(certification.model_version)
+        if certification.feature_schema_version != expected_schema:
+            registry_blocker = "NBA_CERTIFICATION_FEATURE_SCHEMA_MISMATCH"
+    except ValueError as exc:
+        registry_blocker = str(exc)
+    if registry_blocker:
+        return _hold(
+            "MODEL_OUTPUT_INVALID",
+            registry_blocker,
+            identity=identity,
+            feature_package=current_feature_package,
+            source_snapshot_id=source_snapshot_id,
+            typed_failure="MODEL_OUTPUT_INVALID",
+            certification=certification,
+        )
+    if str(current_feature_package.get("feature_schema_version") or "") != expected_schema:
+        return _hold(
+            "MODEL_INPUTS_INSUFFICIENT",
+            "NBA_FEATURE_SCHEMA_MISMATCH",
+            identity=identity,
+            feature_package=current_feature_package,
+            source_snapshot_id=source_snapshot_id,
+            typed_failure="MODEL_INPUTS_INSUFFICIENT",
+            certification=certification,
+        )
+    regime_blocker = _feature_regime_blocker(fit_regime, current_feature_package)
+    if regime_blocker:
+        return _hold(
+            "MODEL_INPUTS_INSUFFICIENT",
+            regime_blocker,
+            identity=identity,
+            feature_package=current_feature_package,
+            source_snapshot_id=source_snapshot_id,
+            typed_failure="MODEL_INPUTS_INSUFFICIENT",
             certification=certification,
         )
     try:
@@ -946,6 +1046,7 @@ def score_nba_team_event_request(
     server_snapshot_id = None
     server_hydrated = False
     hydration_failure_code = None
+    hydration_failure_typed = "MODEL_INPUTS_INSUFFICIENT"
     hydration_error_type = None
     hydrate = getattr(event_api, "hydrate_nba_features", None)
     if callable(hydrate):
@@ -969,6 +1070,10 @@ def score_nba_team_event_request(
             raw_code = getattr(exc, "code", None)
             if isinstance(raw_code, str) and raw_code.strip():
                 hydration_failure_code = raw_code.strip()
+            # An unknown certified regime is invalid registry output, not
+            # missing inputs. Keep the same typed failure as the direct scorer.
+            if hydration_failure_code == "NBA_FIT_REGIME_UNRECOGNISED":
+                hydration_failure_typed = "MODEL_OUTPUT_INVALID"
 
     if canonical_hydration_required:
         if not server_hydrated:
@@ -980,14 +1085,19 @@ def score_nba_team_event_request(
                 extra["hydration_error_type"] = hydration_error_type
             if hydration_failure_code:
                 extra["hydration_failure_code"] = hydration_failure_code
+            code = hydration_failure_typed
+            status_code = (
+                422 if code == "MODEL_INPUTS_INSUFFICIENT"
+                else 409 if code == "MODEL_UNAVAILABLE" else 500
+            )
             raise bridges._model_failure_detail(
                 req,
-                code="MODEL_INPUTS_INSUFFICIENT",
+                code=code,
                 blocker=(
                     hydration_failure_code
                     or "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
                 ),
-                status_code=422,
+                status_code=status_code,
                 extra=extra,
             )
     else:

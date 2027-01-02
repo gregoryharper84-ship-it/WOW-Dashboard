@@ -174,6 +174,25 @@ def test_nba_typed_producer_failure_is_preserved_not_collapsed():
     assert got.value.detail["can_execute"] is False
 
 
+def test_nba_unknown_certified_regime_is_invalid_output_not_missing_input():
+    from v17.nba_fit_regime_identity import NBAFitRegimeIdentityError
+
+    def fail(_req):
+        raise NBAFitRegimeIdentityError()
+
+    with pytest.raises(HTTPException) as got:
+        nba.score_nba_team_event_request(
+            _nba_request(),
+            event_api=SimpleNamespace(hydrate_nba_features=fail),
+            canonical_hydration_required=True,
+        )
+    assert got.value.status_code == 500
+    assert got.value.detail["code"] == "MODEL_OUTPUT_INVALID"
+    assert got.value.detail["blockers"] == ["NBA_FIT_REGIME_UNRECOGNISED"]
+    assert got.value.detail["hydration_failure_code"] == "NBA_FIT_REGIME_UNRECOGNISED"
+    assert got.value.detail["model_invoked"] is False
+
+
 def test_nba_server_hydration_requires_own_lineup_not_caller_fallback(monkeypatch):
     monkeypatch.setattr(nba, "prepare_nba_current_pregame_scorer_receipt",
                         lambda **_kw: pytest.fail("unsafe caller lineup reached scorer"))

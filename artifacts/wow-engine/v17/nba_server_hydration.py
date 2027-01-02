@@ -273,6 +273,26 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
             'lineup_evidence':lineup_evidence}
 
 
+def _active_nba_fit_regime(db):
+    """Return the active certified NBA season-reset regime, or None to fall back.
+
+    Only a currently certified W3RESET artifact selects the season-reset
+    producer. Registry outages, legacy pairs and W3STD pairs keep the existing
+    cumulative PR #1511 builder. A certified version with an unknown or ambiguous
+    regime raises its typed code; the scorer reports it as MODEL_OUTPUT_INVALID.
+    """
+    from nba_fit_corpus_window import is_season_reset
+    from v17.fitted_team_event_certification import resolve_certification
+    from v17.nba_fit_regime_identity import strict_fit_regime_for_version
+
+    try:
+        certification = resolve_certification(db, sport="NBA", league_scope="NBA")
+    except Exception:
+        return None
+    regime = strict_fit_regime_for_version(getattr(certification, "model_version", None))
+    return regime if is_season_reset(regime) else None
+
+
 def hydrate_nba_features(db, req, *, source_authorized, load_capture,
                          personnel_authorized=False, load_personnel=None):
     """Candidate entry point for a future server-owned event_api registration.
@@ -292,6 +312,15 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture,
         home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
             req.home_team, req.away_team
         )
+        regime = _active_nba_fit_regime(db)
+        if regime is not None:
+            from v17.nba_current_pregame_features import hydrate_nba_regime_current_features
+
+            return hydrate_nba_regime_current_features(
+                db, event_start_time=req.event_start_time_utc,
+                home_team_alias=home_alias, away_team_alias=away_alias,
+                event_id=req.official_event_id, fit_regime=regime,
+            )
         return hydrate_current_basketball_features(
             db, sport='NBA', event_start_time=req.event_start_time_utc,
             home_team_alias=home_alias, away_team_alias=away_alias,

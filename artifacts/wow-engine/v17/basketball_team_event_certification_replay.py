@@ -28,6 +28,8 @@ from fastapi import FastAPI
 
 from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY
 from github_actions_oidc import scout_route_auth_dependency
+from nba_fit_corpus_window import fit_feature_schema_version
+from v17.nba_fit_regime_identity import NBAFitRegimeIdentityError, strict_fit_regime_for_version
 from v17.nba_team_event_certification_replay import _sha256_json
 from v17.team_event_model_development_manifest import development_lane
 
@@ -193,13 +195,32 @@ def _artifact_payload_blocker(artifact: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _expected_feature_schema(artifact: Mapping[str, Any]) -> str | None:
+    """Exact feature schema named by the artifact's own NBA fit regime.
+
+    WNBA always uses the cumulative schema. NBA legacy and W3STD versions also
+    keep it; only a W3RESET version maps to the season-reset schema. None means
+    the NBA version does not name exactly one known regime.
+    """
+    if _text(artifact.get("sport")).upper() != "NBA":
+        return FEATURE_SCHEMA_VERSION
+    try:
+        regime = strict_fit_regime_for_version(artifact.get("model_artifact_version"))
+    except NBAFitRegimeIdentityError:
+        return None
+    return fit_feature_schema_version(regime)
+
+
 def _artifact_blockers(artifact: Mapping[str, Any]) -> list[str]:
     blockers: list[str] = []
     if _text(artifact.get("model_family")) != MODEL_FAMILY:
         blockers.append("ARTIFACT_MODEL_FAMILY_UNSUPPORTED")
     if not _text(artifact.get("model_artifact_version")):
         blockers.append("ARTIFACT_VERSION_MISSING")
-    if _text(artifact.get("feature_schema_version")) != FEATURE_SCHEMA_VERSION:
+    expected_schema = _expected_feature_schema(artifact)
+    if expected_schema is None:
+        blockers.append("ARTIFACT_FIT_REGIME_UNRECOGNISED")
+    elif _text(artifact.get("feature_schema_version")) != expected_schema:
         blockers.append("ARTIFACT_FEATURE_SCHEMA_UNSUPPORTED")
     if _text(artifact.get("artifact_format")) != ARTIFACT_FORMAT:
         blockers.append("ARTIFACT_FORMAT_UNSUPPORTED")
