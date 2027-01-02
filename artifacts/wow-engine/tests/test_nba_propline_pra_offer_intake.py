@@ -398,6 +398,72 @@ def test_official_game_identity_gates(game_change, code):
     assert "ODDS" not in [k for k, _q in calls]
 
 
+def test_official_game_id_not_in_schedule_is_held_before_odds():
+    schedule = _schedule_for(EVENTS, LINEUPS)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameId"] = "0022609999"
+    calls = []
+    db, out = _run(schedule=schedule, calls=calls)
+    hold = out["holds"][0]
+    assert hold["code"] == "OFFICIAL_GAME_START_TIME_UNVERIFIED"
+    assert hold["reason"] == "OFFICIAL_GAME_ID_NOT_IN_SCHEDULE"
+    assert db.snapshots.upserts == 0
+    assert "ODDS" not in [k for k, _q in calls]
+
+
+def test_official_schedule_team_mismatch_is_held_before_odds():
+    schedule = _schedule_for(EVENTS, LINEUPS)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["homeTeam"] = {"teamTricode": "NYK"}
+    calls = []
+    db, out = _run(schedule=schedule, calls=calls)
+    assert out["holds"][0]["code"] == "OFFICIAL_SCHEDULE_TEAM_MISMATCH"
+    assert db.snapshots.upserts == 0
+    assert "ODDS" not in [k for k, _q in calls]
+
+
+@pytest.mark.parametrize("game_status,code", [(2, "EVENT_ALREADY_STARTED"), (3, "EVENT_ALREADY_STARTED"),
+                                              ("scheduled", "OFFICIAL_GAME_STATUS_INVALID")])
+def test_official_schedule_wrong_game_status_is_held_before_odds(game_status, code):
+    schedule = _schedule_for(EVENTS, LINEUPS)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameStatus"] = game_status
+    calls = []
+    db, out = _run(schedule=schedule, calls=calls)
+    assert out["holds"][0]["code"] == code
+    assert db.snapshots.upserts == 0
+    assert "ODDS" not in [k for k, _q in calls]
+
+
+def test_official_schedule_http_failure_is_a_typed_hold_before_odds():
+    calls = []
+    db, out = _run(calls=calls, official_status=403)
+    assert out["holds"][0]["code"] == "NBA_SCHEDULE_UNAVAILABLE"
+    assert db.snapshots.upserts == 0
+    assert "ODDS" not in [k for k, _q in calls]
+
+
+def test_post_tip_official_start_is_held_before_odds():
+    # Book start is still ahead, but the verified official tip has passed.
+    clock_at = NOW.replace(hour=12, minute=0, second=0, microsecond=0)
+    if clock_at > NOW:
+        clock_at -= timedelta(days=1)
+    official_tip = clock_at - timedelta(minutes=1)
+    book_tip = clock_at + timedelta(minutes=13)
+    events = [{**EVENTS[0], "commence_time": _z(book_tip)}]
+    odds = deepcopy(ODDS)
+    odds["commence_time"] = _z(book_tip)
+    odds["bookmakers"][0]["markets"][0]["last_update"] = _z(clock_at - timedelta(minutes=5))
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0]["game_date"] = probe._eastern_date(book_tip).isoformat()
+    schedule = _schedule_for(events, lineups)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(official_tip)
+    calls = []
+    db, out = _run(clock_at=clock_at, events=events, lineups=lineups, odds=odds,
+                   schedule=schedule, calls=calls)
+    assert out["game_outcomes"][0]["status"] == "HELD"
+    assert out["game_outcomes"][0]["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
+    assert db.snapshots.upserts == 0
+    assert "ODDS" not in [k for k, _q in calls]
+
+
 # The lead is measured to the verified official tip, so ten minutes is enough.
 @pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=10), TIP - timedelta(minutes=5), TIP,
                                       TIP + timedelta(minutes=1)])
