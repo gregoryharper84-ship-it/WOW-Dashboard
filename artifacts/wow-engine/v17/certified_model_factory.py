@@ -243,9 +243,10 @@ def receive_research_handoff(handoff: Mapping[str, Any]) -> dict[str, Any]:
         return out("REJECTED", "FACTORY_HANDOFF_PROBABILITY_FORBIDDEN")
     if handoff["freshness"] != "FRESH" or handoff["conflict_status"] != "CONSISTENT":
         return out("HELD", "FACTORY_HANDOFF_EVIDENCE_NOT_VERIFIED")
+    from v17.native_research.rights import training_permitted
+
     rights = handoff["rights"]
-    if (rights.get("model_training_permitted") != "YES" or rights.get("unresolved_upstream_rights")
-            or rights.get("commercial_restrictions")):
+    if not training_permitted(rights):
         return out("HELD", "FACTORY_HANDOFF_SOURCE_RIGHTS_REVIEW_REQUIRED")
     return out("QUEUED_FOR_INDEPENDENT_SOURCE_REVIEW")
 

@@ -336,6 +336,199 @@ def test_software_license_is_never_a_data_license():
                                       terms_url=None, robots_permitted=True, assessed_at=NOW)
     assert cc0["production_use_permitted"] == "UPSTREAM_RIGHTS_UNRESOLVED"  # compilation of a third party
     assert rights.training_permitted(cc0) is False
+    share_alike = rights.assess_source_rights(
+        "ftn", software_spdx=None, terms_text="FTN data is licensed CC BY-SA 4.0.",
+        terms_url=None, robots_permitted=True, assessed_at=NOW,
+    )
+    assert "SHARE_ALIKE_REVIEW_REQUIRED" in share_alike["commercial_restrictions"]
+    assert rights.training_permitted(share_alike) is False
+
+
+def test_prop_line_terms_allow_internal_model_training_but_restrict_redistribution():
+    terms = """
+    Keep your own records, including after you cancel. Store data locally for research and backtests.
+    Build models and use AI tools (ChatGPT, Claude and others) on the data: yes.
+    PropLine grants a non-exclusive right to call the PropLine API for your own internal use,
+    including building applications, models, websites, bots, and tools that consume our data.
+    You may surface PropLine-derived insights inside your own product.
+    Bulk redistribution of PropLine data is prohibited. You may not resell, sublicense,
+    publish as a dataset, or share with third parties any substantial portion of the data.
+    You may not share your API key.
+    Licensed Data is included only on plans at USD 39 per month or more and currently covers
+    Caesars, bet365 and Circa.
+    """
+    rec = rights.assess_source_rights(
+        "prop-line:betmgm-betrivers-subset", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+        source_context={"books": ["BetMGM", "BetRivers"]},
+    )
+    assert rec["model_training_permitted"] == "YES"
+    assert rec["storage_permitted"] == "YES"
+    assert rec["automated_acquisition_permitted"] == "YES"
+    assert rec["research_access"] == "AUTHENTICATED_API_KEY_REQUIRED"
+    assert rec["commercial_restrictions"] == [
+        "BULK_REDISTRIBUTION_PROHIBITED", "API_KEY_NONTRANSFERABLE"
+    ]
+    evidence_kinds = {item["kind"] for item in rec["evidence"]}
+    assert "api_key_nontransferable" in evidence_kinds
+    context_evidence = next(item for item in rec["evidence"] if item["kind"] == "licensed_data_context")
+    assert context_evidence["books"] == ["betmgm", "betrivers"]
+    assert context_evidence["licensed_books_in_scope"] == []
+    assert rights.training_permitted(rec) is True
+    # Internal model-building permission is not a production-use grant.
+    assert rec["production_use_permitted"] == "UNRESOLVED"
+    unverified_scope = rights.assess_source_rights(
+        "prop-line:unknown-book-scope", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert "LICENSED_DATA_BOOK_SCOPE_UNVERIFIED" in unverified_scope["commercial_restrictions"]
+    assert rights.training_permitted(unverified_scope) is False
+    assert rights.storage_status(unverified_scope) == "METADATA_ONLY_RIGHTS_UNRESOLVED"
+    under_tier = rights.assess_source_rights(
+        "prop-line:caesars-under-tier", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+        source_context={"books": ["Caesars"], "plan_price_usd": 29},
+    )
+    assert "LICENSED_DATA_PLAN_MINIMUM_NOT_MET" in under_tier["commercial_restrictions"]
+    assert rights.training_permitted(under_tier) is False
+    assert rights.storage_status(under_tier) == "METADATA_ONLY_RIGHTS_UNRESOLVED"
+    licensed_tier = rights.assess_source_rights(
+        "prop-line:caesars-licensed-tier", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+        source_context={"books": ["Caesars"], "plan_price_usd": 39},
+    )
+    assert rights.training_permitted(licensed_tier) is True
+    assert rights.storage_status(licensed_tier) == "STORAGE_PERMITTED"
+    assert rec["production_use_authorized"] is False
+    assert rec["review_status"] == "PENDING_INDEPENDENT_REVIEW"
+
+
+def test_disney_espn_terms_explicitly_hold_ai_training_and_automated_extraction():
+    terms = """
+    A limited license for personal, noncommercial use only, with no right to reproduce,
+    distribute, make available or transform any Disney Product, including in connection
+    with any use, creation, development, modification, prompting, fine-tuning, training,
+    testing, benchmarking or validation of any artificial intelligence tool.
+    You agree that you will not access, monitor, copy or extract Disney Products using
+    a robot, spider, script, or other automated means, including for AI tools or data mining.
+    Commercial or business-related use is prohibited absent express written permission.
+    """
+    rec = rights.assess_source_rights(
+        "espn:disney-us-terms", software_spdx=None, terms_text=terms,
+        terms_url="https://disneytermsofuse.com/english/", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["storage_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
+    assert rec["model_training_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
+    assert rec["automated_acquisition_permitted"] == "NO"
+    assert rec["research_access"] == "TERMS_RESTRICTED"
+    assert "AI_TRAINING_TESTING_BENCHMARKING_VALIDATION_PROHIBITED" in rec["commercial_restrictions"]
+    assert "AUTOMATED_EXTRACTION_PROHIBITED" in rec["commercial_restrictions"]
+    assert rights.training_permitted(rec) is False
+    assert rec["production_use_authorized"] is False
+
+
+def test_mlb_stats_api_noncommercial_nonbulk_terms_remain_held():
+    terms = """
+    Only individual, non-commercial, non-bulk use of the Materials is permitted and any
+    other use is prohibited without prior written authorization from MLBAM.
+    Authorized users are prohibited from using the Materials in any commercial manner
+    other than as expressly authorized by MLBAM.
+    """
+    rec = rights.assess_source_rights(
+        "mlbam:stats-api-copyright-notice", software_spdx=None, terms_text=terms,
+        terms_url="https://gdx.mlb.com/components/copyright.txt", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["model_training_permitted"] == "NON_COMMERCIAL_ONLY"
+    assert rec["production_use_permitted"] == "NO_WITHOUT_PRIOR_WRITTEN_AUTHORIZATION"
+    assert "NON_BULK_USE_ONLY" in rec["commercial_restrictions"]
+    evidence_kinds = {item["kind"] for item in rec["evidence"]}
+    assert "non_bulk_use_only" in evidence_kinds
+    assert "PRIOR_WRITTEN_AUTHORIZATION_REQUIRED" in rec["commercial_restrictions"]
+    assert rights.training_permitted(rec) is False
+
+
+def test_nflverse_stats_player_general_repository_license_does_not_clear_release_scope():
+    terms = """
+    Most nflverse data releases are licensed CC BY 4.0. FTN data are licensed
+    CC BY-SA 4.0. The stats_player release contains player summary statistics
+    created by nflfastR::calculate_stats().
+    """
+    rec = rights.assess_source_rights(
+        "github:nflverse/nflverse-data:release:stats_player", software_spdx=None, terms_text=terms,
+        terms_url="https://github.com/nflverse/nflverse-data/releases/tag/stats_player",
+        robots_permitted=True, assessed_at=NOW,
+        source_context={"release_specific_license_verified": False},
+    )
+    assert rec["data_license_label"] == "MULTIPLE_LICENSES_UNRESOLVED"
+    assert rec["model_training_permitted"] == "UNRESOLVED_RELEASE_SPECIFIC_LICENSE"
+    assert rec["storage_permitted"] == "UNRESOLVED_RELEASE_SPECIFIC_LICENSE"
+    assert rec["production_use_permitted"] == "UNRESOLVED_RELEASE_SPECIFIC_LICENSE"
+    assert "RELEASE_SPECIFIC_LICENSE_UNVERIFIED" in rec["commercial_restrictions"]
+    assert rec["unresolved_upstream_rights"] is True
+    assert rights.training_permitted(rec) is False
+
+
+def test_hypothetical_nflverse_release_specific_license_evidence_can_enable_research_only():
+    # Hypothetical positive fixture only; it is not evidence that the current
+    # stats_player release has been independently cleared.
+    terms = "This hypothetical stats_player release is explicitly licensed CC BY 4.0."
+    rec = rights.assess_source_rights(
+        "github:nflverse/nflverse-data:release:stats_player", software_spdx=None, terms_text=terms,
+        terms_url="https://github.com/nflverse/nflverse-data/releases/tag/stats_player",
+        robots_permitted=True, assessed_at=NOW,
+        source_context={
+            "release_specific_license_verified": True,
+            "release_commit_sha": "a" * 40,
+            "release_license_evidence_sha256": "b" * 64,
+            "upstream_rights_cleared": True,
+            "source_review_receipt_status": "PASS",
+            "source_review_receipt_id": "source-rights-review-123",
+            "source_review_reviewer_identity": "independent-reviewer",
+            "source_review_receipt_sha256": "c" * 64,
+        },
+    )
+    assert rec["data_license_label"] == "CC-BY-4.0"
+    assert rec["model_training_permitted"] == "YES"
+    assert rights.training_permitted(rec) is True
+
+
+def test_negated_model_training_and_storage_language_overrides_affirmative_phrases():
+    terms = """
+    Data licensed CC BY 4.0.
+    You may not build models and use AI tools on the data.
+    You may not store data locally for research and backtests.
+    """
+    rec = rights.assess_source_rights(
+        "test:negated-training-storage", software_spdx=None, terms_text=terms,
+        terms_url="https://example.invalid/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["model_training_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
+    assert rec["storage_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
+    assert rights.training_permitted(rec) is False
+    assert rights.storage_status(rec) == "METADATA_ONLY_RIGHTS_UNRESOLVED"
+
+
+def test_affirmative_script_access_is_not_automated_extraction_prohibited():
+    terms = "Data licensed CC BY 4.0. You may access the data using a script."
+    rec = rights.assess_source_rights(
+        "test:affirmative-script-access", software_spdx=None, terms_text=terms,
+        terms_url="https://example.invalid/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["automated_acquisition_permitted"] == "YES"
+    assert "AUTOMATED_EXTRACTION_PROHIBITED" not in rec["commercial_restrictions"]
+
+
+def test_prohibited_automated_extraction_is_detected_with_negative_language():
+    terms = (
+        "You will not access, monitor, copy or extract these data using any "
+        "robot, spider, scraper, script, software, code or automated means."
+    )
+    rec = rights.assess_source_rights(
+        "test:prohibited-automated-extraction", software_spdx=None, terms_text=terms,
+        terms_url="https://example.invalid/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["automated_acquisition_permitted"] == "NO"
+    assert "AUTOMATED_EXTRACTION_PROHIBITED" in rec["commercial_restrictions"]
 
 
 def test_freshness_cross_check_and_league_file_selection():
@@ -366,6 +559,24 @@ def test_factory_rejects_probability_and_authority_in_handoff():
     assert receive_research_handoff({**base, "win_probability": 0.6})["code"] == "FACTORY_HANDOFF_PROBABILITY_FORBIDDEN"
     assert receive_research_handoff({**base, "can_execute": True})["code"] == "FACTORY_HANDOFF_AUTHORITY_INVALID"
     assert receive_research_handoff({**base, "conflict_status": "CONFLICT"})["status"] == "HELD"
+    restricted_distribution = {
+        **base,
+        "rights": {
+            "model_training_permitted": "YES",
+            "unresolved_upstream_rights": False,
+            "commercial_restrictions": ["BULK_REDISTRIBUTION_PROHIBITED"],
+        },
+    }
+    assert receive_research_handoff(restricted_distribution)["status"] == "QUEUED_FOR_INDEPENDENT_SOURCE_REVIEW"
+    noncommercial = {
+        **base,
+        "rights": {
+            "model_training_permitted": "NON_COMMERCIAL_ONLY",
+            "unresolved_upstream_rights": False,
+            "commercial_restrictions": ["NON_COMMERCIAL_ONLY"],
+        },
+    }
+    assert receive_research_handoff(noncommercial)["code"] == "FACTORY_HANDOFF_SOURCE_RIGHTS_REVIEW_REQUIRED"
     for out in (receive_research_handoff(base), receive_research_handoff({})):
         assert out["certification_performed"] is False and out["probability_publishable"] is False
 
