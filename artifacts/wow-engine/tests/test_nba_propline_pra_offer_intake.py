@@ -652,3 +652,83 @@ def test_malformed_skipped_lineup_preserves_confirmed_handoff(invalid_home):
     assert out["game_outcomes"][1]["identity_hold"] == "LINEUP_TEAMS_INVALID"
     from v17 import prop_universal_forward_evidence as forward
     assert forward._eligible_exact_pra_snapshot(db, out["capture"]["source_snapshot_id"], NOW)
+
+
+def _book(key, outcomes, *, last_update=None):
+    return {"key": key, "title": key.upper(),
+            "markets": [{"key": intake.MARKET_KEY, "last_update": last_update or _z(NOW - timedelta(minutes=5)),
+                         "outcomes": outcomes}]}
+
+
+def test_conflicting_quote_from_one_book_is_never_priced():
+    outcomes = [_outcome("Over", -115), _outcome("Under", -105),
+                _outcome("Over", -130), _outcome("Under", -105)]
+    odds = {**ODDS, "bookmakers": [_book("draftkings", outcomes)]}
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 0
+    assert out["holds"][0]["code"] == "NO_TWO_SIDED_PRA_OFFER" and out["holds"][0]["ambiguous"] == 1
+
+
+def test_a_conflict_across_two_markets_of_one_book_is_ambiguous_and_an_exact_repeat_is_one_offer():
+    first = _book("draftkings", [_outcome("Over", -115), _outcome("Under", -105)])
+    second = _book("draftkings", [_outcome("Over", -120), _outcome("Under", -105)])
+    odds = {**ODDS, "bookmakers": [first, second]}
+    ambiguous: list[dict] = []
+    assert intake._two_sided_offers(odds, "991179", TIP, NOW, ambiguous) == [] and len(ambiguous) == 1
+    ambiguous = []
+    repeated = {**ODDS, "bookmakers": [first, deepcopy(first)]}
+    assert len(intake._two_sided_offers(repeated, "991179", TIP, NOW, ambiguous)) == 1 and not ambiguous
+
+
+def test_one_ambiguous_book_does_not_block_another_fresh_book():
+    conflict = _book("draftkings", [_outcome("Over", -115), _outcome("Under", -105),
+                                    _outcome("Over", -130), _outcome("Under", -105)])
+    clean = _book("fanduel", [_outcome("Over", -112), _outcome("Under", -108)])
+    db, out = _run(odds={**ODDS, "bookmakers": [conflict, clean]})
+    assert out["status"] == "READBACK_VERIFIED" and db.snapshots.upserts == 1
+    assert out["capture"]["book"] == "fanduel"
+
+
+def _resolve(quoted, official="Dyson Daniels", *, pid="nba:1630700", role="starter", status="confirmed"):
+    player = {**base_player("nba:1630700", official), "role": role, "status": status}
+    game = {"teams": [{"team_abbr": "ATL", "players": [player]},
+                      {"team_abbr": "BOS", "players": [_player("nba:1628369", "Jayson Tatum")]}]}
+    side = {"player_id": pid}
+    try:
+        return intake._lineup_player(game, {"player": quoted, "over": side, "under": side})[2]
+    except intake._Hold as hold:
+        return hold.code
+
+
+def base_player(pid, name):
+    return _player(pid, name)
+
+
+@pytest.mark.parametrize("quoted,official", [
+    ("Dyson Daniels (ATL)", "Dyson Daniels"), ("Dyson Daniels (atl) ", "Dyson Daniels"),
+    ("Darius Acuff Jr. (ATL)", "Darius Acuff Jr."), ("Egor Demin", "Egor D\u00ebmin"),
+    ("Nikola Jokic", "Nikola Joki\u0107"), ("Luka Doncic", "Luka Don\u010di\u0107"),
+    ("Dennis Schroder", "Dennis Schr\u00f6der"), ("Nikola Durisic", "Nikola \u0110uri\u0161i\u0107"),
+])
+def test_pra_accents_and_own_team_suffix_resolve(quoted, official):
+    assert _resolve(quoted, official) == "1630700"
+
+
+@pytest.mark.parametrize("quoted,official", [
+    ("Dyson Daniels (BOS)", "Dyson Daniels"), ("Trey Murphy", "Trey Murphy III"),
+    ("Trey Murphy (ATL)", "Trey Murphy III"), ("Bogus Teammate (ATL)", "Dyson Daniels"),
+    ("D Daniels", "Dyson Daniels"),
+])
+def test_pra_other_name_differences_stay_a_conflict(quoted, official):
+    assert _resolve(quoted, official) == "OFFER_PLAYER_NAME_IDENTITY_CONFLICT"
+
+
+def test_pra_suffixed_quote_is_stored_under_the_official_name():
+    odds = deepcopy(ODDS)
+    for market in odds["bookmakers"][0]["markets"]:
+        for outcome in market["outcomes"]:
+            outcome["description"] = "Dyson Daniels (ATL)"
+    db, out = _run(odds=odds)
+    assert out["status"] == "READBACK_VERIFIED" and out["capture"]["player"] == "Dyson Daniels"
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    assert row["player"] == "Dyson Daniels" and row["opportunity_ledger"]["quoted_offer"]["book"] == "draftkings"

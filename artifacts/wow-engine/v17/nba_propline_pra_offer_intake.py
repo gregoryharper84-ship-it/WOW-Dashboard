@@ -35,6 +35,7 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from typing import Any, Callable, Mapping
 from urllib.parse import quote, urlencode
 
@@ -139,6 +140,31 @@ def _name_key(value: Any) -> str:
     return " ".join(re.sub(r"[^a-z0-9 ]", " ", str(value or "").lower().replace(".", "")).split())
 
 
+_UNDECOMPOSED = str.maketrans("\u0111\u0110\u0142\u0141\u00f8\u00d8\u0131", "dDlLoOi")  # letters NFKD leaves whole
+_TEAM_SUFFIX = re.compile(r"(.*\S)\s*\(([A-Za-z]{2,4})\)\s*")
+
+
+def _plain_name_key(value: Any) -> str:
+    """``_name_key`` with accents removed: Egor D\u00ebmin and Egor Demin give one key."""
+    text = unicodedata.normalize("NFKD", str(value or "").translate(_UNDECOMPOSED))
+    return _name_key("".join(c for c in text if not unicodedata.combining(c)))
+
+
+def _spelling_of(quoted: Any, official: Any, team_abbr: Any) -> bool:
+    """Whether a quote spells this official player's name, once the official id has matched.
+
+    Only two differences are allowed: accents, and a trailing ``(TEAM)`` that is his own
+    team. A dropped or added Jr. or III, or any other difference, is still a conflict.
+    """
+    text = str(quoted or "")
+    suffix = _TEAM_SUFFIX.fullmatch(text)
+    if suffix:
+        if suffix.group(2).upper() != str(team_abbr or "").strip().upper():
+            return False
+        text = suffix.group(1)
+    return bool(_plain_name_key(text)) and _plain_name_key(text) == _plain_name_key(official)
+
+
 def _count(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -210,7 +236,13 @@ def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str,
     return game
 
 
-def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datetime) -> list[dict[str, Any]]:
+def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datetime,
+                      ambiguous: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Fresh offers with both sides quoted.
+
+    A book that quotes one player, line and side twice with different terms has no single
+    price. That offer is never returned; it goes to ``ambiguous`` when the caller asks.
+    """
     if not isinstance(odds, Mapping) or str(odds.get("id") or "") != event_id:
         raise _Hold("ODDS_EVENT_IDENTITY_CONFLICT")
     if _utc(odds.get("commence_time")) != tip:
@@ -218,7 +250,12 @@ def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datet
     books = odds.get("bookmakers")
     if not isinstance(books, list):
         raise _Hold("ODDS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(odds))
-    offers = []
+    offers: dict[tuple[str, str, float], dict[str, Any]] = {}
+    conflicts: set[tuple[str, str, float]] = set()
+
+    def terms(outcome: Mapping[str, Any]) -> tuple[Any, str]:
+        return outcome.get("price"), str(outcome.get("player_id") or "")
+
     for book in sorted((b for b in books if isinstance(b, Mapping)), key=lambda b: str(b.get("key") or "")):
         book_key = str(book.get("key") or "").strip()
         for market in book.get("markets") or []:
@@ -235,13 +272,25 @@ def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datet
                 player = " ".join(str(outcome.get("description") or "").split())
                 if side not in ("OVER", "UNDER") or not player or _count(point) is None or isinstance(price, bool) or not isinstance(price, int):
                     continue
-                sides.setdefault((player, float(point)), {})[side] = outcome
+                pair = sides.setdefault((player, float(point)), {})
+                if side in pair and terms(pair[side]) != terms(outcome):
+                    conflicts.add((book_key, player, float(point)))
+                pair[side] = outcome
             for (player, point), pair in sorted(sides.items()):
-                if set(pair) == {"OVER", "UNDER"}:
-                    offers.append({"book": book_key, "book_title": str(book.get("title") or "")[:48] or None,
-                                   "market_key": MARKET_KEY, "market_last_update": updated.isoformat(),
-                                   "player": player, "line": point, "over": pair["OVER"], "under": pair["UNDER"]})
-    return offers
+                if set(pair) != {"OVER", "UNDER"}:
+                    continue
+                key = (book_key, player, point)
+                earlier = offers.get(key)
+                if earlier and any(terms(earlier[s.lower()]) != terms(pair[s]) for s in ("OVER", "UNDER")):
+                    conflicts.add(key)
+                if earlier and _utc(earlier["market_last_update"]) >= updated:
+                    continue
+                offers[key] = {"book": book_key, "book_title": str(book.get("title") or "")[:48] or None,
+                               "market_key": MARKET_KEY, "market_last_update": updated.isoformat(),
+                               "player": player, "line": point, "over": pair["OVER"], "under": pair["UNDER"]}
+    if ambiguous is not None:
+        ambiguous.extend({"book": b, "player": p, "line": line} for b, p, line in sorted(conflicts))
+    return [offer for key, offer in offers.items() if key not in conflicts]
 
 
 def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any], str]:
@@ -263,6 +312,10 @@ def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[M
     match = _NBA_PLAYER_ID.fullmatch(pid)
     if match is None:
         raise _Hold("OFFICIAL_PLAYER_ID_MISSING")
+    if _name_key(player.get("player_name")) != _name_key(offer.get("player")) and not (
+        _spelling_of(offer.get("player"), player.get("player_name"), team.get("team_abbr"))  # reached by official id only
+    ):
+        raise _Hold("OFFER_PLAYER_NAME_IDENTITY_CONFLICT")
     if str(player.get("role") or "").strip().lower() != "starter":
         raise _Hold("PLAYER_ROLE_NOT_STARTER")
     if str(player.get("status") or "").strip().lower() not in _STARTER_STATUS_BASIS:
@@ -298,7 +351,7 @@ def _stat(stats: Mapping[str, Any], name: str) -> float | None:
 def _recent_games(payload: Any, player: str, team_abbr: str, tip: datetime) -> list[dict[str, Any]]:
     if not isinstance(payload, Mapping) or not isinstance(payload.get("games"), list):
         raise _Hold("PROPLINE_GAME_LOG_SHAPE_UNRECOGNIZED", top_level_keys=_keys(payload))
-    if _name_key(payload.get("player_name")) != _name_key(player):
+    if _plain_name_key(payload.get("player_name")) != _plain_name_key(player):
         raise _Hold("GAME_LOG_PLAYER_IDENTITY_CONFLICT")
     rows, seen, stats_keys = [], set(), None
     for game in payload["games"]:
@@ -599,7 +652,8 @@ def capture_nba_pra_offer(
                 odds_calls += 1
                 odds, odds_receipt = _get_json(ODDS_URL.format(event_id=event_id), {"markets": MARKET_KEY},
                                                key, fetch, clock, "ODDS")
-                offers = _two_sided_offers(odds, event_id, tip, _utc(odds_receipt["fetched_at"]))
+                ambiguous: list[dict[str, Any]] = []
+                offers = _two_sided_offers(odds, event_id, tip, _utc(odds_receipt["fetched_at"]), ambiguous)
             except _Hold as hold:
                 game_outcome["reason"] = hold.code
                 out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
@@ -607,13 +661,16 @@ def capture_nba_pra_offer(
             if not offers:
                 game_outcome["reason"] = "NO_TWO_SIDED_PRA_OFFER"
                 out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_PRA_OFFER",
-                                     "books": len(odds.get("bookmakers") or [])})
+                                     "books": len(odds.get("bookmakers") or []), "ambiguous": len(ambiguous)})
                 continue
             for offer in _confirmed_first_offers(game, offers):
                 if game_log_calls >= history_ceiling:
                     break
                 try:
                     team, player, person_id = _lineup_player(game, offer)
+                    if _name_key(player.get("player_name")) != _name_key(offer["player"]):
+                        # One player, one name: snapshots use the lineup's spelling.
+                        offer = {**offer, "player": str(player["player_name"]).strip()}
                     if _already_frozen(
                         db, f"NBA:{game['source_game_id']}", offer["player"], float(offer["line"]),
                         book=offer["book"], team=str(team.get("team_abbr") or ""),
