@@ -28,7 +28,9 @@ import wnba_prop_auto_hydration
 import nfl_prop_auto_hydration
 
 from v17.cross_sport_certification_inventory import CERTIFICATION_SPORTS
+from v17.nba_prop_auto_hydration import SUPPORTED_STATS as NBA_HYDRATION_STATS
 from v17.prop_capability_manifest import DECLARED_PROP_LANES, normalize_prop_sport
+from v17.wnba_composite_auto_hydration import COMPONENT_COLUMNS as WNBA_COMPOSITE_COLUMNS
 
 CAN_EXECUTE = False
 FEATURE_SCHEMA_VERSION = "PROP_FEATURES_V1"
@@ -93,11 +95,17 @@ def hydration_route_registered(sport: str, stat_type: str) -> bool:
     if sport_key == "MLB":
         return stat_key == "PITCHER_STRIKEOUTS" or stat_key in WORKLOAD_STATS
     if sport_key == "WNBA":
+        if stat_key in WNBA_COMPOSITE_COLUMNS:
+            return True
         column = wnba_prop_auto_hydration.STAT_COLUMNS.get(stat_key)
         canonical = wnba_prop_auto_hydration.CANONICAL_STATS.get(str(column or ""))
         return canonical == stat_key
     if sport_key == "NFL":
         return stat_key in nfl_prop_auto_hydration.STAT_CONFIG
+    if sport_key == "NBA":
+        # Registration reports the existing 7-route official hydrator. It does
+        # not grant NBA official source-rights, scoring, or publication authority.
+        return stat_key in NBA_HYDRATION_STATS
     return False
 
 
