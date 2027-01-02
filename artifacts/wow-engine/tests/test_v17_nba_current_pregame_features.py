@@ -709,3 +709,50 @@ def test_an_earlier_team_game_missing_from_the_store_holds(monkeypatch, row, hol
     with pytest.raises(NBACurrentPregameFeatureError) as caught:
         hydrate()
     assert caught.value.code == "NBA_CURRENT_SEASON_HISTORY_INCOMPLETE"
+
+
+def _legacy_calendar_year_history():
+    """The 2026-09-24 ingest stores Oct-Dec season-2027 rows under the 2026 link."""
+    return [
+        replace(game, source_endpoint=SCHEDULE_URL.format(2026))
+        if game.season == 2027 else game
+        for game in _history()
+    ]
+
+
+def test_stored_calendar_year_release_link_does_not_hold_proven_standings():
+    values, audit = _build(_legacy_calendar_year_history())
+    expected, clean_audit = _build(_history())
+    assert values == expected
+    assert audit["prior_history_sha256"] == clean_audit["prior_history_sha256"]
+    assert audit["standings_games_by_season"] == {"2026": 4, "2027": 4}
+
+
+def test_stored_calendar_year_link_still_holds_without_schedule_proof():
+    unproven = _game(
+        "espn-x9", 2027, date(2026, 10, 20), "espn-7", "espn-8", 100, 90,
+        endpoint=SCHEDULE_URL.format(2026),
+    )
+    games = [game for game in _legacy_calendar_year_history() if game.game_id != "c4"]
+    with pytest.raises(NBACurrentPregameFeatureError) as caught:
+        _build([*games, unproven])
+    assert caught.value.code == "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED"
+    assert caught.value.detail == "espn-x9"
+
+
+def test_hydrate_accepts_stored_calendar_year_rows_with_schedule_proof(monkeypatch):
+    monkeypatch.setattr(
+        features, "load_history_rows", lambda _db, _seasons: _legacy_calendar_year_history()
+    )
+    package = hydrate_nba_regime_current_features(
+        object(),
+        event_start_time=EVENT_START,
+        home_team_alias="espn-1",
+        away_team_alias="espn-2",
+        fit_regime=REGIME,
+        nba_identity_resolver=_fixed_identity,
+        schedule_rows_fn=lambda _season: _schedule(*STANDINGS),
+    )
+    expected, _ = _build(_history())
+    assert package["status"] == "PASS"
+    assert package["features"] == expected
