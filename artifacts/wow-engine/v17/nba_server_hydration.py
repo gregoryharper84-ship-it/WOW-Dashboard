@@ -278,16 +278,18 @@ def _active_nba_fit_regime(db):
 
     Only a currently certified W3RESET artifact selects the season-reset
     producer. Registry outages, legacy pairs and W3STD pairs keep the existing
-    cumulative PR #1511 builder.
+    cumulative PR #1511 builder. A certified version with an unknown or ambiguous
+    regime raises its typed code, which the scorer reports as an input hold.
     """
-    from nba_fit_corpus_window import fit_regime_for_version, is_season_reset
+    from nba_fit_corpus_window import is_season_reset
     from v17.fitted_team_event_certification import resolve_certification
+    from v17.nba_fit_regime_identity import strict_fit_regime_for_version
 
     try:
         certification = resolve_certification(db, sport="NBA", league_scope="NBA")
     except Exception:
         return None
-    regime = fit_regime_for_version(getattr(certification, "model_version", None))
+    regime = strict_fit_regime_for_version(getattr(certification, "model_version", None))
     return regime if is_season_reset(regime) else None
 
 

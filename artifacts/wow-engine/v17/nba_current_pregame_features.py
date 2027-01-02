@@ -9,6 +9,9 @@ as fit, candidate capture and certification replay.  An unplayed placeholder
 game supplies the target identity; the builder never reads a game's own score
 into its row.  History strictly before the target local date is used.
 
+History follows the fit's standings rule (``standings_history``).  The training
+window is not applied: games of the season being played must stay in.
+
 can_execute=False is unconditional.  This module does not score, promote,
 publish, or execute.
 """
@@ -21,7 +24,8 @@ import math
 from typing import Any, Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
-from basketball_specialist_pipeline import load_games
+from basketball_event_hydration_runtime import SPORTSDATAVERSE_RELEASE_URLS
+from basketball_specialist_pipeline import TRAIN_TABLE
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
     TrainingGame,
@@ -32,10 +36,11 @@ from nba_fit_corpus_window import (
     NBA_SEASON_RESET_LAST3_SEASONS,
     NbaFitCorpusError,
     SEASON_RESET_FORM,
-    apply_fit_corpus_regime,
+    bare_event_id,
     build_fit_features,
     fit_feature_schema_version,
     is_season_reset,
+    load_nonstandings_event_ids,
 )
 from v17.nba_event_identity import (
     resolve_nba_current_event_identity,
@@ -46,6 +51,11 @@ CAN_EXECUTE = False
 can_execute = False
 SUPPORTED_SPORT = "NBA"
 VERIFIED_NBA_PROVIDER = "SPORTSDATAVERSE_ESPN"
+PAGE_SIZE = 1000
+_HISTORY_COLUMNS = (
+    "game_id,season,game_date,home_team_id,away_team_id,home_score,away_score,"
+    "source_provider,source_endpoint,source_retrieved_at,source_payload_sha256"
+)
 
 
 class NBACurrentPregameFeatureError(RuntimeError):
@@ -117,6 +127,88 @@ def _season_for_local_date(target_date: date) -> int:
     return target_date.year + 1 if target_date.month >= 7 else target_date.year
 
 
+def load_history_rows(db: Any, seasons: Iterable[int]) -> list[Mapping[str, Any]]:
+    """Settled NBA rows of these seasons only, in a stable page order."""
+    rows: list[Mapping[str, Any]] = []
+    while True:
+        batch = (
+            db.table(TRAIN_TABLE[SUPPORTED_SPORT])
+            .select(_HISTORY_COLUMNS)
+            .eq("settled", True)
+            .in_("season", sorted(set(seasons)))
+            .order("game_date")
+            .order("game_id")
+            .range(len(rows), len(rows) + PAGE_SIZE - 1)
+            .execute()
+        ).data or []
+        rows.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return rows
+
+
+def standings_history(
+    games: Iterable[TrainingGame], *, target_season: int, fit_regime: FitCorpusRegime,
+) -> tuple[list[TrainingGame], dict[str, Any]]:
+    """Standings games of the target season and the one before it.
+
+    A season in the fit window uses the fit's own hash-pinned exclusion list.
+    A later season has no such list, so each row must come from that season's
+    official schedule release, whose ingest admits only regular-season ``STD``
+    games.  Any other source is unknown provenance and holds.
+
+    The previous season must be in the window and complete: its final form
+    feeds every feature row.
+    """
+    previous = target_season - 1
+    if previous not in fit_regime.seasons:
+        raise NBACurrentPregameFeatureError(
+            "NBA_SEASON_RESET_PREVIOUS_SEASON_UNPINNED", f"season={previous}"
+        )
+    try:
+        excluded_by_season = load_nonstandings_event_ids(fit_regime)
+    except NbaFitCorpusError as exc:
+        raise NBACurrentPregameFeatureError(exc.code, exc.detail) from exc
+
+    kept: list[TrainingGame] = []
+    counts = {previous: 0, target_season: 0}
+    excluded = 0
+    for game in games:
+        season = int(game.season)
+        if season not in counts:
+            continue
+        if season in fit_regime.seasons:
+            if bare_event_id(game.game_id) in excluded_by_season[season]:
+                excluded += 1
+                continue
+        elif (
+            str(game.source_provider or "").strip().upper() != VERIFIED_NBA_PROVIDER
+            or str(game.source_endpoint or "").strip()
+            != SPORTSDATAVERSE_RELEASE_URLS[SUPPORTED_SPORT].format(year=season)
+        ):
+            raise NBACurrentPregameFeatureError(
+                "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED", str(game.game_id)
+            )
+        counts[season] += 1
+        kept.append(game)
+
+    full = fit_regime.max_games_per_season
+    if counts[previous] != full:
+        raise NBACurrentPregameFeatureError(
+            "NBA_SEASON_RESET_PREVIOUS_SEASON_INCOMPLETE",
+            f"season={previous} games={counts[previous]} expected={full}",
+        )
+    if counts[target_season] > full:
+        raise NBACurrentPregameFeatureError(
+            "NBA_CURRENT_SEASON_STANDINGS_OVERFLOW",
+            f"season={target_season} games={counts[target_season]}",
+        )
+    return kept, {
+        "standings_manifest_sha256": fit_regime.manifest_sha256,
+        "standings_games_by_season": {str(s): n for s, n in sorted(counts.items())},
+        "nonstandings_games_excluded": excluded,
+    }
+
+
 def build_nba_season_reset_current_features(
     games: Iterable[Any],
     *,
@@ -150,18 +242,11 @@ def build_nba_season_reset_current_features(
         seen.add(game.game_id)
         normalized.append(game)
 
-    # Match the fitted corpus exactly: standings-only rows inside the fitted
-    # window, plus every later season final. Non-standings rows in the window
-    # must not change current form or the audit digest.
-    try:
-        window = apply_fit_corpus_regime(normalized, fit_regime)
-    except NbaFitCorpusError as exc:
-        raise NBACurrentPregameFeatureError(exc.code, exc.detail) from None
-    last_fit_season = max(fit_regime.seasons)
-    regime_history = window + [
-        game for game in normalized if game.season > last_fit_season
-    ]
-    history = [game for game in regime_history if game.game_date < target_date]
+    history, standings_audit = standings_history(
+        (game for game in normalized if game.game_date < target_date),
+        target_season=season,
+        fit_regime=fit_regime,
+    )
     teams = (home, away)
     for team in teams:
         if not any(
@@ -253,6 +338,7 @@ def build_nba_season_reset_current_features(
         "away_latest_prior_game_date": latest[away].isoformat(),
         "prior_history_sha256": digest,
         "prior_history_events": len(relevant_payload),
+        **standings_audit,
         "home_history_age_days": (target_date - latest[home]).days,
         "away_history_age_days": (target_date - latest[away]).days,
         "market_features_used": False,
@@ -306,7 +392,8 @@ def hydrate_nba_regime_current_features(
     if not canonical_event_id or not home_team_id or not away_team_id:
         raise NBACurrentPregameFeatureError("NBA_CANONICAL_IDENTITY_INCOMPLETE")
 
-    loaded = list(load_games(db, SUPPORTED_SPORT))
+    target_season = schedule_season_year(target)
+    loaded = load_history_rows(db, (target_season - 1, target_season))
     if not loaded:
         raise NBACurrentPregameFeatureError("NBA_SEASON_RESET_HISTORY_UNAVAILABLE")
     games = [_as_training_game(raw) for raw in loaded]
@@ -328,7 +415,7 @@ def hydrate_nba_regime_current_features(
     features, audit = build_nba_season_reset_current_features(
         games,
         target_date=target_date,
-        target_season=schedule_season_year(target),
+        target_season=target_season,
         home_team_id=home_team_id,
         away_team_id=away_team_id,
         fit_regime=fit_regime,
@@ -370,4 +457,6 @@ __all__ = [
     "build_nba_season_reset_current_features",
     "can_execute",
     "hydrate_nba_regime_current_features",
+    "load_history_rows",
+    "standings_history",
 ]

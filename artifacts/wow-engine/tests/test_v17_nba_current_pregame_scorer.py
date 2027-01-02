@@ -98,7 +98,7 @@ def _lineup(update_at="2026-10-22T15:59:00Z", rotation="CONFIRMED"):
 
 
 def _certification(
-    model_version="NBA_MODEL_V1",
+    model_version="NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
     feature_schema_version=FEATURE_SCHEMA_VERSION,
 ):
     certification = SimpleNamespace(
@@ -466,7 +466,7 @@ def test_certified_artifact_without_current_calibrator_resolver_remains_typed_ho
     assert result["blockers"] == ["NBA_CALIBRATOR_PAYLOAD_RESOLVER_UNAVAILABLE"]
     assert result["certification_id"] == "nba-cert-1"
     assert result["model_artifact_id"] == "nba-artifact-1"
-    assert result["model_artifact_version"] == "NBA_MODEL_V1"
+    assert result["model_artifact_version"] == "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"
     assert result["calibration_artifact_id"] == "nba-calibrator-1"
     assert result["calibration_artifact_sha256"] == "b" * 64
     assert result["calibrated_probability"] is None

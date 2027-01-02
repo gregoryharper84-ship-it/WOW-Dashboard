@@ -29,9 +29,9 @@ from nba_fit_corpus_window import (
     APPROVED_FIT_REGIMES,
     SEASON_RESET_FORM,
     fit_feature_schema_version,
-    fit_regime_for_version,
     is_season_reset,
 )
+from v17.nba_fit_regime_identity import strict_fit_regime_for_version
 from v17.team_event_capability_manifest import CERTIFIED_TEAM_EVENT_SPORTS
 from v17.nba_event_identity import (
     NBAEventIdentityError,
@@ -72,9 +72,9 @@ def _artifact_feature_schema(model_version: Any) -> tuple[str, Any]:
 
     Only NBA versions are classified here. Legacy and W3STD versions keep the
     cumulative schema; W3RESET versions require the season-reset schema. An
-    unrecognised regime never silently inherits the cumulative schema.
+    unrecognised or ambiguous regime raises; it never inherits the cumulative schema.
     """
-    regime = fit_regime_for_version(model_version)
+    regime = strict_fit_regime_for_version(model_version)
     schema = fit_feature_schema_version(regime)
     if schema not in NBA_FEATURE_SCHEMAS:
         raise ValueError("NBA_FEATURE_SCHEMA_UNSUPPORTED")
@@ -92,7 +92,12 @@ def _feature_regime_blocker(
     if is_season_reset(regime):
         if design != SEASON_RESET_FORM or audit.get("fit_regime_tag") != regime.tag:
             return "NBA_FEATURE_REGIME_MISMATCH"
-    elif design != "CUMULATIVE_FORM":
+        return None
+    # The cumulative producer sends no tag. One that is sent must be the artifact's.
+    supplied = audit.get("fit_regime_tag")
+    if design != "CUMULATIVE_FORM" or (
+        supplied is not None and (regime is None or supplied != regime.tag)
+    ):
         return "NBA_FEATURE_REGIME_MISMATCH"
     return None
 
