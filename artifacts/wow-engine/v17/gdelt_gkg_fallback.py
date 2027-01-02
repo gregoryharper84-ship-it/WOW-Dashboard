@@ -47,6 +47,8 @@ GKG_INTERVAL = timedelta(minutes=15)
 PAGE_TITLE_RE = re.compile(r"<PAGE_TITLE>(.*?)</PAGE_TITLE>", re.IGNORECASE | re.DOTALL)
 PRECISE_TS_RE = re.compile(r"<PAGE_PRECISEPUBTIMESTAMP>(\d{14})</PAGE_PRECISEPUBTIMESTAMP>",
                            re.IGNORECASE)
+# Long comma-separated navigation lists after a title separator are site boilerplate.
+TITLE_NAV_SUFFIX_RE = re.compile(r"\s+[-–—|]\s+[^|–—]*(?:,[^|–—]*){3,}$")
 
 # Whole-token title markers aligned to the existing DOC sport queries.
 SPORT_TITLE_RE: dict[str, re.Pattern[str]] = {
@@ -60,7 +62,7 @@ SPORT_TITLE_RE: dict[str, re.Pattern[str]] = {
     "baseball_mlb": re.compile(r"\bMLB\b"),
     "basketball_wnba": re.compile(r"\bWNBA\b"),
     "soccer": re.compile(
-        r"\bMLS\b|\bEPL\b|\bPremier League\b|\bUEFA\b|\bLa Liga\b|\bsoccer\b|\bfootball club\b",
+        r"\bMLS\b(?!\s*#)|\bEPL\b|\bPremier League\b|\bUEFA\b|\bLa Liga\b|\bsoccer\b|\bfootball club\b",
         re.IGNORECASE),
     "tennis": re.compile(r"\bATP\b|\bWTA\b|\btennis\b", re.IGNORECASE),
     "golf": re.compile(r"\bPGA\b|\bLPGA\b|\bgolf\b", re.IGNORECASE),
@@ -182,7 +184,7 @@ def _row_matches_sport(sport_key: str, url: str, title: str) -> bool:
     title_re = SPORT_TITLE_RE.get(sport_key)
     if title_re is None:
         return False
-    if title_re.search(title):
+    if title_re.search(TITLE_NAV_SUFFIX_RE.sub("", title)):
         return True
     try:
         parts = urlsplit(url)
