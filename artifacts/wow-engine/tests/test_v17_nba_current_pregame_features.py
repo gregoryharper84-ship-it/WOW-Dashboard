@@ -673,3 +673,39 @@ def test_hydration_builds_from_database_rows_as_the_table_returns_them():
     expected, _ = _build(_history())
     assert package["status"] == "PASS"
     assert package["features"] == expected
+
+
+@pytest.mark.parametrize("row, holds", [
+    ({}, True),
+    ({"status_type_name": "STATUS_SCHEDULED", "status_type_completed": "false"}, True),
+    ({"type_abbreviation": ""}, True),
+    ({"home_id": "7", "away_id": "8"}, False),
+    ({"type_abbreviation": "CC"}, False),
+    ({"status_type_name": "STATUS_POSTPONED"}, False),
+    ({"game_date": TARGET_DATE.isoformat()}, False),
+])
+def test_an_earlier_team_game_missing_from_the_store_holds(monkeypatch, row, holds):
+    missed = {
+        "game_id": "999", "season_type": "2", "type_abbreviation": "STD",
+        "game_date": "2026-10-21", "home_id": "1", "away_id": "6",
+        "status_type_name": "STATUS_FINAL", "status_type_completed": "true", **row,
+    }
+    monkeypatch.setattr(features, "load_history_rows", lambda _db, _seasons: _history())
+
+    def hydrate():
+        return hydrate_nba_regime_current_features(
+            object(),
+            event_start_time=EVENT_START,
+            home_team_alias="espn-1",
+            away_team_alias="espn-2",
+            fit_regime=REGIME,
+            nba_identity_resolver=_fixed_identity,
+            schedule_rows_fn=lambda _season: [*_schedule(*STANDINGS), missed],
+        )
+
+    if not holds:
+        assert hydrate()["status"] == "PASS"
+        return
+    with pytest.raises(NBACurrentPregameFeatureError) as caught:
+        hydrate()
+    assert caught.value.code == "NBA_CURRENT_SEASON_HISTORY_INCOMPLETE"

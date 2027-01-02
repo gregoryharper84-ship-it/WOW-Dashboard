@@ -172,6 +172,41 @@ def schedule_standings_flags(rows: Iterable[Mapping[str, Any]]) -> dict[str, boo
     }
 
 
+def missing_team_games(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    stored_event_ids: Iterable[str],
+    teams: Iterable[str],
+    target_date: date,
+) -> list[str]:
+    """Earlier standings games of these teams that the stored history lacks.
+
+    A game the schedule does not show as finished yet also counts as missing:
+    its result is unknown, so the team's form is not current. Postponed and
+    cancelled games were not played and are skipped.
+    """
+    stored = {bare_event_id(event_id) for event_id in stored_event_ids}
+    wanted = {bare_event_id(team) for team in teams}
+    rows = list(rows)
+    flags = schedule_standings_flags(rows)
+    missing = set()
+    for row in rows:
+        event_id = bare_event_id(row.get("game_id") or row.get("id"))
+        status = " ".join(
+            str(row.get(key) or "") for key in ("status_type_name", "status_type_description")
+        ).lower()
+        if (
+            event_id not in stored
+            and flags.get(event_id) is not False
+            and str(row.get("game_date") or row.get("date") or "")[:10] < target_date.isoformat()
+            and wanted & {bare_event_id(row.get("home_id")), bare_event_id(row.get("away_id"))}
+            and "postpon" not in status
+            and "cancel" not in status
+        ):
+            missing.add(event_id)
+    return sorted(missing)
+
+
 def standings_history(
     games: Iterable[TrainingGame],
     *,
@@ -448,6 +483,18 @@ def hydrate_nba_regime_current_features(
             raise NBACurrentPregameFeatureError("NBA_CURRENT_GAME_DATE_INVALID") from exc
     else:
         target_date = target.astimezone(ZoneInfo("America/New_York")).date()
+    # The schedule the identity resolver just read; cached, so no new request.
+    schedule = list((schedule_rows_fn or _schedule_rows)(target_season))
+    missing = missing_team_games(
+        schedule,
+        stored_event_ids=(game.game_id for game in games),
+        teams=(home_team_id, away_team_id),
+        target_date=target_date,
+    )
+    if missing:
+        raise NBACurrentPregameFeatureError(
+            "NBA_CURRENT_SEASON_HISTORY_INCOMPLETE", ",".join(missing[:5])
+        )
     features, audit = build_nba_season_reset_current_features(
         games,
         target_date=target_date,
@@ -456,10 +503,7 @@ def hydrate_nba_regime_current_features(
         away_team_id=away_team_id,
         fit_regime=fit_regime,
         target_game_id=f"__nba_current__{canonical_event_id}",
-        # The schedule the identity resolver just read; cached, so no new request.
-        current_standings=schedule_standings_flags(
-            (schedule_rows_fn or _schedule_rows)(target_season)
-        ),
+        current_standings=schedule_standings_flags(schedule),
     )
     audit.update(
         {
@@ -498,6 +542,7 @@ __all__ = [
     "can_execute",
     "hydrate_nba_regime_current_features",
     "load_history_rows",
+    "missing_team_games",
     "schedule_standings_flags",
     "standings_history",
 ]
