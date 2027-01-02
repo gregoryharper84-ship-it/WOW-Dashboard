@@ -92,8 +92,8 @@ def test_late_confirmation_is_still_run_after_the_old_cutoff():
     assert [world.at(m) for m in (19, 11)] == ["INTAKES_RUN"] * 2 and world.ran == ["1", "1"]
 
 
-def test_pra_keeps_the_longer_lead_because_its_tip_is_the_book_time():
-    assert pra.MIN_LEAD == timedelta(minutes=20) and points.MIN_LEAD == timedelta(minutes=10)
+def test_pra_and_points_share_the_official_tip_lead():
+    assert pra.MIN_LEAD == points.MIN_LEAD == timedelta(minutes=10)
 
 
 def test_only_the_game_in_the_window_counts_as_confirmed():

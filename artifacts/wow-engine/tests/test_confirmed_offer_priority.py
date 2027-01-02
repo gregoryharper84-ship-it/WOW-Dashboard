@@ -60,6 +60,17 @@ class PriorityTests(unittest.TestCase):
 
         def dedup(db, event_id, name, line, **kw): return name in duplicate
         def forbidden(*a, **kw): raise AssertionError("network call")
+        schedule = {"leagueSchedule": {"gameDates": [{"games": [{
+            "gameId": GAME_ID, "gameStatus": 1, "gameDateTimeUTC": TIP.isoformat(),
+            "homeTeam": {"teamTricode": "DAL"}, "awayTeam": {"teamTricode": "BKN"},
+        }]}]}}
+
+        class Official:
+            status_code = 200
+            headers = {"Date": "Wed, 16 Dec 2026 23:00:00 GMT"}
+            content = json.dumps(schedule).encode()
+            def json(self): return schedule
+
         with patch.object(intake, "_get_json", side_effect=json_fetch), \
              patch.object(intake._probe, "_fetch_slate", return_value={"status":200,
                  "body":json.dumps(lineup).encode(),"fetched_at":now.isoformat()}), \
@@ -67,6 +78,7 @@ class PriorityTests(unittest.TestCase):
              patch.object(intake, "_recent_games", return_value=[1]*10), \
              patch.object(intake, "_freeze", side_effect=freeze):
             out=intake.capture_nba_pra_offer(object(), fetch=forbidden,
+                official_http_get=lambda *a, **kw: Official(),
                 environ={intake._probe.KEY_ENV:"test"},clock=lambda:now,log=lambda _:None)
         self.assertFalse(out["can_execute"])
         self.assertLessEqual(transport.count("ODDS"),intake.MAX_ODDS_CALLS)
