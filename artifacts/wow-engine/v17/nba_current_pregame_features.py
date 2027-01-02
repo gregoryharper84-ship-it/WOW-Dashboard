@@ -24,7 +24,6 @@ import math
 from typing import Any, Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
-from basketball_event_hydration_runtime import SPORTSDATAVERSE_RELEASE_URLS
 from basketball_specialist_pipeline import TRAIN_TABLE
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
@@ -43,6 +42,7 @@ from nba_fit_corpus_window import (
     load_nonstandings_event_ids,
 )
 from v17.nba_event_identity import (
+    _schedule_rows,
     resolve_nba_current_event_identity,
     schedule_season_year,
 )
@@ -149,15 +149,42 @@ def load_history_rows(db: Any, seasons: Iterable[int]) -> list[Mapping[str, Any]
             return rows
 
 
+def schedule_standings_flags(rows: Iterable[Mapping[str, Any]]) -> dict[str, bool]:
+    """Event id -> is it a standings game, from the official schedule's own fields.
+
+    Same rule as the fit's exclusion list: ``season_type`` 2 and ``STD``. A game
+    with either field missing, or listed twice with different answers, is left
+    out of the result, so it stays unproven.
+    """
+    seen: dict[str, set[bool | None]] = {}
+    for row in rows:
+        event_id = bare_event_id(row.get("game_id") or row.get("id"))
+        season_type = str(row.get("season_type") or "").strip()
+        kind = str(row.get("type_abbreviation") or "").strip().upper()
+        known = bool(event_id and season_type and kind)
+        seen.setdefault(event_id, set()).add(
+            (season_type in {"2", "2.0"} and kind == "STD") if known else None
+        )
+    return {
+        event_id: next(iter(answers)) is True
+        for event_id, answers in seen.items()
+        if len(answers) == 1 and None not in answers
+    }
+
+
 def standings_history(
-    games: Iterable[TrainingGame], *, target_season: int, fit_regime: FitCorpusRegime,
+    games: Iterable[TrainingGame],
+    *,
+    target_season: int,
+    fit_regime: FitCorpusRegime,
+    current_standings: Mapping[str, bool],
 ) -> tuple[list[TrainingGame], dict[str, Any]]:
     """Standings games of the target season and the one before it.
 
     A season in the fit window uses the fit's own hash-pinned exclusion list.
-    A later season has no such list, so each row must come from that season's
-    official schedule release, whose ingest admits only regular-season ``STD``
-    games.  Any other source is unknown provenance and holds.
+    A later season has no such list, so each game needs its own answer in
+    ``current_standings``: a standings game counts, any other game is left out,
+    and a game without an answer holds.
 
     The previous season must be in the window and complete: its final form
     feeds every feature row.
@@ -183,14 +210,15 @@ def standings_history(
             if bare_event_id(game.game_id) in excluded_by_season[season]:
                 excluded += 1
                 continue
-        elif (
-            str(game.source_provider or "").strip().upper() != VERIFIED_NBA_PROVIDER
-            or str(game.source_endpoint or "").strip()
-            != SPORTSDATAVERSE_RELEASE_URLS[SUPPORTED_SPORT].format(year=season)
-        ):
-            raise NBACurrentPregameFeatureError(
-                "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED", str(game.game_id)
-            )
+        else:
+            is_standings = current_standings.get(bare_event_id(game.game_id))
+            if is_standings is None:
+                raise NBACurrentPregameFeatureError(
+                    "NBA_CURRENT_SEASON_STANDINGS_PROVENANCE_UNVERIFIED", str(game.game_id)
+                )
+            if not is_standings:
+                excluded += 1
+                continue
         counts[season] += 1
         kept.append(game)
 
@@ -221,6 +249,7 @@ def build_nba_season_reset_current_features(
     target_season: int | None = None,
     fit_regime: FitCorpusRegime | None = NBA_SEASON_RESET_LAST3_SEASONS,
     target_game_id: str = "__nba_current_target__",
+    current_standings: Mapping[str, bool] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Build the exact W3RESET current feature row and its lineage audit."""
     if not is_season_reset(fit_regime):
@@ -238,17 +267,20 @@ def build_nba_season_reset_current_features(
     seen: set[str] = set()
     for raw in games:
         game = _as_training_game(raw)
-        if game.game_id in seen:
+        # ``401`` and ``espn-401`` are one event.
+        event_id = bare_event_id(game.game_id)
+        if event_id in seen:
             raise NBACurrentPregameFeatureError(
                 "NBA_HISTORY_IDENTITY_DUPLICATE_OR_MISSING", game.game_id
             )
-        seen.add(game.game_id)
+        seen.add(event_id)
         normalized.append(game)
 
     history, standings_audit = standings_history(
         (game for game in normalized if game.game_date < target_date),
         target_season=season,
         fit_regime=fit_regime,
+        current_standings=current_standings or {},
     )
     teams = (home, away)
     for team in teams:
@@ -361,6 +393,7 @@ def hydrate_nba_regime_current_features(
     event_id: str | None = None,
     fit_regime: FitCorpusRegime | None = NBA_SEASON_RESET_LAST3_SEASONS,
     nba_identity_resolver: Callable[..., Mapping[str, Any]] | None = None,
+    schedule_rows_fn: Callable[[int], Iterable[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Resolve exact current identity and build the regime-matching package.
 
@@ -423,6 +456,10 @@ def hydrate_nba_regime_current_features(
         away_team_id=away_team_id,
         fit_regime=fit_regime,
         target_game_id=f"__nba_current__{canonical_event_id}",
+        # The schedule the identity resolver just read; cached, so no new request.
+        current_standings=schedule_standings_flags(
+            (schedule_rows_fn or _schedule_rows)(target_season)
+        ),
     )
     audit.update(
         {
@@ -461,5 +498,6 @@ __all__ = [
     "can_execute",
     "hydrate_nba_regime_current_features",
     "load_history_rows",
+    "schedule_standings_flags",
     "standings_history",
 ]
