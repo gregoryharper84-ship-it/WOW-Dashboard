@@ -50,6 +50,44 @@ def _outcome(side, price, point=24.5, name="Dyson Daniels", pid="nba:1630700"):
     return {"name": side, "description": name, "price": price, "point": point, "player_id": pid}
 
 
+class _ScheduleResponse:
+    def __init__(self, status: int, payload):
+        self.status_code = status
+        self._payload = deepcopy(payload)
+        self.content = json.dumps(payload).encode() if payload is not None else b""
+        self.headers = {"Date": "Tue, 08 Dec 2026 20:00:00 GMT"}
+
+    def json(self):
+        return deepcopy(self._payload)
+
+
+def _official_fetcher(*, schedule, status=200):
+    def get(url, **kwargs):
+        return _ScheduleResponse(status, schedule)
+    return get
+
+
+def _schedule_for(events, lineups):
+    by_id = {g.get("event_id"): g for g in lineups.get("games", []) if isinstance(g, dict)}
+    games = []
+    for event in events:
+        game = by_id.get(event.get("id"))
+        if not isinstance(game, dict):
+            continue
+        teams = game.get("teams")
+        if not isinstance(teams, list) or len(teams) != 2:
+            continue
+        home = [t for t in teams if isinstance(t, dict) and t.get("home") is True]
+        away = [t for t in teams if isinstance(t, dict) and t.get("home") is False]
+        if len(home) != 1 or len(away) != 1:
+            continue
+        games.append({"gameId": game.get("source_game_id"), "gameStatus": 1,
+                      "gameDateTimeUTC": event.get("commence_time"),
+                      "homeTeam": {"teamTricode": home[0].get("team_abbr")},
+                      "awayTeam": {"teamTricode": away[0].get("team_abbr")}})
+    return {"leagueSchedule": {"gameDates": [{"games": games}]}}
+
+
 ODDS = {"id": "991179", "commence_time": _z(TIP),
         "bookmakers": [{"key": "draftkings", "title": "DraftKings",
                         "markets": [{"key": intake.MARKET_KEY, "last_update": _z(NOW - timedelta(minutes=5)),
@@ -156,10 +194,14 @@ def _fresh_state():
     probe._QUOTA.update(remaining=None, observed_at=None)
 
 
-def _run(db=None, *, permit=PERMIT, logs=None, clock_at=NOW, **kw):
+def _run(db=None, *, permit=PERMIT, logs=None, clock_at=NOW, schedule=None, official_status=200, **kw):
     db = db or _DB()
+    if schedule is None:
+        schedule = _schedule_for(kw.get("events", EVENTS), kw.get("lineups", LINEUPS))
     out = intake.capture_nba_pra_offer(
-        db, permit=permit, fetch=kw.pop("fetch", None) or _fetcher(**kw), environ={probe.KEY_ENV: KEY},
+        db, permit=permit, fetch=kw.pop("fetch", None) or _fetcher(**kw),
+        official_http_get=kw.pop("official_http_get", None) or _official_fetcher(schedule=schedule, status=official_status),
+        environ={probe.KEY_ENV: KEY},
         clock=lambda: clock_at, log=(logs.append if logs is not None else lambda _s: None))
     return db, out
 
@@ -215,7 +257,11 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
         "draftkings", "OVER", "MORE", intake.MARKET_KEY)
     assert offer["over"]["price_american"] == -115 and offer["under"]["price_american"] == -105
     assert offer["market_last_update"] == (NOW - timedelta(minutes=5)).isoformat()
-    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 20)
+    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 10)
+    assert offer["official_start_utc"] == TIP.isoformat()
+    assert row["role_status"]["official_start_time_source"] == intake.OFFICIAL_TIP_SOURCE
+    assert row["role_status"]["official_tip_receipt"]["verification_status"] == "PASS"
+    assert row["source_timestamps"]["NBA_CDN_SCHEDULE_V2"] == NOW.isoformat()
     assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == "0022601229"
     # Expected (not confirmed) starters are provisional and never read as clearance.
     assert row["role_status"]["availability"]["basis"] == "PROBABLE_STARTER"
@@ -352,12 +398,37 @@ def test_official_game_identity_gates(game_change, code):
     assert "ODDS" not in [k for k, _q in calls]
 
 
-# Book scheduled starts can trail the official tip by ~10 minutes, so the lead is 20.
-@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=19), TIP - timedelta(minutes=10), TIP,
+# The lead is measured to the verified official tip, so ten minutes is enough.
+@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=10), TIP - timedelta(minutes=5), TIP,
                                       TIP + timedelta(minutes=1)])
 def test_no_capture_at_or_near_tip(clock_at):
     db, out = _run(clock_at=clock_at)
     assert out["status"] == "NO_UPCOMING_NBA_EVENT" and db.snapshots.upserts == 0
+
+
+@pytest.mark.parametrize("book_offset", [0, 8])
+def test_nineteen_minutes_before_official_tip_reaches_freeze_with_official_tip(monkeypatch, book_offset):
+    # Book starts trail the official tip; the old 20-minute book-time lead lost
+    # games whose lineups confirm 19 minutes before tip. The snapshot must use
+    # the verified official tip, not the book start.
+    book_tip = TIP + timedelta(minutes=book_offset)
+    events = [{**EVENTS[0], "commence_time": _z(book_tip)}]
+    odds = deepcopy(ODDS)
+    odds["commence_time"] = _z(book_tip)
+    seen = {}
+
+    def freeze(db, **kw):
+        seen.update(kw)
+        return {"status": "READBACK_VERIFIED", "source_snapshot_id": "snap", "lineup_status": "confirmed",
+                "availability_basis": "CONFIRMED_STARTER", "snapshot_blockers": [], "tip": kw["tip"].isoformat()}
+
+    monkeypatch.setattr(intake, "_freeze", freeze)
+    monkeypatch.setattr(intake, "_recent_games", lambda *a, **k: [1] * 10)
+    schedule = _schedule_for(events, LINEUPS)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(TIP)
+    _db, out = _run(clock_at=TIP - timedelta(minutes=19), events=events, odds=odds, schedule=schedule)
+    assert out["status"] == "READBACK_VERIFIED"
+    assert seen["tip"] == TIP and seen["book_tip"] == book_tip
 
 
 def test_already_frozen_offer_is_not_recaptured():
@@ -537,7 +608,9 @@ def test_two_eligible_games_share_the_existing_provider_budget(
             return static(url, timeout)
         return 200, {"x-daily-remaining": "900", "x-daily-used": "100"}, json.dumps(payload).encode()
 
-    db, out = _run(fetch=fetch)
+    schedule = _schedule_for([*EVENTS, second_event, third_event],
+                             {"games": [first_game, second_game] + ([third_game] if third_lineup_valid else [])})
+    db, out = _run(fetch=fetch, schedule=schedule)
     assert logs == [("odds", "991179"), ("history", "991179"),
                     ("odds", "991180"), ("history", "991180")]
     second = [r for r in db.snapshots.rows.values() if r["event_id"] == "NBA:0022601230"]
@@ -581,7 +654,7 @@ def test_two_eligible_games_share_the_existing_provider_budget(
     daily._run_nba_pra_offer_intake(db, object())
     assert "COMPLETED" in caplog.text
     monkeypatch.undo()
-    _, retry = _run(db, fetch=fetch)
+    _, retry = _run(db, fetch=fetch, schedule=schedule)
     monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
     monkeypatch.setattr(forward, "run_generic_forward_route", route)
     monkeypatch.setattr(intake, "capture_nba_pra_offer", lambda _db: retry)
@@ -619,7 +692,7 @@ def test_unusable_later_lineup_does_not_reserve_history(malformed_later):
         payload = _games(n=0) if first else {**_games(team="BOS"), "player_name": "Jayson Tatum"}
         return 200, {"x-daily-remaining": "900", "x-daily-used": "100"}, json.dumps(payload).encode()
 
-    db, out = _run(fetch=fetch)
+    db, out = _run(fetch=fetch, schedule=_schedule_for([*EVENTS, second_event], lineups))
     assert histories == ["Dyson", "Jayson"]
     assert db.snapshots.upserts == 1
     assert out["status"] == "READBACK_VERIFIED"
