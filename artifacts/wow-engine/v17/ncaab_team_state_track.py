@@ -73,6 +73,12 @@ def training_rows(events: Sequence[Mapping[str, Any]]) -> tuple[list[Any], tuple
     return [replace(row, features={name: row.features[name] for name in kept}) for row in rows], kept
 
 
+# Fields of the frozen candidate that may change after the freeze. Everything
+# else (artifact, dataset, calibrator, lifecycle, identity) must equal the file.
+MUTABLE_REVIEW_FIELDS = frozenset({"source_review_status"})
+SOURCE_REVIEW_STATES = frozenset({"REQUIRED", "PASS", "FAIL"})
+
+
 @lru_cache(maxsize=1)
 def frozen() -> dict[str, Any]:
     document = json.loads(FROZEN_PATH.read_text())
@@ -103,10 +109,17 @@ class NCAABTeamStateChallengerAdapter(NCAABResultFormAdapter):
         return []  # a challenger is seeded by its reviewed migration, never auto-frozen
 
     def verify_candidate(self, candidate: Mapping[str, Any], now: datetime) -> None:
-        """The registered row must be the reviewed file, field for field."""
+        """The registered row must be the reviewed file, field for field, except the review state."""
         expected = frozen()["candidate"]
-        if any(candidate.get(key) != value for key, value in expected.items()):
+        if any(candidate.get(key) != value for key, value in expected.items() if key not in MUTABLE_REVIEW_FIELDS):
             raise ForwardEvidenceBlocked("NCAAB_TEAM_STATE_V3_CANDIDATE_MISMATCH")
+        # Source review is decided after the freeze by an authorized reviewer, so it
+        # is validated as its own field, never compared with the frozen file.
+        review = candidate.get("source_review_status")
+        if not isinstance(review, str) or review not in SOURCE_REVIEW_STATES:
+            raise ForwardEvidenceBlocked("NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_STATE_INVALID")
+        if review == "FAIL":
+            raise ForwardEvidenceBlocked("NCAAB_TEAM_STATE_V3_SOURCE_REVIEW_FAILED")
         if any(candidate.get(key) is not False for key in (
                 "active", "promoted", "probability_publishable", "can_execute",
                 "automatic_certification", "automatic_promotion")):
